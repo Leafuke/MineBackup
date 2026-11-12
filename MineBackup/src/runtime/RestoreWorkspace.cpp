@@ -2,6 +2,9 @@
 
 #include "BackupManagerInternal.h"
 #include "PathRuleSet.h"
+#include "FolderRewindFormat.h"
+#include "Logging.h"
+#include "text_to_text.h"
 
 #include <algorithm>
 #include <system_error>
@@ -13,18 +16,6 @@ using namespace std;
 
 namespace RestoreWorkspace {
 namespace {
-
-filesystem::path NextSnapshotPath(const filesystem::path& target) {
-	const filesystem::path base = target.parent_path()
-		/ (target.filename().wstring() + L"-MineBackup-Restore-Snapshot");
-	filesystem::path candidate = base;
-	error_code error;
-	for (int suffix = 1; filesystem::exists(candidate, error); ++suffix) {
-		candidate = filesystem::path(base.wstring() + L"-" + to_wstring(suffix));
-	}
-	if (error) throw system_error(error, "failed to inspect restore snapshot path");
-	return candidate;
-}
 
 bool EnsureDirectory(const filesystem::path& path, string& errorText) {
 	error_code error;
@@ -156,228 +147,181 @@ bool CopyPreserved(
 } // namespace
 
 bool ValidateSafeTree(const filesystem::path& root, string& error, stop_token token) {
- try {
-  auto rejectLink = [](const filesystem::path& path) {
-   if (filesystem::is_symlink(filesystem::symlink_status(path))) throw runtime_error("Restore tree contains a symbolic link.");
-#ifdef _WIN32
-   auto attributes = GetFileAttributesW(path.c_str());
-   if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-    throw runtime_error("Restore tree contains a reparse point.");
-#endif
-  };
-  filesystem::path ancestor;
-  for (const auto& part : filesystem::absolute(root).lexically_normal()) { ancestor /= part; rejectLink(ancestor); }
-  if (!filesystem::exists(root)) return true;
-  size_t count = 0;
-  for (const auto& entry : filesystem::recursive_directory_iterator(root)) {
-   if (token.stop_requested()) throw runtime_error("Restore cancelled.");
-   if (++count > 1000000) throw runtime_error("Restore inventory exceeds safety limit.");
-   rejectLink(entry.path());
-   const auto status = entry.symlink_status();
-   if (filesystem::is_regular_file(status) && filesystem::hard_link_count(entry.path()) > 1)
-    throw runtime_error("Restore tree contains a multiply linked file.");
-   if (!filesystem::is_regular_file(status) && !filesystem::is_directory(status))
-    throw runtime_error("Restore tree contains a special file.");
-  }
-  return true;
- } catch (const exception& exception) { error = exception.what(); return false; }
+    RestoreTree::Inventory inventory;
+    return RestoreTree::Capture(root, inventory, error, token);
 }
 
 bool CopyLegacyPreservedToStaging(const filesystem::path& source, const filesystem::path& staging,
- const vector<wstring>& rules, string& error, stop_token token) {
- return CopyPreserved(source, staging, rules, error, token);
+    const vector<wstring>& rules, string& error, stop_token token) {
+    return CopyPreserved(source, staging, rules, error, token);
 }
 
-bool Prepare(
-	const filesystem::path& target,
-	State& state,
-	string& errorText,
-	Mode mode) {
-	state = {};
-	state.target = target;
-	errorText.clear();
-	error_code error;
-	// 新建目标没有 snapshot 路径，必须单独记录初始存在状态，不能以 snapshot.empty() 推断目标是否原本存在。
-	state.targetOriginallyExisted = filesystem::exists(target, error);
-	if (error) {
-		errorText = "failed to inspect restore target: " + error.message();
-		return false;
-	}
-	state.phase = Phase::Prepared;
-	if (!state.targetOriginallyExisted) {
-		filesystem::create_directories(target, error);
-		if (error) errorText = "failed to create restore target: " + error.message();
-		return !error;
-	}
-
-	try {
-		state.snapshot = NextSnapshotPath(target);
-	}
-	catch (const exception& exception) {
-		state.phase = Phase::Empty;
-		errorText = exception.what();
-		return false;
-	}
-	if (mode == Mode::Overlay) {
-		if (!filesystem::is_directory(target, error) || error) {
-			state.phase = Phase::Empty;
-			errorText = error
-				? "failed to inspect restore target: " + error.message()
-				: "restore target is not a directory";
-			return false;
-		}
-		filesystem::copy(
-			target,
-			state.snapshot,
-			filesystem::copy_options::recursive
-				| filesystem::copy_options::overwrite_existing,
-			error);
-		if (error) {
-			error_code cleanupError;
-			filesystem::remove_all(state.snapshot, cleanupError);
-			state.snapshot.clear();
-			state.phase = Phase::Empty;
-			errorText = "failed to snapshot overlay restore target: " + error.message();
-			return false;
-		}
-		state.snapshotIsCopy = true;
-		return true;
-	}
-	filesystem::rename(target, state.snapshot, error);
-	if (error) {
-		errorText = "failed to move restore target to snapshot: " + error.message();
-		state.snapshot.clear();
-		return false;
-	}
-	filesystem::create_directories(target, error);
-	if (!error) return true;
-	errorText = "failed to create clean restore workspace: " + error.message();
-	return false;
+State::~State() {
+    string error;
+    if (!Cleanup(*this, error))
+        MB_LOG_WARNING(minebackup::logging::LogCategory::Restore, "restore.stage.cleanup_failed", "{}", error);
 }
 
-CommitResult Commit(State& state, const vector<wstring>& preserve, string& errorText,
- const CommitOptions& options) {
- errorText.clear();
- if (!state.CanRollback()) return {CommitStatus::NotCommitted, {}, "restore workspace is not prepared"};
- try {
-  if (!state.snapshotIsCopy && state.targetOriginallyExisted) {
-   if (state.snapshot.empty() || !filesystem::exists(state.snapshot)) {
-    errorText = "restore snapshot is missing";
-    return {CommitStatus::NotCommitted, state.snapshot, errorText};
-   }
-   if (!CopyPreserved(state.snapshot, state.target, preserve, errorText, options.stopToken))
-    return {CommitStatus::NotCommitted, state.snapshot, errorText};
-  }
-  if (options.stopToken.stop_requested()) {
-   errorText = "restore cancelled before commit";
-   return {CommitStatus::NotCommitted, state.snapshot, errorText};
-  }
-  // Commit point: cleanup may partially destroy the snapshot; never roll back after this.
-  state.phase = Phase::Committed;
-  if (!state.snapshot.empty()) {
-   BackupManagerInternal::ClearReadonlyAttributesRecursively(state.snapshot);
-   error_code error;
-   if (options.removeSnapshot) options.removeSnapshot(state.snapshot, error);
-   else filesystem::remove_all(state.snapshot, error);
-   if (error) {
-    errorText = "restore committed; snapshot cleanup failed: " + error.message();
-    return {CommitStatus::CleanupWarning, state.snapshot, errorText};
-   }
-  }
-  state.snapshot.clear();
-  state.snapshotIsCopy = false;
-  return {CommitStatus::Committed, {}, {}};
- } catch (const exception& exception) {
-  errorText = exception.what();
-  return {state.phase == Phase::Committed ? CommitStatus::CleanupWarning : CommitStatus::NotCommitted,
-   state.snapshot, errorText};
- }
+bool Cleanup(State& state, string& errorText) {
+    if (state.stage.empty() || state.retainStage) return true;
+    try {
+        BackupManagerInternal::ClearReadonlyAttributesRecursively(state.stage);
+        filesystem::remove_all(state.stage);
+        state.stage.clear();
+        return true;
+    } catch (const exception& exception) {
+        errorText = string(exception.what()) + "; incomplete staging: " + wstring_to_utf8(state.stage.wstring());
+        return false;
+    }
+}
+
+bool Prepare(const filesystem::path& target, State& state, string& errorText, Mode mode, stop_token token) {
+    errorText.clear();
+    if (state.phase != Phase::Empty) { errorText = "Restore workspace is already initialized."; return false; }
+    state.target = target;
+    try {
+        if (token.stop_requested()) throw runtime_error("Restore cancelled.");
+        if (target.empty() || target == target.root_path() || target.filename().empty())
+            throw runtime_error("A filesystem root cannot be replaced by restore.");
+        RestoreTree::Inventory current;
+        if (!RestoreTree::Capture(target, current, errorText, token)) return false;
+        state.targetOriginallyExisted = filesystem::exists(target);
+        if (state.targetOriginallyExisted) {
+            state.targetIdentity = RestoreTree::Identity(target);
+            if (!state.targetIdentity) throw runtime_error("Could not establish the restore target identity.");
+            const auto parentIdentity = RestoreTree::Identity(target.parent_path());
+            if (!parentIdentity) throw runtime_error("Could not establish the restore parent identity.");
+            if ((*parentIdentity)[0] != (*state.targetIdentity)[0])
+                throw runtime_error("A mounted filesystem root cannot be replaced by restore.");
+        }
+        filesystem::create_directories(target.parent_path());
+        const auto identity = FolderRewindFormat::GenerateGuidString();
+        state.stage = target.parent_path() / (L".minebackup-restore-stage-" + identity);
+        state.snapshot = target.parent_path() / (target.filename().wstring() + L"-MineBackup-Restore-Snapshot-" + identity);
+        if (!filesystem::create_directory(state.stage)) {
+            state.stage.clear();
+            throw runtime_error("Could not exclusively create the restore staging directory.");
+        }
+        state.phase = Phase::Preparing;
+        MB_LOG_INFO(minebackup::logging::LogCategory::Restore, "restore.stage.created",
+            "operation={} target={} stage={} snapshot={}", wstring_to_utf8(identity),
+            wstring_to_utf8(target.wstring()), wstring_to_utf8(state.stage.wstring()), wstring_to_utf8(state.snapshot.wstring()));
+        if (state.targetOriginallyExisted && !RestoreTree::CopyDirectoryProperties(target, state.stage, errorText)) return false;
+        if (mode == Mode::Overlay) {
+            for (const auto& [relative, entry] : current) {
+                if (token.stop_requested()) throw runtime_error("Restore cancelled.");
+                const auto source = target / filesystem::path(relative);
+                const auto destination = state.stage / filesystem::path(relative);
+                if (entry.directory) {
+                    filesystem::create_directory(destination);
+                    if (!RestoreTree::CopyDirectoryProperties(source, destination, errorText)) return false;
+                } else filesystem::copy_file(source, destination, filesystem::copy_options::overwrite_existing);
+            }
+        }
+        return true;
+    } catch (const exception& exception) { errorText = exception.what(); return false; }
+}
+
+namespace {
+void Rename(State& state, const filesystem::path& source, const filesystem::path& target, error_code& error) {
+    error.clear();
+    try {
+        if (state.rename) state.rename(source, target, error);
+        else filesystem::rename(source, target, error);
+    } catch (const system_error& exception) { error = exception.code(); }
+    catch (...) { error = make_error_code(errc::io_error); }
+}
 }
 
 bool Rollback(State& state, string& errorText) {
-	errorText.clear();
-	if (!state.CanRollback()) return true;
-	if (!state.targetOriginallyExisted && state.snapshot.empty()) {
-		error_code error;
-		if (filesystem::exists(state.target, error)) {
-			if (error) {
-				errorText = "failed to inspect new restore target: " + error.message();
-				return false;
-			}
-			BackupManagerInternal::ClearReadonlyAttributesRecursively(state.target);
-			filesystem::remove_all(state.target, error);
-			if (error) {
-				errorText = "failed to remove new restore target: " + error.message();
-				return false;
-			}
-		}
-		state.phase = Phase::RolledBack;
-		return true;
-	}
-	if (state.snapshot.empty()) {
-		// 原目标尚未移动成功，继续回滚不会再改变用户数据。
-		state.phase = Phase::RolledBack;
-		return true;
-	}
-	error_code error;
-	if (state.snapshotIsCopy) {
-		if (filesystem::exists(state.target, error)) {
-			if (error) {
-				errorText = "failed to inspect partial overlay target: " + error.message();
-				return false;
-			}
-			BackupManagerInternal::ClearReadonlyAttributesRecursively(state.target);
-			filesystem::remove_all(state.target, error);
-			if (error) {
-				errorText = "failed to clean partial overlay target: " + error.message();
-				return false;
-			}
-		}
-		filesystem::copy(
-			state.snapshot,
-			state.target,
-			filesystem::copy_options::recursive
-				| filesystem::copy_options::overwrite_existing,
-			error);
-		if (error) {
-			errorText = "failed to restore overlay snapshot: " + error.message();
-			return false;
-		}
-		filesystem::remove_all(state.snapshot, error);
-		if (error) {
-			errorText = "failed to remove restored overlay snapshot: " + error.message();
-			return false;
-		}
-		state.snapshot.clear();
-		state.snapshotIsCopy = false;
-		state.phase = Phase::RolledBack;
-		return true;
-	}
-	if (!filesystem::exists(state.snapshot, error)) {
-		if (error) errorText = "failed to inspect restore snapshot: " + error.message();
-		else errorText = "restore snapshot is missing";
-		return false;
-	}
-	if (filesystem::exists(state.target, error)) {
-		if (error) {
-			errorText = "failed to inspect partial restore target: " + error.message();
-			return false;
-		}
-		BackupManagerInternal::ClearReadonlyAttributesRecursively(state.target);
-		filesystem::remove_all(state.target, error);
-		if (error) {
-			errorText = "failed to clean partial restore target: " + error.message();
-			return false;
-		}
-	}
-	filesystem::rename(state.snapshot, state.target, error);
-	if (error) {
-		errorText = "failed to restore snapshot: " + error.message();
-		return false;
-	}
-	state.snapshot.clear();
-	state.phase = Phase::RolledBack;
-	return true;
+    errorText.clear();
+    if (!state.CanRollback()) return state.phase != Phase::RecoveryRequired;
+    state.rollbackAttempted = true;
+    error_code error;
+    if (filesystem::exists(state.target, error) || error) {
+        state.phase = Phase::RecoveryRequired;
+        errorText = "Rollback refused to overwrite an unexpected target; retained old world: " + state.snapshot.string();
+        return false;
+    }
+    Rename(state, state.snapshot, state.target, error);
+    if (error) {
+        state.phase = Phase::RecoveryRequired;
+        errorText = "Could not restore the old world: " + error.message() + "; retained old world: " + state.snapshot.string();
+        return false;
+    }
+    state.rollbackSucceeded = true;
+    state.phase = Phase::RolledBack;
+    MB_LOG_INFO(minebackup::logging::LogCategory::Restore, "restore.rollback.completed",
+        "Restored original world to {}", wstring_to_utf8(state.target.wstring()));
+    state.snapshot.clear();
+    return true;
+}
+
+CommitResult Commit(State& state, const vector<wstring>& preserve, string& errorText, const CommitOptions& options) {
+    errorText.clear();
+    if (state.phase != Phase::Preparing && state.phase != Phase::Ready)
+        return {CommitStatus::NotCommitted, state.snapshot, "Restore staging is not prepared."};
+    try {
+        if (!preserve.empty() && !CopyPreserved(state.target, state.stage, preserve, errorText, options.stopToken))
+            return {CommitStatus::NotCommitted, {}, errorText};
+        if (!ValidateSafeTree(state.stage, errorText, options.stopToken)) return {CommitStatus::NotCommitted, {}, errorText};
+        if (options.stopToken.stop_requested()) { errorText = "Restore cancelled before commit."; return {CommitStatus::NotCommitted, {}, errorText}; }
+        const auto actualIdentity = RestoreTree::Identity(state.target);
+        if (actualIdentity != state.targetIdentity || filesystem::exists(state.target) != state.targetOriginallyExisted) {
+            errorText = "Restore target changed while preparing the result.";
+            return {CommitStatus::NotCommitted, {}, errorText};
+        }
+        state.phase = Phase::Ready;
+        state.retainStage = true;
+        state.rename = options.rename;
+        MB_LOG_INFO(minebackup::logging::LogCategory::Restore, "restore.commit.begin",
+            "target={} stage={} snapshot={}", wstring_to_utf8(state.target.wstring()),
+            wstring_to_utf8(state.stage.wstring()), wstring_to_utf8(state.snapshot.wstring()));
+        error_code error;
+        if (state.targetOriginallyExisted) {
+            if (filesystem::exists(state.snapshot)) {
+                errorText = "Restore snapshot path already exists.";
+                return {CommitStatus::NotCommitted, {}, errorText};
+            }
+            Rename(state, state.target, state.snapshot, error);
+            if (error) {
+                errorText = "Target cannot be switched: " + error.message() + "; prepared result: " + state.stage.string();
+                return {CommitStatus::NotCommitted, {}, errorText};
+            }
+            state.phase = Phase::OldMoved;
+        }
+        // This short switch is not cancellable. A committed result must never be undone by late cancellation.
+        Rename(state, state.stage, state.target, error);
+        if (error) {
+            errorText = "Could not install prepared restore: " + error.message() + "; prepared result: " + state.stage.string();
+            if (state.CanRollback()) {
+                string rollbackError;
+                if (!Rollback(state, rollbackError)) errorText += "; " + rollbackError;
+            }
+            return {CommitStatus::NotCommitted, state.snapshot, errorText};
+        }
+        state.phase = Phase::Committed;
+        MB_LOG_INFO(minebackup::logging::LogCategory::Restore, "restore.commit.completed",
+            "Installed prepared restore at {}", wstring_to_utf8(state.target.wstring()));
+        state.stage.clear();
+        state.retainStage = false;
+        if (state.targetOriginallyExisted) {
+            BackupManagerInternal::ClearReadonlyAttributesRecursively(state.snapshot);
+            if (options.removeSnapshot) options.removeSnapshot(state.snapshot, error);
+            else filesystem::remove_all(state.snapshot, error);
+            if (error) {
+                errorText = "Restore committed; snapshot cleanup failed: " + error.message();
+                return {CommitStatus::CleanupWarning, state.snapshot, errorText};
+            }
+        }
+        state.snapshot.clear();
+        return {CommitStatus::Committed, {}, {}};
+    } catch (const exception& exception) {
+        errorText = exception.what();
+        if (state.phase == Phase::Committed) return {CommitStatus::CleanupWarning, state.snapshot, errorText};
+        if (state.CanRollback()) { string rollbackError; if (!Rollback(state, rollbackError)) errorText += "; " + rollbackError; }
+        return {CommitStatus::NotCommitted, state.snapshot, errorText};
+    }
 }
 
 } // namespace RestoreWorkspace

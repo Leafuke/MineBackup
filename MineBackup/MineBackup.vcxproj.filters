@@ -120,6 +120,12 @@
     <ClCompile Include="src\infra\ArchiveRunner.cpp">
       <Filter>src\infra</Filter>
     </ClCompile>
+    <ClCompile Include="src\infra\FileUse.cpp">
+      <Filter>src\infra</Filter>
+    </ClCompile>
+    <ClCompile Include="src\infra\RestoreTree.cpp">
+      <Filter>src\infra</Filter>
+    </ClCompile>
     <ClCompile Include="src\runtime\ChainSafeRetention.cpp">
       <Filter>src\runtime</Filter>
     </ClCompile>
@@ -540,6 +546,12 @@
       <Filter>src\infra</Filter>
     </ClInclude>
     <ClInclude Include="src\infra\ArchiveRunner.h">
+      <Filter>src\infra</Filter>
+    </ClInclude>
+    <ClInclude Include="src\infra\FileUse.h">
+      <Filter>src\infra</Filter>
+    </ClInclude>
+    <ClInclude Include="src\infra\RestoreTree.h">
       <Filter>src\infra</Filter>
     </ClInclude>
     <ClInclude Include="src\runtime\BatchReadinessService.h">

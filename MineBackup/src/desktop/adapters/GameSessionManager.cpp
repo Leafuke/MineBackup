@@ -1,3 +1,4 @@
+#include "RuntimeFileLock.h"
 #include "Broadcast.h"
 #include "KnotLinkService.h"
 #include "AppPaths.h"
@@ -56,31 +57,7 @@ namespace {
 }
 
 bool IsWorldOccupied(const filesystem::path& worldPath) {
-	error_code ec;
-	if (!filesystem::is_directory(worldPath, ec) || ec) return false;
-
-	for (const filesystem::path& lockCandidate : {
-		worldPath / L"session.lock", worldPath / L"level.dat" }) {
-		ec.clear();
-		if (filesystem::exists(lockCandidate, ec) && !ec
-			&& IsFileLocked(lockCandidate.wstring())) return true;
-	}
-
-	const filesystem::path dbPath = worldPath / L"db";
-	const filesystem::path dbLockPath = dbPath / L"LOCK";
-	ec.clear();
-	if (filesystem::exists(dbLockPath, ec) && !ec
-		&& IsFileLocked(dbLockPath.wstring())) return true;
-
-	ec.clear();
-	if (!filesystem::is_directory(dbPath, ec) || ec) return false;
-	int scannedFiles = 0;
-	for (filesystem::directory_iterator it(
-		dbPath, filesystem::directory_options::skip_permission_denied, ec), end;
-		it != end && !ec && scannedFiles < 20; it.increment(ec), ++scannedFiles) {
-		if (IsFileLocked(it->path().wstring())) return true;
-	}
-	return false;
+    return !ProbeRuntimeWorldUse(worldPath).IsFree();
 }
 
 SessionWorldKey GameSessionWorldKey(const MyFolder& world) {

@@ -105,9 +105,15 @@ static void main_window_close_callback(GLFWwindow* window)
 		glfwSetWindowShouldClose(window, GLFW_FALSE);
 		auto services = GetDesktopServices();
 		if (CanHideToTray(services->Capabilities())) {
-			(void)services->SetTrayVisible(true);
-			g_appState.showMainApp = false;
-			glfwHideWindow(window);
+			const auto trayStatus = services->SetTrayVisible(true);
+			if (trayStatus.IsAvailable()) {
+				g_appState.showMainApp = false;
+				glfwHideWindow(window);
+			} else {
+				g_appState.showMainApp = true;
+				glfwShowWindow(window);
+				MessageBoxWin("MineBackup", wstring_to_utf8(trayStatus.diagnostic), 1);
+			}
 		}
 		else {
 			glfwIconifyWindow(window);

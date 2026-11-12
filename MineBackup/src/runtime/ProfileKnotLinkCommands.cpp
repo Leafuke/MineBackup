@@ -104,7 +104,12 @@ optional<ResolvedTarget> ResolveTarget(
 			for (const auto& [world, description] : config.worlds) {
 				(void)description;
 				const filesystem::path path = filesystem::path(config.saveRoot) / world;
-				if (IsRuntimeWorldOccupied(path)) {
+				const auto use = ProbeRuntimeWorldUse(path);
+				if (use.state == FileUseState::Unknown) {
+					error = "Could not determine whether a configured world is active.";
+					return nullopt;
+				}
+				if (use.state == FileUseState::Occupied) {
 					occupied.push_back({config, world, path});
 				}
 			}

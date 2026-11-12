@@ -4,6 +4,8 @@
 #include "ArchiveRunner.h"
 #include "BackupService.h"
 #include "OperationResult.h"
+#include "RuntimeFileLock.h"
+#include "RestoreTree.h"
 
 #include <filesystem>
 #include <functional>
@@ -16,8 +18,7 @@ enum class RestoreMode {
 	Overwrite
 };
 
-// Verification-only modes preserve the desktop's legacy reverse/custom semantics.
-// Run always requires the managed plan.
+// Preserve the desktop's legacy chain selection while sharing safety and execution.
 enum class RestoreVerificationMode { Managed, LegacyForward, Reverse };
 
 struct RestoreRequest {
@@ -30,6 +31,10 @@ struct RestoreRequest {
 	bool preservePlayerData = false;
 	std::vector<std::wstring> restorePreservePaths;
 	bool confirmPartialClean = false;
+	// Desktop-only selection adapters; not persisted or exposed as new CLI options.
+	RestoreVerificationMode verificationMode = RestoreVerificationMode::Managed;
+	std::vector<std::wstring> selectors;
+	bool standaloneArchive = false;
 };
 
 struct RestoreSafetyBackup {
@@ -38,6 +43,16 @@ struct RestoreSafetyBackup {
 };
 struct RestoreExecutionOptions {
  std::optional<RestoreSafetyBackup> preparedSafetyBackup;
+ const struct RestorePlan* preparedPlan = nullptr;
+};
+
+struct RestoreExtractionGroup {
+    std::filesystem::path archive;
+    std::vector<ArchiveMember> members;
+    bool selectedOnly = false;
+    std::uintmax_t archiveSize = 0;
+    std::filesystem::file_time_type archiveModified;
+    std::optional<RestoreTree::ObjectIdentity> archiveIdentity;
 };
 
 struct RestorePlan {
@@ -48,6 +63,8 @@ struct RestorePlan {
 	RestoreMode mode = RestoreMode::Clean;
 	std::size_t checkedArchiveCount = 0;
 	bool usesExactSmartPlan = false;
+	std::vector<RestoreExtractionGroup> extractionGroups;
+	RestoreTree::Inventory expectedTree;
 	std::vector<Diagnostic> diagnostics;
 };
 
@@ -66,6 +83,7 @@ struct RestoreServiceDependencies {
 	std::function<void(const RestoreRequest&, std::stop_token)> repairArchiveChain;
 	AppPaths paths;
 	std::function<bool(const std::filesystem::path&)> isWorldOccupied;
+	std::function<FileUseResult(const std::filesystem::path&)> probeWorldUse;
 	std::function<BackupResult(
 		const BackupRequest&,
 		std::stop_token,
@@ -104,7 +122,7 @@ private:
 		const RestoreRequest& request,
 		bool requireColdWorld,
 		std::stop_token stopToken,
-        RestoreVerificationMode verificationMode) const;
+        RestoreVerificationMode verificationMode, const RestorePlan* pinned = nullptr) const;
     RestorePlan VerifyAndRepair(const RestoreRequest& request, bool requireColdWorld,
         std::stop_token stopToken, RestoreVerificationMode verificationMode) const;
 

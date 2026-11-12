@@ -351,6 +351,15 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+    if(WIN32)
+        find_program(MINEBACKUP_TEST_PWSH NAMES pwsh)
+        if(MINEBACKUP_TEST_PWSH)
+            add_test(NAME minebackup.windows.failure_propagation
+                COMMAND ${MINEBACKUP_TEST_PWSH} -NoProfile -File
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/WindowsFailurePropagation.ps1)
+            set_tests_properties(minebackup.windows.failure_propagation PROPERTIES TIMEOUT 30)
+        endif()
+    endif()
     add_executable(minebackup_i18n_tests tests/I18nTest.cpp ${MINEBACKUP_SRC_DIR}/desktop/adapters/i18n.cpp)
     target_link_libraries(minebackup_i18n_tests PRIVATE minebackup_runtime)
     if(MSVC)
@@ -402,7 +411,13 @@ if(BUILD_TESTING)
     target_link_libraries(minebackup_player_preservation_tests PRIVATE minebackup_data_core)
     target_compile_options(minebackup_player_preservation_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
     add_test(NAME minebackup.player_preservation COMMAND minebackup_player_preservation_tests)
-    find_program(MINEBACKUP_TEST_7ZZ NAMES 7zz 7z)
+    if(WIN32)
+        # Exercise the same hash-verified tool as the shipped application. A
+        # WindowsApps execution alias on PATH is not an archive executable.
+        set(MINEBACKUP_TEST_7ZZ "${MINEBACKUP_WINDOWS_7ZIP}")
+    else()
+        find_program(MINEBACKUP_TEST_7ZZ NAMES 7zz 7z)
+    endif()
     if(MINEBACKUP_TEST_7ZZ)
         add_test(NAME minebackup.player_preservation_real_gzip
             COMMAND minebackup_player_preservation_tests ${MINEBACKUP_TEST_7ZZ})
@@ -647,6 +662,12 @@ if(BUILD_TESTING)
                         --cli $<TARGET_FILE:minebackup-cli>
                         --work-root ${CMAKE_CURRENT_BINARY_DIR}/test-work/cli-serve-contract)
                 set_tests_properties(minebackup.cli.serve_contract PROPERTIES TIMEOUT 45)
+                add_test(NAME minebackup.cli.restore_safety
+                    COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_restore_safety.py
+                        --cli $<TARGET_FILE:minebackup-cli>
+                        --work-root ${CMAKE_CURRENT_BINARY_DIR}/test-work)
+                set_tests_properties(minebackup.cli.restore_safety PROPERTIES TIMEOUT 120)
             else()
                 message(STATUS "Python 3 not found; skipping CLI process contract test")
             endif()

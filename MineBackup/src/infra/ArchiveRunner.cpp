@@ -6,6 +6,10 @@
 #include <algorithm>
 #include <cctype>
 #include <limits>
+#include <charconv>
+#include <map>
+#include <set>
+#include <stdexcept>
 
 using namespace std;
 
@@ -62,29 +66,124 @@ ProcessResult ArchiveRunner::Execute(
 	return executor_(spec, stopToken_);
 }
 
+ArchiveInventory ArchiveRunner::ParseMemberListing(const string& listing) {
+    ArchiveInventory inventory;
+    inventory.status = ProcessStatus::Succeeded;
+    try {
+        if (listing.size() > 64u * 1024u * 1024u) throw runtime_error("Archive member listing exceeds 64 MiB.");
+        istringstream input(listing);
+        string line;
+        bool members = false;
+        map<string, string> record;
+        map<wstring, bool> paths;
+        auto addPath = [&](const wstring& path, bool directory) {
+            auto [position, inserted] = paths.emplace(path, directory);
+            if (!inserted && (!directory || !position->second))
+                throw runtime_error("Duplicate or conflicting archive member: " + wstring_to_utf8(path));
+            if (paths.size() > 1000000) throw runtime_error("Archive inventory exceeds the safety limit.");
+            return inserted;
+        };
+        auto finish = [&] {
+            if (record.empty()) return;
+            if (!record.count("Path")) throw runtime_error("Archive record has no path.");
+            string raw = record.at("Path");
+            if (raw.empty() || raw.front() == '/' || raw.front() == '\\' || raw.find(':') != string::npos)
+                throw runtime_error("Unsupported absolute archive member: " + raw);
+            for (unsigned char ch : raw) if (ch < 32 || ch == 127)
+                throw runtime_error("Control characters are not supported in archive names.");
+            replace(raw.begin(), raw.end(), '\\', '/');
+            const auto attributes = record.contains("Attributes") ? record.at("Attributes") : string{};
+            if (record.contains("Folder") && record.at("Folder") != "+" && record.at("Folder") != "-")
+                throw runtime_error("Unrecognized archive member type: " + raw);
+            if (!record.contains("Folder") && attributes.empty())
+                throw runtime_error("Archive member type is missing: " + raw);
+            istringstream modes(attributes);
+            string mode;
+            while (modes >> mode) {
+                if (mode.size() >= 10 && (mode[1] == 'r' || mode[1] == '-')
+                    && (mode[2] == 'w' || mode[2] == '-') && mode[0] != '-' && mode[0] != 'd')
+                    throw runtime_error("Archive special files are not supported: " + raw);
+            }
+            if ((record.contains("Anti") && record.at("Anti") == "+")
+                || (record.contains("Alternate Stream") && record.at("Alternate Stream") == "+"))
+                throw runtime_error("Archive anti-items and alternate streams are not supported: " + raw);
+            const bool directory = (record.contains("Folder") && record.at("Folder") == "+")
+                || attributes.starts_with("D") || attributes.find(" d") != string::npos || raw.back() == '/';
+            if (directory && raw.back() == '/') raw.pop_back();
+            if (raw.empty()) throw runtime_error("Empty archive member.");
+            if (record.contains("Symbolic Link") || record.contains("Hard Link")
+                || attributes.find('l') != string::npos)
+                throw runtime_error("Archive links are not supported.");
+            uintmax_t size = 0;
+            if (!record.contains("Size")) throw runtime_error("Archive member size is missing: " + raw);
+            const auto& number = record.at("Size");
+            auto parsed = from_chars(number.data(), number.data() + number.size(), size);
+            if (parsed.ec != errc{} || parsed.ptr != number.data() + number.size())
+                throw runtime_error("Archive member size is invalid: " + raw);
+            wstring path = utf8_to_wstring(raw);
+            if (wstring_to_utf8(path) != raw) throw runtime_error("Archive member is not valid UTF-8.");
+            size_t start = 0;
+            for (;;) {
+                auto slash = path.find(L'/', start);
+                const auto part = path.substr(start, slash == wstring::npos ? slash : slash - start);
+                if (part.empty() || part == L"." || part == L"..")
+                    throw runtime_error("Unsafe archive member: " + raw);
+                if (slash == wstring::npos) break;
+                addPath(path.substr(0, slash), true);
+                start = slash + 1;
+            }
+            // An implicit parent followed by one explicit directory is valid.
+            // Duplicate files and file/directory conflicts are never valid.
+            if (addPath(path, directory) || directory)
+                inventory.members.push_back({std::move(path), directory, size});
+            record.clear();
+        };
+        set<wstring> explicitDirectories;
+        while (getline(input, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line == "----------" && !members) { members = true; continue; }
+            if (!members) continue;
+            if (line.empty()) { finish(); continue; }
+            const auto separator = line.find(" = ");
+            if (separator == string::npos) throw runtime_error("Unrecognized archive listing record.");
+            const auto key = line.substr(0, separator);
+            if (!record.emplace(key, line.substr(separator + 3)).second)
+                throw runtime_error("Repeated archive listing field: " + key);
+        }
+        finish();
+        if (!members || inventory.members.empty()) throw runtime_error("Archive member listing is missing or unrecognized.");
+        vector<ArchiveMember> unique;
+        for (auto& member : inventory.members) {
+            if (!member.directory || explicitDirectories.insert(member.path).second) unique.push_back(std::move(member));
+        }
+        inventory.members = std::move(unique);
+    } catch (const exception& exception) {
+        inventory.members.clear();
+        inventory.status = ProcessStatus::ExitedWithError;
+        inventory.error = exception.what();
+    }
+    return inventory;
+}
+
 bool ArchiveRunner::ValidateMemberListing(const string& listing, string& error) {
- error.clear(); istringstream input(listing); string line; bool members=false; bool sawPath=false;
- while (getline(input,line)) {
-  if (!line.empty() && line.back()=='\r') line.pop_back();
-  if (line=="----------") {members=true; continue;}
-  if (members && (line.starts_with("Symbolic Link = ") || line.starts_with("Hard Link = ")
-      || (line.starts_with("Attributes = ") && line.find("l", 13) != string::npos))) {
-   error="archive links are not supported"; return false;
-  }
-  if (!members || !line.starts_with("Path = ")) continue;
-  sawPath=true; string path=line.substr(7); replace(path.begin(),path.end(),'\\','/');
-  if (path.empty() || path.front()=='/' || path.find(':')!=string::npos) {error="unsupported absolute archive member: "+path; return false;}
-  istringstream parts(path); string part;
-  while(getline(parts,part,'/')) if(part==".." || part.empty()) {error="unsafe archive member: "+path; return false;}
- }
- if (!members || !sawPath) {error="archive member listing is missing or unrecognized"; return false;}
- return true;
+    const auto inventory = ParseMemberListing(listing);
+    error = inventory.error;
+    return inventory.IsValid();
+}
+
+ArchiveInventory ArchiveRunner::InspectMembers(const filesystem::path& archive, bool lowPriority) const {
+    const auto listed = Execute({L"l", L"-slt", L"-sccUTF-8", archive.wstring()}, {}, lowPriority,
+        64u * 1024u * 1024u, chrono::seconds(60));
+    if (listed.status != ProcessStatus::Succeeded || listed.outputTruncated)
+        return {{}, listed.status == ProcessStatus::Cancelled ? ProcessStatus::Cancelled : ProcessStatus::ExitedWithError,
+            "Could not obtain a complete archive member listing."};
+    return ParseMemberListing(listed.standardOutput);
 }
 
 bool ArchiveRunner::ValidateMembers(const filesystem::path& archive, string& error, bool lowPriority) const {
- const auto listed=Execute({L"l",L"-slt",L"-sccUTF-8",archive.wstring()}, {},lowPriority, 64u * 1024u * 1024u, chrono::seconds(60));
- if(listed.status!=ProcessStatus::Succeeded || listed.outputTruncated) {error="could not inspect archive member paths"; return false;}
- return ValidateMemberListing(listed.standardOutput,error);
+    const auto inventory = InspectMembers(archive, lowPriority);
+    error = inventory.error;
+    return inventory.IsValid();
 }
 
 bool ArchiveRunner::ExecuteLogged(

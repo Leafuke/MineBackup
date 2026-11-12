@@ -17,6 +17,7 @@ set(MINEBACKUP_DATA_CORE_SOURCES
     ${MINEBACKUP_SRC_DIR}/infra/AtomicFileWriter.cpp
     ${MINEBACKUP_SRC_DIR}/infra/BackupChangeDetector.cpp
     ${MINEBACKUP_SRC_DIR}/infra/DiagnosticLogExporter.cpp
+    ${MINEBACKUP_SRC_DIR}/infra/FileUse.cpp
     ${MINEBACKUP_SRC_DIR}/infra/ExternalToolManager.cpp
     ${MINEBACKUP_SRC_DIR}/infra/InterruptedTaskRecovery.cpp
     ${MINEBACKUP_SRC_DIR}/infra/KnotLinkCommandDispatcher.cpp
@@ -33,6 +34,7 @@ set(MINEBACKUP_DATA_CORE_SOURCES
     ${MINEBACKUP_SRC_DIR}/infra/ProcessInspectionService.cpp
     ${MINEBACKUP_SRC_DIR}/infra/ProcessRunner.cpp
     ${MINEBACKUP_SRC_DIR}/infra/RcloneClient.cpp
+    ${MINEBACKUP_SRC_DIR}/infra/RestoreTree.cpp
     ${MINEBACKUP_SRC_DIR}/infra/ReadOnlyMappedFile.cpp
     ${MINEBACKUP_SRC_DIR}/infra/RemoteContentService.cpp
     ${MINEBACKUP_SRC_DIR}/infra/Sha256.cpp
@@ -198,6 +200,8 @@ set(MINEBACKUP_DATA_CORE_HEADERS
     ${MINEBACKUP_SRC_DIR}/infra/AtomicFileWriter.h
     ${MINEBACKUP_SRC_DIR}/infra/BackupChangeDetector.h
     ${MINEBACKUP_SRC_DIR}/infra/DiagnosticLogExporter.h
+    ${MINEBACKUP_SRC_DIR}/infra/FileUse.h
+    ${MINEBACKUP_SRC_DIR}/infra/RestoreTree.h
     ${MINEBACKUP_SRC_DIR}/infra/ExternalToolManager.h
     ${MINEBACKUP_SRC_DIR}/infra/InterruptedTaskRecovery.h
     ${MINEBACKUP_SRC_DIR}/infra/KnotLinkCommandDispatcher.h

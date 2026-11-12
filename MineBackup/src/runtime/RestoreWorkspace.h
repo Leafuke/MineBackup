@@ -6,6 +6,7 @@
 #include <system_error>
 #include <string>
 #include <vector>
+#include "RestoreTree.h"
 
 namespace RestoreWorkspace {
 
@@ -14,15 +15,24 @@ enum class Mode {
 	Overlay
 };
 
-enum class Phase { Empty, Prepared, Committed, RolledBack };
+enum class Phase { Empty, Preparing, Ready, OldMoved, Committed, RolledBack, RecoveryRequired };
 
 struct State {
 	std::filesystem::path target;
+	std::filesystem::path stage;
 	std::filesystem::path snapshot;
 	bool targetOriginallyExisted = false;
-	bool snapshotIsCopy = false;
+	bool retainStage = false;
+	bool rollbackAttempted = false;
+	bool rollbackSucceeded = false;
+	std::optional<RestoreTree::ObjectIdentity> targetIdentity;
+	std::function<void(const std::filesystem::path&, const std::filesystem::path&, std::error_code&)> rename;
 	Phase phase = Phase::Empty;
-	bool CanRollback() const { return phase == Phase::Prepared; }
+	State() = default;
+	State(const State&) = delete;
+	State& operator=(const State&) = delete;
+	~State();
+	bool CanRollback() const { return phase == Phase::OldMoved; }
 };
 
 bool ValidateSafeTree(const std::filesystem::path& root, std::string& error, std::stop_token token = {});
@@ -35,7 +45,8 @@ bool Prepare(
 	const std::filesystem::path& target,
 	State& state,
 	std::string& errorText,
-	Mode mode = Mode::Clean);
+	Mode mode = Mode::Clean,
+	std::stop_token token = {});
 
 enum class CommitStatus { NotCommitted, Committed, CleanupWarning };
 struct CommitResult {
@@ -47,6 +58,7 @@ struct CommitResult {
 struct CommitOptions {
 	// Optional deterministic cleanup fault injection; empty in production.
 	std::function<void(const std::filesystem::path&, std::error_code&)> removeSnapshot;
+	std::function<void(const std::filesystem::path&, const std::filesystem::path&, std::error_code&)> rename;
 	std::stop_token stopToken;
 };
 
@@ -57,5 +69,6 @@ CommitResult Commit(
 	const CommitOptions& options = {});
 
 bool Rollback(State& state, std::string& errorText);
+bool Cleanup(State& state, std::string& errorText);
 
 } // namespace RestoreWorkspace

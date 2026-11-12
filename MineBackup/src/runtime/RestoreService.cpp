@@ -10,6 +10,7 @@
 #include "PlayerDataPreservation.h"
 #include "WorldIdentity.h"
 #include "PathIdentity.h"
+#include "PathRuleSet.h"
 #include "text_to_text.h"
 
 #include <algorithm>
@@ -19,6 +20,9 @@
 #include <map>
 #include <set>
 #include <sstream>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 using namespace std;
 using namespace BackupManagerInternal;
@@ -40,32 +44,62 @@ Diagnostic Failure(string eventId, string detail = {}) {
 
 
 
-bool WorldOccupied(const RestoreRequest& request, const filesystem::path& root,
-    const function<bool(const filesystem::path&)>& occupied) {
-    if (!occupied) return false;
-    if (occupied(root)) return true;
-    if (!request.preservePlayerData && request.restorePreservePaths.empty()) return false;
+FileUseResult WorldUse(const filesystem::path& root, const RestoreServiceDependencies& dependencies) {
+    if (dependencies.probeWorldUse) return dependencies.probeWorldUse(root);
+    if (!dependencies.isWorldOccupied) return ProbeRuntimeWorldUse(root);
+    // Compatibility for existing injected probes; production uses the result-valued probe.
     try {
-        if (!filesystem::exists(root)) return false;
+        if (dependencies.isWorldOccupied(root)) return {FileUseState::Occupied, root, 0, "World is occupied."};
+        if (!filesystem::exists(root)) return {};
         string error;
-        if (!RestoreWorkspace::ValidateSafeTree(root, error)) return true;
+        if (!RestoreWorkspace::ValidateSafeTree(root, error)) return {FileUseState::Unknown, root, 0, error};
         for (const auto& entry : filesystem::recursive_directory_iterator(root)) {
-            if (entry.path().filename() == "level.dat" && occupied(entry.path().parent_path())) return true;
+            if ((entry.path().filename() == "level.dat" || entry.path().filename() == "session.lock")
+                && dependencies.isWorldOccupied(entry.path().parent_path()))
+                return {FileUseState::Occupied, entry.path().parent_path(), 0, "Nested world is occupied."};
         }
-        return false;
-    } catch (...) { return true; } // An uninspectable world is never safe to replace.
+        return {};
+    } catch (const exception& exception) { return {FileUseState::Unknown, root, 0, exception.what()}; }
+}
+Diagnostic UseFailure(const FileUseResult& use) {
+    return Failure(use.state == FileUseState::Occupied ? "restore.world.occupied" : "restore.world.use_unknown",
+        use.detail + "; path=" + wstring_to_utf8(use.path.wstring()) + "; native=" + to_string(use.nativeError));
 }
 
-void CleanupMarkers(const filesystem::path& target) {
+void CleanupMarkers(const filesystem::path& target, RestoreTree::Inventory* expected = nullptr, stop_token token = {}) {
 	for (const wchar_t* marker : {
 		FolderRewindFormat::kInternalRestoreMarkerDirectoryName,
 		L"__MineBackup_Internal"}) {
 		error_code error;
 		const filesystem::path path = target / marker;
-		if (!filesystem::exists(path, error) || error) continue;
+		if (!filesystem::exists(path, error)) {
+            if (error) throw system_error(error, "Could not inspect restore marker");
+            continue;
+        }
+        if (expected) {
+            vector<filesystem::path> removed{path.lexically_relative(target)};
+            if (filesystem::is_directory(path)) for (const auto& item : filesystem::recursive_directory_iterator(path))
+                removed.push_back(item.path().lexically_relative(target));
+            string detail;
+            if (!RestoreTree::ApplyChanges(*expected, target, removed, {}, detail, token)) throw runtime_error(detail);
+        }
 		ClearReadonlyAttributesRecursively(path);
 		filesystem::remove_all(path, error);
+        if (error) throw system_error(error, "Could not remove restore marker");
 	}
+}
+
+void PlanLegacyPreservation(RestoreTree::Inventory& expected, const filesystem::path& current,
+    const filesystem::path& staging, vector<wstring> rules, stop_token token) {
+    rules.push_back(L"session.lock");
+    const PathRuleSet matcher(rules);
+    RestoreTree::Inventory source;
+    string error;
+    if (!RestoreTree::Capture(current, source, error, token)) throw runtime_error(error);
+    vector<ArchiveMember> selected;
+    for (const auto& [name, member] : source)
+        if (matcher.MatchesSelfOrAncestor(current / filesystem::path(name), current)) selected.push_back(member);
+    if (!selected.empty() && !RestoreTree::Merge(expected, selected, error, staging, token)) throw runtime_error(error);
 }
 
 bool BuildMetadataChain(
@@ -220,39 +254,101 @@ bool BuildSmartFilePlan(
 	return true;
 }
 
-bool ExtractChain(
-	const RestorePlan& plan,
-	const filesystem::path& metadata,
-	const filesystem::path& target,
-	const ArchiveRunner& runner,
-	const AppPaths& paths,
-	bool lowPriority) {
-	if (!plan.usesExactSmartPlan) {
-		for (const auto& archive : plan.archiveChain) {
-			if (runner.Execute({L"x", archive.wstring(), L"-o" + target.wstring(), L"-y"},
-				{}, lowPriority).status != ProcessStatus::Succeeded) return false;
-		}
-		return true;
-	}
-	SmartFilePlan smart;
-	if (!BuildSmartFilePlan(metadata, plan.archiveChain, smart)) return false;
-	error_code error;
-	filesystem::create_directories(paths.runtimeRoot, error);
-	for (size_t index = 0; index < smart.archiveGroups.size(); ++index) {
-		const auto& group = smart.archiveGroups[index];
-		const filesystem::path list = paths.runtimeRoot
-			/ (L"restore-" + to_wstring(chrono::steady_clock::now().time_since_epoch().count())
-				+ L"-" + to_wstring(index) + L".txt");
-		ScopedRuntimeArtifact cleanup(list);
-		ofstream output(list, ios::binary | ios::trunc);
-		if (!output.is_open()) return false;
-		for (const auto& file : group.files) output << wstring_to_utf8(file) << '\n';
-		output.close();
-		if (runner.Execute({L"x", group.archive.wstring(), L"@" + list.wstring(),
-			L"-o" + target.wstring(), L"-y"}, {}, lowPriority).status
-			!= ProcessStatus::Succeeded) return false;
-	}
-	return true;
+bool Glob(const wstring& pattern, const wstring& text) {
+    auto equal = [](wchar_t left, wchar_t right) {
+#ifdef _WIN32
+        // Preserve 7-Zip's Windows selector matching; destination collisions are
+        // independently checked with the filesystem's actual namespace rules.
+        return CompareStringOrdinal(&left, 1, &right, 1, TRUE) == CSTR_EQUAL;
+#else
+        return left == right;
+#endif
+    };
+    size_t p = 0, t = 0, star = wstring::npos, retry = 0;
+    while (t < text.size()) {
+        if (p < pattern.size() && (pattern[p] == L'?' || equal(pattern[p], text[t]))) { ++p; ++t; }
+        else if (p < pattern.size() && pattern[p] == L'*') { star = p++; retry = t; }
+        else if (star != wstring::npos) { p = star + 1; t = ++retry; }
+        else return false;
+    }
+    while (p < pattern.size() && pattern[p] == L'*') ++p;
+    return p == pattern.size();
+}
+
+bool Selectors(const vector<wstring>& input, vector<wstring>& output, string& error) {
+    for (auto value : input) {
+        replace(value.begin(), value.end(), L'\\', L'/');
+        if (value.empty() || value.front() == L'/' || value.front() == L'-' || value.front() == L'@'
+            || value.find(L':') != wstring::npos) { error = "Invalid custom restore selector."; return false; }
+        if (value.back() == L'/') value.pop_back();
+        size_t start = 0;
+        for (size_t end = 0; end <= value.size(); ++end) {
+            if (end != value.size() && value[end] != L'/') {
+                if (value[end] < 32 || value[end] == 127) { error = "Invalid restore selector control character."; return false; }
+                continue;
+            }
+            const auto part = value.substr(start, end - start);
+            if (part.empty() || part == L"." || part == L"..") { error = "Invalid custom restore selector."; return false; }
+            start = end + 1;
+        }
+        output.push_back(std::move(value));
+    }
+    return true;
+}
+
+void PrepareDirectoryLayout(const RestorePlan& plan, const filesystem::path& staging, stop_token token) {
+    for (const auto& [name, member] : plan.expectedTree) {
+        if (token.stop_requested()) throw runtime_error("Restore cancelled.");
+        if (!member.directory) continue;
+        const auto destination = staging / filesystem::path(name);
+        filesystem::create_directory(destination);
+        const auto original = plan.targetWorld / filesystem::path(name);
+        string error;
+        if (filesystem::is_directory(original) && !RestoreTree::CopyDirectoryProperties(original, destination, error))
+            throw runtime_error(error);
+    }
+}
+
+void PreserveDirectoryProperties(const filesystem::path& original, const filesystem::path& staging, stop_token token) {
+    string error;
+    RestoreTree::Inventory actual;
+    if (!RestoreTree::Capture(staging, actual, error, token)) throw runtime_error(error);
+    if (!RestoreTree::CopyDirectoryProperties(original, staging, error)) throw runtime_error(error);
+    for (const auto& [name, member] : actual) {
+        if (token.stop_requested()) throw runtime_error("Restore cancelled.");
+        if (member.directory && filesystem::is_directory(original / filesystem::path(name))
+            && !RestoreTree::CopyDirectoryProperties(original / filesystem::path(name), staging / filesystem::path(name), error))
+            throw runtime_error(error);
+    }
+}
+
+bool ExtractChain(const RestorePlan& plan, const filesystem::path&,
+    const filesystem::path& target, const ArchiveRunner& runner,
+    const AppPaths& paths, bool lowPriority) {
+    for (size_t index = 0; index < plan.extractionGroups.size(); ++index) {
+        const auto& group = plan.extractionGroups[index];
+        auto unchanged = [&] {
+            return RestoreTree::Identity(group.archive) == group.archiveIdentity
+                && filesystem::file_size(group.archive) == group.archiveSize
+                && filesystem::last_write_time(group.archive) == group.archiveModified;
+        };
+        if (!unchanged()) return false;
+        if (group.members.empty()) continue;
+        vector<wstring> arguments{L"x", group.archive.wstring(), L"-o" + target.wstring(), L"-y", L"-spd", L"-scsUTF-8"};
+        filesystem::path list;
+        if (group.selectedOnly) list = paths.runtimeRoot / (L"restore-" + FolderRewindFormat::GenerateGuidString() + L".txt");
+        ScopedRuntimeArtifact cleanup(list);
+        if (group.selectedOnly) {
+            filesystem::create_directories(paths.runtimeRoot);
+            ofstream output(list, ios::binary | ios::trunc);
+            for (const auto& member : group.members) output << wstring_to_utf8(member.path) << '\n';
+            output.close();
+            if (!output) return false;
+            arguments.push_back(L"@" + list.wstring());
+        }
+        if (runner.Execute(std::move(arguments), {}, lowPriority).status != ProcessStatus::Succeeded || !unchanged()) return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -273,8 +369,9 @@ RestorePlan RestoreService::BuildAndVerify(
 	const RestoreRequest& request,
 	bool requireColdWorld,
 	stop_token stopToken,
-    RestoreVerificationMode verificationMode) const {
+    RestoreVerificationMode verificationMode, const RestorePlan* pinned) const {
 	RestorePlan plan;
+    try {
 	plan.mode = request.mode;
 	plan.targetWorld = filesystem::path(request.config.saveRoot) / request.world.relativePath;
 	if (request.config.pendingLocalBinding) {
@@ -315,7 +412,7 @@ RestorePlan RestoreService::BuildAndVerify(
 	plan.selectedArchive = request.archive.is_absolute()
 		? request.archive.lexically_normal()
 		: (backupRoot / request.archive).lexically_normal();
-	if (!PathIdentity::IsEqualOrDescendant(plan.selectedArchive, backupRoot) || !PathIdentity::PathsEqual(plan.selectedArchive.parent_path(), backupRoot)) {
+	if (!request.standaloneArchive && (!PathIdentity::IsEqualOrDescendant(plan.selectedArchive, backupRoot) || !PathIdentity::PathsEqual(plan.selectedArchive.parent_path(), backupRoot))) {
         plan.diagnostics.push_back(Failure("restore.backup.outside_storage")); return plan;
     }
     if (!filesystem::is_regular_file(plan.selectedArchive)) {
@@ -333,10 +430,10 @@ RestorePlan RestoreService::BuildAndVerify(
     if (!RestorePreservedPaths::Normalize(request.restorePreservePaths, normalizedPreserve, preservationError)) {
         plan.diagnostics.push_back(Failure("restore.preserve.invalid", preservationError)); return plan;
     }
-    if (!partial && !FolderRewindFormat::IsSmartBackupType(selectedName) && !FolderRewindFormat::IsFullLikeBackupType(selectedName)) {
+    if (!request.standaloneArchive && !partial && !FolderRewindFormat::IsSmartBackupType(selectedName) && !FolderRewindFormat::IsFullLikeBackupType(selectedName)) {
         plan.diagnostics.push_back(Failure("restore.backup.type_invalid", wstring_to_utf8(selectedName))); return plan;
     }
-    if (partial) {
+    if (request.standaloneArchive || partial) {
         plan.archiveChain.push_back(plan.selectedArchive);
     } else if (verificationMode == RestoreVerificationMode::Reverse) {
         plan.archiveChain = BuildReverseRestoreChain(backupRoot, plan.selectedArchive);
@@ -360,6 +457,23 @@ RestorePlan RestoreService::BuildAndVerify(
     } else {
         plan.archiveChain.push_back(plan.selectedArchive);
     }
+    if (pinned) {
+        if (!IsSuccessful(pinned->code) || !PathIdentity::PathsEqual(pinned->targetWorld, plan.targetWorld)
+            || !PathIdentity::PathsEqual(pinned->selectedArchive, plan.selectedArchive) || pinned->archiveChain.empty()) {
+            plan.diagnostics.push_back(Failure("restore.prepared_plan.invalid")); return plan;
+        }
+        for (const auto& group : pinned->extractionGroups) {
+            if (RestoreTree::Identity(group.archive) != group.archiveIdentity
+                || filesystem::file_size(group.archive) != group.archiveSize
+                || filesystem::last_write_time(group.archive) != group.archiveModified) {
+                plan.diagnostics.push_back(Failure("restore.archive.changed")); return plan;
+            }
+        }
+        if (!request.standaloneArchive && any_of(pinned->archiveChain.begin(), pinned->archiveChain.end(), [&](const auto& path) {
+            return !PathIdentity::PathsEqual(path.parent_path(), backupRoot);
+        })) { plan.diagnostics.push_back(Failure("restore.prepared_plan.invalid")); return plan; }
+        plan.archiveChain = pinned->archiveChain;
+    }
     if (plan.archiveChain.empty()) {
         plan.diagnostics.push_back(Failure("restore.chain.full_base_missing", wstring_to_utf8(selectedName))); return plan;
     }
@@ -372,35 +486,86 @@ RestorePlan RestoreService::BuildAndVerify(
 			wstring_to_utf8(runner.Resolution().diagnostic)));
 		return plan;
 	}
-	for (const auto& archive : plan.archiveChain) {
-		if (stopToken.stop_requested()) {
-			plan.code = OperationCode::Cancelled;
-			plan.diagnostics.push_back({"restore.cancelled", DiagnosticSeverity::Warning, {}});
-			return plan;
-		}
-		const auto tested = runner.Execute(
-			{L"t", archive.wstring(), L"-y"}, {}, request.config.useLowPriority);
-		if (tested.status != ProcessStatus::Succeeded) {
-			plan.code = tested.status == ProcessStatus::Cancelled
-				? OperationCode::Cancelled : OperationCode::VerificationFailed;
-			plan.diagnostics.push_back(Failure("restore.archive.corrupt",
-				wstring_to_utf8(archive.wstring())));
-			return plan;
-		}
-		string memberError;
-		if (!runner.ValidateMembers(archive, memberError, request.config.useLowPriority)) {
-			plan.code=OperationCode::VerificationFailed;
-			plan.diagnostics.push_back(Failure("restore.archive.paths_unsupported", memberError)); return plan;
-		}
-		++plan.checkedArchiveCount;
-	}
-	if (requireColdWorld && WorldOccupied(request, plan.targetWorld, dependencies_.isWorldOccupied)) {
-		plan.diagnostics.push_back(Failure("restore.world.occupied",
-			wstring_to_utf8(plan.targetWorld.wstring())));
-		return plan;
-	}
+    vector<wstring> selectors;
+    string memberError;
+    if (!Selectors(request.selectors, selectors, memberError)) {
+        plan.diagnostics.push_back(Failure("restore.selection.invalid", memberError)); return plan;
+    }
+    SmartFilePlan exact;
+    if (plan.usesExactSmartPlan && !BuildSmartFilePlan(storagePaths.metadataDir, plan.archiveChain, exact)) {
+        plan.diagnostics.push_back(Failure("restore.smart.plan_invalid")); return plan;
+    }
+    if (request.mode == RestoreMode::Overwrite && !RestoreTree::Capture(plan.targetWorld, plan.expectedTree, memberError, stopToken)) {
+        plan.diagnostics.push_back(Failure("restore.target.unreadable", memberError)); return plan;
+    }
+    bool selectedAnything = false;
+    for (const auto& archive : plan.archiveChain) {
+        if (stopToken.stop_requested()) { plan.code = OperationCode::Cancelled; return plan; }
+        RestoreExtractionGroup group;
+        group.archive = archive;
+        group.archiveIdentity = RestoreTree::Identity(archive);
+        group.archiveSize = filesystem::file_size(archive);
+        group.archiveModified = filesystem::last_write_time(archive);
+        if (!group.archiveIdentity) { plan.diagnostics.push_back(Failure("restore.archive.unreadable")); return plan; }
+        const auto tested = runner.Execute({L"t", archive.wstring(), L"-y"}, {}, request.config.useLowPriority);
+        if (tested.status != ProcessStatus::Succeeded) {
+            plan.code = tested.status == ProcessStatus::Cancelled ? OperationCode::Cancelled : OperationCode::VerificationFailed;
+            plan.diagnostics.push_back(Failure("restore.archive.corrupt", wstring_to_utf8(archive.wstring()))); return plan;
+        }
+        const auto inventory = runner.InspectMembers(archive, request.config.useLowPriority);
+        if (!inventory.IsValid()) {
+            plan.code = inventory.status == ProcessStatus::Cancelled ? OperationCode::Cancelled : OperationCode::VerificationFailed;
+            plan.diagnostics.push_back(Failure("restore.archive.paths_unsupported", inventory.error)); return plan;
+        }
+        if (RestoreTree::Identity(archive) != group.archiveIdentity || filesystem::file_size(archive) != group.archiveSize
+            || filesystem::last_write_time(archive) != group.archiveModified) {
+            plan.diagnostics.push_back(Failure("restore.archive.changed")); return plan;
+        }
+        group.selectedOnly = plan.usesExactSmartPlan || !selectors.empty();
+        set<wstring> owned;
+        if (plan.usesExactSmartPlan) {
+            for (const auto& item : exact.archiveGroups) if (item.archive == archive) owned.insert(item.files.begin(), item.files.end());
+        }
+        for (const auto& member : inventory.members) {
+            if (plan.usesExactSmartPlan && !owned.contains(member.path)) continue;
+            if (!selectors.empty() && none_of(selectors.begin(), selectors.end(), [&](const wstring& selector) {
+                return Glob(selector, member.path) || Glob(selector + L"/*", member.path);
+            })) continue;
+            group.members.push_back(member);
+        }
+        if (plan.usesExactSmartPlan) for (const auto& path : owned) {
+            if (none_of(group.members.begin(), group.members.end(), [&](const auto& member) { return member.path == path && !member.directory; })) {
+                plan.diagnostics.push_back(Failure("restore.smart.member_missing", wstring_to_utf8(path))); return plan;
+            }
+        }
+        selectedAnything = selectedAnything || !group.members.empty();
+        RestoreTree::Inventory archiveTree;
+        if (!RestoreTree::Merge(archiveTree, group.members, memberError)
+            || !RestoreTree::ValidateNames(archiveTree, plan.targetWorld, memberError, stopToken)
+            || !RestoreTree::Merge(plan.expectedTree, group.members, memberError, plan.targetWorld, stopToken)) {
+            plan.code = stopToken.stop_requested() ? OperationCode::Cancelled : OperationCode::VerificationFailed;
+            plan.diagnostics.push_back(Failure("restore.archive.member_collision", memberError)); return plan;
+        }
+        plan.extractionGroups.push_back(std::move(group));
+        ++plan.checkedArchiveCount;
+    }
+    if (!selectors.empty() && !selectedAnything) { plan.diagnostics.push_back(Failure("restore.selection.empty")); return plan; }
+    if (!RestoreTree::ValidateNames(plan.expectedTree, plan.targetWorld, memberError, stopToken)) {
+        plan.code = stopToken.stop_requested() ? OperationCode::Cancelled : OperationCode::VerificationFailed;
+        plan.diagnostics.push_back(Failure("restore.archive.member_collision", memberError)); return plan;
+    }
+    if (requireColdWorld) {
+        const auto use = WorldUse(plan.targetWorld, dependencies_);
+        if (!use.IsFree()) { plan.diagnostics.push_back(UseFailure(use)); return plan; }
+    }
+
 	plan.code = OperationCode::Success;
 	return plan;
+    } catch (const exception& exception) {
+        plan.code = stopToken.stop_requested() ? OperationCode::Cancelled : OperationCode::VerificationFailed;
+        plan.diagnostics.push_back(Failure("restore.preflight.failed", exception.what()));
+        return plan;
+    }
 }
 
 RestorePlan RestoreService::VerifyAndRepair(const RestoreRequest& request, bool requireColdWorld,
@@ -442,7 +607,8 @@ RestorePlan RestoreService::VerifyAndRepair(const RestoreRequest& request, bool 
 
 RestorePlan RestoreService::Verify(const RestoreRequest& request, stop_token stopToken,
     RestoreVerificationMode verificationMode) const {
-    auto plan = VerifyAndRepair(request, false, stopToken, verificationMode);
+    auto plan = VerifyAndRepair(request, false, stopToken,
+        verificationMode == RestoreVerificationMode::Managed ? request.verificationMode : verificationMode);
     if (plan.code == OperationCode::RestoreFailed) plan.code = OperationCode::VerificationFailed;
     return plan;
 }
@@ -460,7 +626,9 @@ RestoreResult RestoreService::Run(
 
 	optional<BackupRequest> safetyBackupRequest;
 	result.dryRun = dryRun;
-	result.plan = VerifyAndRepair(request, true, stopToken, RestoreVerificationMode::Managed);
+	result.plan = options.preparedPlan
+        ? BuildAndVerify(request, true, stopToken, request.verificationMode, options.preparedPlan)
+        : VerifyAndRepair(request, true, stopToken, request.verificationMode);
 	result.code = result.plan.code;
 	result.diagnostics = result.plan.diagnostics;
 	if (!IsSuccessful(result.plan.code) || dryRun) return result;
@@ -493,11 +661,10 @@ RestoreResult RestoreService::Run(
 			return result;
 		}
 	}
-	if (WorldOccupied(request, result.plan.targetWorld, dependencies_.isWorldOccupied)) {
-		result.code = OperationCode::RestoreFailed;
-		result.diagnostics.push_back(Failure("restore.world.occupied"));
-		return result;
-	}
+    const auto beforePrepareUse = WorldUse(result.plan.targetWorld, dependencies_);
+    if (!beforePrepareUse.IsFree()) {
+        result.code = OperationCode::RestoreFailed; result.diagnostics.push_back(UseFailure(beforePrepareUse)); return result;
+    }
 	WorldOperationGuard guard(result.plan.targetWorld, FolderState::RESTORE);
 	if (!guard.Acquired()) {
 		result.code = OperationCode::RestoreFailed;
@@ -508,83 +675,68 @@ RestoreResult RestoreService::Run(
 		request.config.zipPath, dependencies_.paths, stopToken);
 	RestoreWorkspace::State workspace;
 	string errorText;
-	const bool advancedPreservation = request.preservePlayerData || !request.restorePreservePaths.empty();
-	filesystem::path staging;
-	if (advancedPreservation) {
-		// A sibling staging tree keeps extraction and all preservation work away
-		// from live data. Only a fully prepared tree can enter the commit window.
-		staging = result.plan.targetWorld.parent_path()
-			/ (".minebackup-restore-stage-" + wstring_to_utf8(FolderRewindFormat::GenerateGuidString()));
-	}
-	ScopedRuntimeArtifact stageCleanup(staging);
-	bool prepared = false;
-	bool extracted = false;
-	bool committed = false;
-	try {
-		if (advancedPreservation) {
-			if (!RestoreWorkspace::ValidateSafeTree(result.plan.targetWorld, errorText, stopToken)) throw runtime_error(errorText);
-			if (!filesystem::create_directory(staging)) throw runtime_error("Could not create isolated restore staging.");
-			if (request.mode == RestoreMode::Overwrite) {
-				// Never follow a source link while preparing an overlay.
-				for (const auto& entry : filesystem::recursive_directory_iterator(result.plan.targetWorld)) {
-					if (stopToken.stop_requested()) throw runtime_error("Restore cancelled.");
-					auto status = entry.symlink_status();
-					if (filesystem::is_symlink(status) || (!filesystem::is_regular_file(status) && !filesystem::is_directory(status)))
-						throw runtime_error("Restore preservation does not accept links or special files.");
-				}
-				filesystem::copy(result.plan.targetWorld, staging, filesystem::copy_options::recursive | filesystem::copy_options::overwrite_existing);
-			}
-			extracted = ExtractChain(result.plan, GetMetadataDirectory(request.config, request.world.relativePath),
-				staging, runner, dependencies_.paths, request.config.useLowPriority);
-			if (!extracted || stopToken.stop_requested()) throw runtime_error("Restore staging extraction failed or cancelled.");
-			if (!RestoreWorkspace::ValidateSafeTree(staging, errorText, stopToken)) throw runtime_error(errorText);
-			CleanupMarkers(staging);
-			if (request.mode == RestoreMode::Clean && !RestoreWorkspace::CopyLegacyPreservedToStaging(
-				result.plan.targetWorld, staging, request.restorePreserve, errorText, stopToken))
-				throw runtime_error(errorText);
-			if (request.preservePlayerData) {
-				vector<PlayerDataPreservation::Proposal> proposals;
-				if (!PlayerDataPreservation::Prepare(result.plan.targetWorld, staging, runner, proposals,
-					errorText, stopToken, request.config.useLowPriority)
-					|| !PlayerDataPreservation::ApplyToStaging(proposals, staging, errorText, stopToken))
-					throw runtime_error(errorText);
-			}
-			// Whole-file/subtree selections deliberately override NBT field overlays.
-			if (!RestorePreservedPaths::Apply(result.plan.targetWorld, staging, request.restorePreservePaths, errorText, stopToken))
-				throw runtime_error(errorText);
-			if (stopToken.stop_requested() || WorldOccupied(request, result.plan.targetWorld, dependencies_.isWorldOccupied))
-				throw runtime_error("Restore cancelled or world became occupied before commit.");
-			prepared = RestoreWorkspace::Prepare(result.plan.targetWorld, workspace, errorText, RestoreWorkspace::Mode::Clean);
-			if (!prepared) throw runtime_error(errorText);
-			filesystem::remove(result.plan.targetWorld); // Prepare created an empty directory.
-			filesystem::rename(staging, result.plan.targetWorld);
-		} else {
-			prepared = RestoreWorkspace::Prepare(result.plan.targetWorld, workspace, errorText,
-				request.mode == RestoreMode::Clean ? RestoreWorkspace::Mode::Clean : RestoreWorkspace::Mode::Overlay);
-			if (!prepared) throw runtime_error(errorText);
-			extracted = ExtractChain(result.plan, GetMetadataDirectory(request.config, request.world.relativePath),
-				result.plan.targetWorld, runner, dependencies_.paths, request.config.useLowPriority);
-			if (extracted) {
-				if (!RestoreWorkspace::ValidateSafeTree(result.plan.targetWorld, errorText, stopToken)) throw runtime_error(errorText);
-				CleanupMarkers(result.plan.targetWorld);
-			}
-		}
-		if (extracted && !stopToken.stop_requested()) {
-			const auto preserve = !advancedPreservation && request.mode == RestoreMode::Clean
-				? request.restorePreserve : vector<wstring>{};
-			const auto commit = RestoreWorkspace::Commit(workspace, preserve, errorText, {.stopToken = stopToken});
-			committed = commit.WasCommitted();
-			if (commit.status == RestoreWorkspace::CommitStatus::CleanupWarning)
-				result.diagnostics.push_back({"restore.snapshot.cleanup_failed", DiagnosticSeverity::Warning,
-					commit.error + "; retained snapshot: " + commit.retainedSnapshot.string()});
-		}
-	} catch (const exception& exception) {
-		errorText = exception.what();
-	}
+    bool committed = false;
+    try {
+        if (!RestoreWorkspace::Prepare(result.plan.targetWorld, workspace, errorText,
+            request.mode == RestoreMode::Clean ? RestoreWorkspace::Mode::Clean : RestoreWorkspace::Mode::Overlay, stopToken))
+            throw runtime_error(errorText);
+        const auto& staging = workspace.stage;
+        PrepareDirectoryLayout(result.plan, staging, stopToken);
+        if (!ExtractChain(result.plan, GetMetadataDirectory(request.config, request.world.relativePath),
+                staging, runner, dependencies_.paths, request.config.useLowPriority))
+            throw runtime_error("Restore extraction failed, was cancelled, or archive changed.");
+        if (!RestoreTree::ValidateOutput(result.plan.expectedTree, staging, errorText, stopToken)) {
+            result.diagnostics.push_back(Failure("restore.output.mismatch", errorText)); throw runtime_error(errorText);
+        }
+        auto finalExpected = result.plan.expectedTree;
+        CleanupMarkers(staging, &finalExpected, stopToken);
+        if (request.mode == RestoreMode::Clean)
+            PlanLegacyPreservation(finalExpected, result.plan.targetWorld, staging, request.restorePreserve, stopToken);
+        if (request.mode == RestoreMode::Overwrite && (request.preservePlayerData || !request.restorePreservePaths.empty()))
+            PlanLegacyPreservation(finalExpected, result.plan.targetWorld, staging, {L"session.lock"}, stopToken);
+        if (request.mode == RestoreMode::Clean && !RestoreWorkspace::CopyLegacyPreservedToStaging(
+            result.plan.targetWorld, staging, request.restorePreserve, errorText, stopToken)) throw runtime_error(errorText);
+        if (request.mode == RestoreMode::Overwrite && (request.preservePlayerData || !request.restorePreservePaths.empty())
+            && !RestoreWorkspace::CopyLegacyPreservedToStaging(result.plan.targetWorld, staging,
+                {L"session.lock"}, errorText, stopToken)) throw runtime_error(errorText);
+        if (request.preservePlayerData) {
+            vector<PlayerDataPreservation::Proposal> proposals;
+            if (!PlayerDataPreservation::Prepare(result.plan.targetWorld, staging, runner, proposals,
+                    errorText, stopToken, request.config.useLowPriority)) throw runtime_error(errorText);
+            vector<ArchiveMember> playerChanges;
+            for (const auto& proposal : proposals) playerChanges.push_back({proposal.relativePath.generic_wstring(), false, proposal.content.size()});
+            if ((!playerChanges.empty() && !RestoreTree::Merge(finalExpected, playerChanges, errorText, staging, stopToken))
+                || !PlayerDataPreservation::ApplyToStaging(proposals, staging, errorText, stopToken)) throw runtime_error(errorText);
+        }
+        if (!RestorePreservedPaths::Apply(result.plan.targetWorld, staging, request.restorePreservePaths, errorText, stopToken, &finalExpected))
+            throw runtime_error(errorText);
+        PreserveDirectoryProperties(result.plan.targetWorld, staging, stopToken);
+        if (!RestoreTree::ValidateOutput(finalExpected, staging, errorText, stopToken)) {
+            result.diagnostics.push_back(Failure("restore.output.mismatch", errorText)); throw runtime_error(errorText);
+        }
+        const auto use = WorldUse(result.plan.targetWorld, dependencies_);
+        if (!use.IsFree()) { result.diagnostics.push_back(UseFailure(use)); throw runtime_error("World is not confirmed free before commit."); }
+        const auto commit = RestoreWorkspace::Commit(workspace, {}, errorText, {.stopToken = stopToken});
+        committed = commit.WasCommitted();
+        result.rollbackAttempted = workspace.rollbackAttempted;
+        result.rollbackSucceeded = workspace.rollbackSucceeded;
+        if (commit.status == RestoreWorkspace::CommitStatus::CleanupWarning)
+            result.diagnostics.push_back({"restore.snapshot.cleanup_failed", DiagnosticSeverity::Warning,
+                commit.error + "; retained snapshot: " + wstring_to_utf8(commit.retainedSnapshot.wstring())});
+        else if (!committed)
+            result.diagnostics.push_back(Failure(workspace.phase == RestoreWorkspace::Phase::Ready
+                ? "restore.target.unswappable" : "restore.commit.failed", errorText));
+    } catch (const exception& exception) { errorText = exception.what(); }
+
 	if (!committed) {
 		result.code = stopToken.stop_requested()
 			? OperationCode::Cancelled : OperationCode::RestoreFailed;
 		result.diagnostics.push_back(Failure("restore.extract.failed", errorText));
+        if (workspace.phase == RestoreWorkspace::Phase::RecoveryRequired) {
+            result.rollbackAttempted = true;
+            result.rollbackSucceeded = false;
+            result.diagnostics.push_back(Failure("restore.rollback.failed", errorText));
+        }
 		if (workspace.CanRollback()) {
 			result.rollbackAttempted = true;
 			result.rollbackSucceeded = RestoreWorkspace::Rollback(workspace, errorText);
@@ -592,6 +744,8 @@ RestoreResult RestoreService::Run(
 				result.diagnostics.push_back(Failure("restore.rollback.failed", errorText));
 			}
 		}
+        if (!RestoreWorkspace::Cleanup(workspace, errorText))
+            result.diagnostics.push_back({"restore.stage.cleanup_failed", DiagnosticSeverity::Warning, errorText});
 		return result;
 	}
 	if (safetyBackupRequest && result.safetyBackup->historyEntry
@@ -626,13 +780,21 @@ const char* ToString(RestoreMode mode) noexcept {
 
 bool RestoreService::StageVerifiedSnapshot(const RestoreRequest& request,
     const filesystem::path& staging, string& error, stop_token stopToken) const {
+    try {
     if (FolderRewindFormat::IsPartialBackupType(request.archive.filename().wstring())) {
         error = "A partial archive is not a complete source snapshot."; return false;
     }
-    const auto plan = BuildAndVerify(request, false, stopToken, RestoreVerificationMode::Managed);
+    auto snapshotRequest = request;
+    snapshotRequest.mode = RestoreMode::Clean;
+    snapshotRequest.selectors.clear();
+    const auto plan = BuildAndVerify(snapshotRequest, false, stopToken, RestoreVerificationMode::Managed);
     if (!IsSuccessful(plan.code)) {
         error = plan.diagnostics.empty() ? "Archive verification failed." : plan.diagnostics.front().eventId;
         return false;
+    }
+    if (PathIdentity::IsEqualOrDescendant(staging, plan.targetWorld)
+        || PathIdentity::IsEqualOrDescendant(plan.targetWorld, staging)) {
+        error = "Snapshot staging must be isolated from the live world."; return false;
     }
     error_code ec;
     if (filesystem::exists(staging, ec) || ec) {
@@ -640,13 +802,17 @@ bool RestoreService::StageVerifiedSnapshot(const RestoreRequest& request,
     }
     filesystem::create_directories(staging, ec);
     if (ec) { error = ec.message(); return false; }
+    if (!RestoreTree::CopyDirectoryProperties(plan.targetWorld, staging, error)) return false;
+    PrepareDirectoryLayout(plan, staging, stopToken);
+    if (!RestoreTree::ValidateNames(plan.expectedTree, staging, error, stopToken)) return false;
     const auto runner = dependencies_.archiveRunnerFactory(request.config.zipPath, dependencies_.paths, stopToken);
     if (!ExtractChain(plan, GetMetadataDirectory(request.config, request.world.relativePath),
             staging, runner, dependencies_.paths, request.config.useLowPriority)) {
         error = "Could not materialize the verified archive chain."; return false;
     }
-    if (!RestoreWorkspace::ValidateSafeTree(staging, error, stopToken)) return false;
+    if (!RestoreTree::ValidateOutput(plan.expectedTree, staging, error, stopToken)) return false;
     filesystem::remove_all(staging / FolderRewindFormat::kInternalRestoreMarkerDirectoryName, ec);
     if (ec) { error = ec.message(); return false; }
     return !stopToken.stop_requested();
+    } catch (const exception& exception) { error = exception.what(); return false; }
 }

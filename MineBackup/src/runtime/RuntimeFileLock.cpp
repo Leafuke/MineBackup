@@ -1,75 +1,46 @@
 #include "RuntimeFileLock.h"
 
-#include "text_to_text.h"
-
-#include <cstring>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <cerrno>
-#include <fcntl.h>
-#include <sys/file.h>
-#include <unistd.h>
-#endif
+#include <system_error>
 
 using namespace std;
 
 bool IsRuntimeFileLocked(const filesystem::path& path) {
-	error_code error;
-	if (!filesystem::exists(path, error) || error) return false;
-#ifdef _WIN32
-	HANDLE file = CreateFileW(
-		path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-		OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-	if (file == INVALID_HANDLE_VALUE) {
-		const DWORD code = GetLastError();
-		return code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION;
-	}
-	CloseHandle(file);
-	return false;
-#else
-	const string native = wstring_to_utf8(path.wstring());
-	if (native.empty()) return false;
-	int file = open(native.c_str(), O_RDWR);
-	if (file < 0) file = open(native.c_str(), O_RDONLY);
-	if (file < 0) return false;
+    return !ProbeFileUse(path).IsFree();
+}
 
-	struct flock lock {};
-	lock.l_type = F_WRLCK;
-	lock.l_whence = SEEK_SET;
-	if (fcntl(file, F_GETLK, &lock) == 0) {
-		close(file);
-		return lock.l_type != F_UNLCK;
-	}
-	const int flockResult = flock(file, LOCK_EX | LOCK_NB);
-	const bool locked = flockResult < 0
-		&& (errno == EWOULDBLOCK || errno == EAGAIN);
-	if (flockResult == 0) flock(file, LOCK_UN);
-	close(file);
-	return locked;
-#endif
+FileUseResult ProbeRuntimeWorldUse(const filesystem::path& worldPath) {
+    try {
+        error_code error;
+        const auto status = filesystem::symlink_status(worldPath, error);
+        if (error == errc::no_such_file_or_directory || (!error && !filesystem::exists(status))) return {};
+        if (error || !filesystem::is_directory(status))
+            return {FileUseState::Unknown, worldPath, error.value(), "Could not inspect the world directory."};
+        for (const auto& candidate : {worldPath / "session.lock", worldPath / "level.dat", worldPath / "db" / "LOCK"}) {
+            auto result = ProbeFileUse(candidate);
+            if (!result.IsFree()) return result;
+        }
+        size_t count = 0;
+        for (const auto& entry : filesystem::recursive_directory_iterator(worldPath)) {
+            if (++count > 1000000)
+                return {FileUseState::Unknown, worldPath, 0, "World inventory exceeds the safety limit."};
+            const auto entryStatus = entry.symlink_status();
+            if (filesystem::is_symlink(entryStatus))
+                return {FileUseState::Unknown, entry.path(), 0, "World inspection does not follow links."};
+            if (!filesystem::is_regular_file(entryStatus)) continue;
+            const auto name = entry.path().filename();
+            if (name == "session.lock" || name == "level.dat" || entry.path().parent_path().filename() == "db") {
+                auto result = ProbeFileUse(entry.path());
+                if (!result.IsFree()) return result;
+            }
+        }
+        return {};
+    } catch (const filesystem::filesystem_error& exception) {
+        return {FileUseState::Unknown, worldPath, exception.code().value(), exception.what()};
+    } catch (const exception& exception) {
+        return {FileUseState::Unknown, worldPath, 0, exception.what()};
+    }
 }
 
 bool IsRuntimeWorldOccupied(const filesystem::path& worldPath) {
-	error_code error;
-	if (!filesystem::is_directory(worldPath, error) || error) return false;
-
-	for (const filesystem::path& candidate : {
-		worldPath / L"session.lock", worldPath / L"level.dat",
-		worldPath / L"db" / L"LOCK"}) {
-		if (IsRuntimeFileLocked(candidate)) return true;
-	}
-
-	const filesystem::path database = worldPath / L"db";
-	error.clear();
-	if (!filesystem::is_directory(database, error) || error) return false;
-	int inspected = 0;
-	for (filesystem::directory_iterator iterator(
-		database, filesystem::directory_options::skip_permission_denied, error), end;
-		iterator != end && !error && inspected < 20;
-		iterator.increment(error), ++inspected) {
-		if (IsRuntimeFileLocked(iterator->path())) return true;
-	}
-	return false;
+    return !ProbeRuntimeWorldUse(worldPath).IsFree();
 }

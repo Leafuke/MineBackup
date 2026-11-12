@@ -9,6 +9,9 @@
 #include "RestoreWorkspace.h"
 #include "RestorePreservedPaths.h"
 #include "WorldIdentity.h"
+#include "FileUse.h"
+#include "RuntimeFileLock.h"
+#include "RestoreTree.h"
 
 #include <fstream>
 #include <memory>
@@ -29,6 +32,8 @@ string Read(const filesystem::path& path) {
 
 struct FakeArchiveState {
 	bool unsafeMembers = false;
+    bool unexpectedOutput = false;
+    bool incorrectSize = false;
     bool linkSession = false;
 	int tests = 0;
 	int extracts = 0;
@@ -50,7 +55,7 @@ ArchiveRunner FakeRunner(const shared_ptr<FakeArchiveState>& state, stop_token t
 				result.status = ProcessStatus::Cancelled;
 				return result;
 			}
-			if (!spec.arguments.empty() && spec.arguments.front() == L"l") { result.status=ProcessStatus::Succeeded; result.standardOutput=state->unsafeMembers ? "----------\nPath = C:\\world\\level.dat\n\n" : "----------\nPath = level.dat\n\n"; return result; }
+			if (!spec.arguments.empty() && spec.arguments.front() == L"l") { result.status=ProcessStatus::Succeeded; result.standardOutput=state->unsafeMembers ? "----------\nPath = C:\\world\\level.dat\n\n" : "----------\nPath = level.dat\nSize = 8\nAttributes = A\n\nPath = session.lock\nSize = 20\nAttributes = A\n\n"; return result; }
 			if (!spec.arguments.empty() && spec.arguments.front() == L"t") {
 				++state->tests;
 				result.status = ProcessStatus::Succeeded;
@@ -67,7 +72,8 @@ ArchiveRunner FakeRunner(const shared_ptr<FakeArchiveState>& state, stop_token t
 				for (const auto& argument : spec.arguments) {
 					if (argument.rfind(L"-o", 0) == 0) destination = argument.substr(2);
 				}
-				Write(destination / "level.dat", "restored");
+				Write(destination / "level.dat", state->incorrectSize ? "wrong" : "restored");
+                if (state->unexpectedOutput) Write(destination / "unexpected.txt", "not in archive listing");
 				Write(destination / "session.lock", "archive-session-lock");
 #ifndef _WIN32
                 if (state->linkSession) {
@@ -104,15 +110,156 @@ RestoreRequest FixtureRequest(const filesystem::path& root) {
 
 } // namespace
 
+namespace {
+void TestRestoreSafetyBoundaries(TestContext& test, const filesystem::path& root) {
+    string error;
+    auto listing = [](const string& name, bool directory = false) {
+        return "Path = " + name + "\nSize = 0\nFolder = " + (directory ? "+" : "-") + "\n\n";
+    };
+    test.Expect(!ArchiveRunner::ValidateMemberListing("----------\n" + listing("same") + listing("same"), error),
+        "Duplicate archive files are rejected even when the contents have the same size");
+    test.Expect(!ArchiveRunner::ValidateMemberListing("----------\n" + listing("item") + listing("item/child"), error),
+        "An archive file cannot be an ancestor directory");
+    test.Expect(!ArchiveRunner::ValidateMemberListing("----------\n" + listing("item", true) + listing("item"), error),
+        "A file cannot replace an explicit archive directory");
+    test.Expect(ArchiveRunner::ValidateMemberListing("----------\n" + listing("dir/file") + listing("dir", true) + listing("dir", true), error),
+        "Implicit and duplicate explicit directory records normalize without losing files");
+    test.Expect(!ArchiveRunner::ValidateMemberListing("----------\nPath = unknown\n", error),
+        "Incomplete member records fail closed");
+    test.Expect(!ArchiveRunner::ValidateMemberListing("----------\nPath = pipe\nSize = 0\nAttributes = prw-r--r--\n", error),
+        "POSIX special-file modes are rejected before extraction");
+
+    const auto names = root / "names";
+    Write(names / "CaseProbe", "native case semantics");
+    RestoreTree::Inventory tree;
+    RestoreTree::Merge(tree, {{L"A.txt", false, 0}, {L"a.txt", false, 0}}, error);
+    const bool caseSensitive = !filesystem::exists(names / "caseprobe");
+    test.Expect(RestoreTree::ValidateNames(tree, names, error) == caseSensitive,
+        "Name collisions follow the target directory semantics instead of the build OS");
+    test.Expect(Read(names / "CaseProbe") == "native case semantics", "Name probes preserve the original tree");
+    RestoreTree::Inventory sequential;
+    test.Expect(RestoreTree::Merge(sequential, {{L"REGION/old", false, 1}}, error, names)
+        && RestoreTree::Merge(sequential, {{L"region/new", false, 2}}, error, names)
+        && RestoreTree::ValidateNames(sequential, names, error)
+        && sequential.size() == (caseSensitive ? 4 : 3),
+        "Sequential archive updates merge implicit directory aliases using actual target semantics");
+    test.Expect(ProbeFileUse(root / "missing.lock").IsFree() && ProbeFileUse(names).state == FileUseState::Unknown,
+        "Missing files are free and non-file lock candidates are unknown");
+
+    for (const int failure : {1, 2, 3, 0}) {
+        const auto target = root / ("commit-" + to_string(failure));
+        Write(target / "level.dat", "original");
+        RestoreWorkspace::State state;
+        test.Expect(RestoreWorkspace::Prepare(target, state, error), "Staging prepares without moving the world");
+        test.Expect(Read(target / "level.dat") == "original", "Prepare keeps the live directory in place");
+        Write(state.stage / "level.dat", "prepared");
+        const auto stage = state.stage;
+        int renamed = 0;
+        stop_source stop;
+        RestoreWorkspace::CommitOptions options;
+        options.stopToken = stop.get_token();
+        options.rename = [&](const auto& from, const auto& to, error_code& code) {
+            ++renamed;
+            if ((failure == 1 && renamed == 1) || (failure == 2 && renamed == 2) || (failure == 3 && renamed >= 2))
+                code = make_error_code(errc::permission_denied);
+            else filesystem::rename(from, to, code);
+            if (failure == 0 && renamed == 1) stop.request_stop();
+        };
+        const auto result = RestoreWorkspace::Commit(state, {}, error, options);
+        if (failure == 0) {
+            test.Expect(result.WasCommitted() && Read(target / "level.dat") == "prepared",
+                "Cancellation in the short switch cannot undo a committed restore");
+        } else if (failure == 3) {
+            test.Expect(!result.WasCommitted() && state.phase == RestoreWorkspace::Phase::RecoveryRequired
+                && state.rollbackAttempted && !state.rollbackSucceeded && filesystem::exists(stage)
+                && Read(state.snapshot / "level.dat") == "original", "Failed rollback retains both recovery trees");
+        } else {
+            test.Expect(!result.WasCommitted() && Read(target / "level.dat") == "original" && filesystem::exists(stage),
+                "Failed switch preserves the original world and prepared result");
+            test.Expect(state.rollbackAttempted == (failure == 2) && state.rollbackSucceeded == (failure == 2),
+                "Only a moved old directory needs rollback");
+        }
+    }
+    {
+        const auto target = root / "new-target";
+        RestoreWorkspace::State state;
+        test.Expect(RestoreWorkspace::Prepare(target, state, error) && !filesystem::exists(target),
+            "Preparing a new world does not create its live directory");
+        Write(state.stage / "level.dat", "new");
+        test.Expect(RestoreWorkspace::Commit(state, {}, error).WasCommitted() && Read(target / "level.dat") == "new",
+            "A new world installs the prepared directory directly");
+    }
+    {
+        const auto target = root / "changed-target";
+        Write(target / "level.dat", "original");
+        RestoreWorkspace::State state;
+        test.Expect(RestoreWorkspace::Prepare(target, state, error), "Changed target fixture prepares");
+        Write(state.stage / "level.dat", "prepared");
+        filesystem::rename(target, root / "replaced-original");
+        Write(target / "level.dat", "external replacement");
+        test.Expect(!RestoreWorkspace::Commit(state, {}, error).WasCommitted()
+            && Read(target / "level.dat") == "external replacement", "Commit refuses a changed target identity");
+    }
+    {
+        const auto area = root / "output-mismatch";
+        auto request = FixtureRequest(area);
+        Write(area / "saves" / "world" / "level.dat", "original");
+        Write(area / "backups" / "world" / request.archive, "fixture");
+        auto fake = make_shared<FakeArchiveState>();
+        RestoreServiceDependencies deps;
+        deps.paths.runtimeRoot = area / "runtime";
+        deps.archiveRunnerFactory = [fake](const auto&, const auto&, stop_token token) { return FakeRunner(fake, token); };
+        for (int mode : {0, 1, 2}) {
+            fake->unexpectedOutput = mode == 0;
+            fake->incorrectSize = mode == 1;
+            request.selectors = mode == 2 ? vector<wstring>{L"-o/escape"} : vector<wstring>{};
+            const auto result = RestoreService(deps).Run(request, false);
+            test.Expect(!IsSuccessful(result.code) && !result.rollbackAttempted
+                && Read(area / "saves" / "world" / "level.dat") == "original",
+                "Output mismatch and tool-option selectors fail before modifying the live tree");
+        }
+        request.selectors.clear(); fake->unexpectedOutput = false; fake->incorrectSize = false;
+        const auto fixedPlan = RestoreService(deps).Verify(request);
+        Write(area / "backups" / "world" / request.archive, "changed verified material");
+        RestoreExecutionOptions fixedOptions; fixedOptions.preparedPlan = &fixedPlan;
+        test.Expect(!IsSuccessful(RestoreService(deps).Run(request, false, {}, fixedOptions).code)
+            && Read(area / "saves" / "world" / "level.dat") == "original",
+            "A changed verified archive is refused before staging or live mutation");
+        request.mode = RestoreMode::Overwrite;
+        const auto materialized = area / "materialized";
+        test.Expect(RestoreService(deps).StageVerifiedSnapshot(request, materialized, error)
+            && Read(materialized / "level.dat") == "restored"
+            && Read(area / "saves" / "world" / "level.dat") == "original",
+            "Snapshot materialization uses a clean archive tree independently of live overwrite mode");
+        const auto unsafeStage = area / "saves" / "world" / "not-isolated";
+        test.Expect(!RestoreService(deps).StageVerifiedSnapshot(request, unsafeStage, error)
+            && !filesystem::exists(unsafeStage), "Snapshot materialization cannot write inside the live world");
+        deps.probeWorldUse = [fake](const auto& path) {
+            return FileUseResult{fake->extracts ? FileUseState::Occupied : FileUseState::Free, path, 0, "synthetic late lock"};
+        };
+        fake->extracts = 0;
+        test.Expect(!IsSuccessful(RestoreService(deps).Run(request, false).code)
+            && Read(area / "saves" / "world" / "level.dat") == "original",
+            "A world occupied after extraction blocks the final directory switch");
+        Write(area / "saves" / "world" / "nested" / "level.dat", "nested");
+        deps.probeWorldUse = [](const auto& path) { return FileUseResult{FileUseState::Unknown, path, 13, "synthetic query failure"}; };
+        const auto unknown = RestoreService(deps).Run(request, true);
+        test.Expect(!IsSuccessful(unknown.code) && any_of(unknown.diagnostics.begin(), unknown.diagnostics.end(),
+            [](const auto& d) { return d.eventId == "restore.world.use_unknown"; }), "Unknown world use never permits cold restore");
+    }
+}
+}
+
 void RunRestoreServiceTests(
 	TestContext& test,
 	const filesystem::path& temporaryRoot) {
+ TestRestoreSafetyBoundaries(test, temporaryRoot / "restore-safety");
  for (auto mode : {RestoreWorkspace::Mode::Clean, RestoreWorkspace::Mode::Overlay}) {
   const auto target = temporaryRoot / (mode == RestoreWorkspace::Mode::Clean ? "cleanup-clean" : "cleanup-overlay");
   Write(target / "a-old.txt", "original"); Write(target / "z-locked.txt", "locked");
   RestoreWorkspace::State workspace; string error;
   test.Expect(RestoreWorkspace::Prepare(target, workspace, error, mode), "cleanup fixture prepares snapshot");
-  Write(target / "a-old.txt", "restored");
+  Write(workspace.stage / "a-old.txt", "restored");
   RestoreWorkspace::CommitOptions options;
   options.removeSnapshot = [](const filesystem::path& snapshot, error_code& ec) {
    filesystem::remove(snapshot / "a-old.txt"); ec = make_error_code(errc::permission_denied);
@@ -200,10 +347,10 @@ void RunRestoreServiceTests(
 	state->failExtract = true;
 	const auto failed = service.Run(request, false);
 	test.Expect(failed.code == OperationCode::RestoreFailed
-			&& failed.rollbackAttempted && failed.rollbackSucceeded
+			&& !failed.rollbackAttempted
 			&& Read(world / "level.dat") == "rollback-source"
 			&& Read(world / "old.txt") == "rollback-old",
-		"Clean restore should roll back the original world after extraction failure");
+		"Failed staged clean extraction leaves the original world untouched without rollback");
 	state->failExtract = false;
 
 	Write(world / "level.dat", "overlay-source");
@@ -213,9 +360,9 @@ void RunRestoreServiceTests(
 	state->failExtract = true;
 	const auto failedOverlay = service.Run(request, false);
 	test.Expect(failedOverlay.code == OperationCode::RestoreFailed
-			&& failedOverlay.rollbackAttempted && failedOverlay.rollbackSucceeded
+			&& !failedOverlay.rollbackAttempted
 			&& Read(world / "level.dat") == "overlay-source",
-		"Failed overwrite restore should roll back the original world overlay");
+		"Failed staged overwrite extraction leaves the original world untouched without rollback");
 	state->failExtract = false;
 
 	const filesystem::path missingWorld = root / "saves" / "missing-world";
@@ -226,8 +373,7 @@ void RunRestoreServiceTests(
 	state->failExtract = true;
 	const auto missingTargetFailed = service.Run(request, false);
 	test.Expect(missingTargetFailed.code == OperationCode::RestoreFailed
-			&& missingTargetFailed.rollbackAttempted
-			&& missingTargetFailed.rollbackSucceeded
+			&& !missingTargetFailed.rollbackAttempted
 			&& !filesystem::exists(missingWorld),
 		"Failed clean restore must remove a newly created target when no world existed before");
 
@@ -239,8 +385,7 @@ void RunRestoreServiceTests(
 	state->failExtract = true;
 	const auto missingOverlayFailed = service.Run(request, false);
 	test.Expect(missingOverlayFailed.code == OperationCode::RestoreFailed
-			&& missingOverlayFailed.rollbackAttempted
-			&& missingOverlayFailed.rollbackSucceeded
+			&& !missingOverlayFailed.rollbackAttempted
 			&& !filesystem::exists(missingOverlayWorld),
 		"Failed overwrite restore must remove a newly created target when no world existed before");
 	state->failExtract = false;
@@ -254,8 +399,7 @@ void RunRestoreServiceTests(
 	state->cancelSource = make_shared<stop_source>();
 	const auto cancelled = service.Run(request, false, state->cancelSource->get_token());
 	test.Expect(cancelled.code == OperationCode::Cancelled
-			&& cancelled.rollbackAttempted
-			&& cancelled.rollbackSucceeded
+			&& !cancelled.rollbackAttempted
 			&& !filesystem::exists(cancelledWorld),
 		"Cancelled clean restore must remove a newly created target when no world existed before");
 	state->cancelExtract = false;
@@ -267,10 +411,9 @@ void RunRestoreServiceTests(
 		state->cancelAfterSuccess = true;
 		state->cancelSource = make_shared<stop_source>();
 		const auto raced = service.Run(request, false, state->cancelSource->get_token());
-		test.Expect(raced.code == OperationCode::Cancelled && raced.rollbackAttempted
-			&& raced.rollbackSucceeded && Read(cancelledWorld / "level.dat") == "original"
+		test.Expect(raced.code == OperationCode::Cancelled && !raced.rollbackAttempted && Read(cancelledWorld / "level.dat") == "original"
 			&& Read(cancelledWorld / "keep.txt") == "untouched",
-			"cancellation after successful extraction must roll back the complete original world");
+			"Cancellation after staged extraction preserves the complete original world without rollback");
 	}
 	state->cancelAfterSuccess = false;
 	state->cancelSource.reset();
@@ -315,9 +458,8 @@ void RunRestoreServiceTests(
   ExternalToolResolution resolution; resolution.available=true; resolution.executable=L"fake";
   ArchiveRunner largeListing(resolution,{},[](const ProcessSpec& spec,stop_token){
    ProcessResult result; result.status=ProcessStatus::Succeeded;
-   const string member="Path = region/r.0.0.mca\nSize = 1024\n\n";
    result.standardOutput="----------\n";
-   for(int i=0;i<160000;++i) result.standardOutput+=member;
+   for(int i=0;i<160000;++i) result.standardOutput+="Path = region/r."+to_string(i)+".0.mca\nSize = 1024\nAttributes = A\n\n";
    if(result.standardOutput.size()>spec.maximumCapturedBytes) {
     result.outputTruncated=true; result.standardOutput.resize(spec.maximumCapturedBytes);
    }
@@ -333,7 +475,7 @@ void RunRestoreServiceTests(
  test.Expect(!ArchiveRunner::ValidateMemberListing("----------\nPath = session.lock\nSymbolic Link = ../world/level.dat\n",pathError), "Archive symbolic links rejected before extraction");
  test.Expect(!ArchiveRunner::ValidateMemberListing("----------\nPath = a\nHard Link = b\n",pathError), "Archive hard links rejected before extraction");
  test.Expect(!ArchiveRunner::ValidateMemberListing("invalid",pathError),"unrecognized archive listings fail closed");
- test.Expect(ArchiveRunner::ValidateMemberListing("----------\nPath = region/r.0.0.mca\n",pathError),"relative archive layouts remain supported");
+ test.Expect(ArchiveRunner::ValidateMemberListing("----------\nPath = region/r.0.0.mca\nSize = 1024\nAttributes = A\n",pathError),"relative archive layouts remain supported");
 
  {
   auto preparedRequest=FixtureRequest(root); preparedRequest.config.backupBefore=true;

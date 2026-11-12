@@ -170,6 +170,7 @@
     <ClCompile Include="src\runtime\TaskCoordinator.cpp" />
     <ClCompile Include="src\runtime\WizardSession.cpp" />
     <ClCompile Include="src\infra\RemoteContentService.cpp" />
+    <ClCompile Include="src\infra\FileUse.cpp" />
     <ClCompile Include="src\infra\ExternalToolManager.cpp" />
     <ClCompile Include="src\infra\config\PortableConfigDocument.cpp" />
     <ClCompile Include="src\infra\RcloneClient.cpp" />
@@ -184,6 +185,7 @@
     <ClCompile Include="src\infra\KnownUserFolders.cpp" />
     <ClCompile Include="src\infra\Logging.cpp" />
     <ClCompile Include="src\infra\ProcessRunner.cpp" />
+    <ClCompile Include="src\infra\RestoreTree.cpp" />
     <ClCompile Include="src\infra\ReadOnlyMappedFile.cpp" />
     <ClCompile Include="src\infra\InterruptedTaskRecovery.cpp" />
     <ClCompile Include="src\infra\NetworkService.cpp" />
@@ -310,6 +312,8 @@
     <ClInclude Include="src\runtime\TaskCoordinator.h" />
     <ClInclude Include="src\runtime\WizardSession.h" />
     <ClInclude Include="src\infra\RemoteContentService.h" />
+    <ClInclude Include="src\infra\FileUse.h" />
+    <ClInclude Include="src\infra\RestoreTree.h" />
     <ClInclude Include="src\infra\ExternalToolManager.h" />
     <ClInclude Include="src\infra\PathRuleSet.h" />
     <ClInclude Include="src\infra\config\PortableConfigDocument.h" />

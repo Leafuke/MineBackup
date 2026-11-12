@@ -152,6 +152,7 @@ struct Fixture {
 
 void TestRoundTrip(ArchiveIntegrationTest& test, Fixture& fixture, bool unicodeFile) {
     if (unicodeFile) WriteFile(fixture.world / Utf8Path("你好世界.txt"), "Unicode fixture contents");
+    WriteFile(fixture.world / "CaseName.txt", "case-only rename fixture");
     if (!fixture.Apply(test)) return;
     ProfileRuntime runtime(fixture.paths, {.noNetwork = true});
     const auto initialized = runtime.Reload();
@@ -169,6 +170,7 @@ void TestRoundTrip(ArchiveIntegrationTest& test, Fixture& fixture, bool unicodeF
         "unchanged world returns no_changes");
 
     WriteFile(fixture.world / "level.dat", std::string(9000, 'C'));
+    fs::rename(fixture.world / "CaseName.txt", fixture.world / "casename.txt");
     fs::remove(fixture.world / "region" / "r.0.0.mca");
     WriteFile(fixture.world / "region" / "r.1.0.mca", std::string(12000, 'D'));
     const auto expected = Snapshot(fixture.world);
@@ -218,6 +220,73 @@ void TestRoundTrip(ArchiveIntegrationTest& test, Fixture& fixture, bool unicodeF
     test.Expect(corruptRestore.code != OperationCode::Success && Snapshot(fixture.world) == beforeCorruptRestore,
         "a corrupt archive cannot mutate the existing world");
     WriteFile(smart.archivePath, archiveBytes);
+}
+
+void TestLegacySelections(ArchiveIntegrationTest& test, Fixture& fixture, const std::wstring& format) {
+    if (!fixture.Apply(test)) return;
+    const auto base = fixture.world.parent_path().parent_path();
+    const auto fullInput = base / "full-input", smartInput = base / "smart-input";
+    WriteFile(fullInput / "level.dat", "full-level");
+    WriteFile(fullInput / "folder" / "item.txt", "full-item");
+    WriteFile(fullInput / "Case.txt", "full-case");
+    WriteFile(smartInput / "level.dat", "smart-level");
+    WriteFile(smartInput / "folder" / "item.txt", "smart-item");
+    WriteFile(smartInput / "folder" / "added.txt", "smart-added");
+    WriteFile(smartInput / "case.txt", "smart-case");
+    const auto backups = fs::path(fixture.Configuration().backupPath) / fixture.WorldName();
+    fs::create_directories(backups);
+    const auto full = backups / (L"[Full]legacy." + format);
+    const auto smart = backups / (L"[Smart]legacy." + format);
+    auto runner = ArchiveRunner::Resolve(fixture.Configuration().zipPath, fixture.paths);
+    auto archive = [&](const fs::path& source, const fs::path& destination, const wchar_t* caseName) {
+        const auto result = runner.Execute({L"a", L"-t" + format, destination.wstring(), L"--",
+            L"level.dat", L"folder", caseName}, source, false);
+        if (result.status != ProcessStatus::Succeeded) throw std::runtime_error("Could not create legacy selection fixture");
+    };
+    archive(fullInput, full, L"Case.txt"); archive(smartInput, smart, L"case.txt");
+    fs::last_write_time(full, fs::file_time_type::clock::now() - std::chrono::hours(2));
+    fs::last_write_time(smart, fs::file_time_type::clock::now() - std::chrono::hours(1));
+    RestoreServiceDependencies dependencies; dependencies.paths = fixture.paths;
+    RestoreService service(dependencies);
+    auto request = fixture.RestoreFrom(base / (L"foreign-source." + format));
+    fs::copy_file(full, request.archive);
+    request.standaloneArchive = true;
+    const auto standalone = service.Run(request, false);
+    test.Expect(IsSuccessful(standalone.code) && ReadFile(fixture.world / "level.dat") == "full-level",
+        "external archive adapter uses isolated clean installation");
+    test.Diagnostics(standalone.diagnostics);
+    WriteFile(fixture.world / "level.dat", "live-level");
+    WriteFile(fixture.world / "local.txt", "live-local");
+    request.standaloneArchive = false; request.archive = smart;
+    request.mode = RestoreMode::Overwrite; request.verificationMode = RestoreVerificationMode::LegacyForward;
+    request.selectors = {L"folder/", L"case.*"};
+#ifdef _WIN32
+    request.selectors.front() = L"FOLDER/";
+#endif
+    const auto selected = service.Run(request, false);
+    test.Expect(IsSuccessful(selected.code) && ReadFile(fixture.world / "level.dat") == "live-level"
+        && ReadFile(fixture.world / "folder" / "item.txt") == "smart-item"
+        && ReadFile(fixture.world / "folder" / "added.txt") == "smart-added"
+        && ReadFile(fixture.world / "case.txt") == "smart-case" && ReadFile(fixture.world / "local.txt") == "live-local",
+        "legacy custom directory and wildcard selection uses fixed members and retains unselected live data");
+    test.Diagnostics(selected.diagnostics);
+    request.selectors = {L"absent-*"};
+    test.Expect(!IsSuccessful(service.Run(request, true).code) && ReadFile(fixture.world / "level.dat") == "live-level",
+        "unmatched custom selectors fail without changing live data");
+    request.selectors.clear(); request.archive = full; request.verificationMode = RestoreVerificationMode::Reverse;
+    const auto pinned = service.Verify(request);
+    test.Expect(IsSuccessful(pinned.code) && pinned.archiveChain.size() == 2, "reverse plan retains its historical chain order");
+    const auto future = backups / (L"[Full]future." + format);
+    fs::copy_file(smart, future);
+    RestoreExecutionOptions options; options.preparedPlan = &pinned;
+    const auto reversed = service.Run(request, false, {}, options);
+    test.Expect(IsSuccessful(reversed.code) && reversed.plan.archiveChain.size() == 2
+        && ReadFile(fixture.world / "level.dat") == "full-level"
+        && ReadFile(fixture.world / "folder" / "item.txt") == "full-item"
+        && ReadFile(fixture.world / "folder" / "added.txt") == "smart-added"
+        && ReadFile(fixture.world / "local.txt") == "live-local",
+        "reverse staged restore applies newest to oldest and ignores a later-created archive in a pinned plan");
+    test.Diagnostics(reversed.diagnostics);
 }
 
 std::string BigEndian(unsigned value, unsigned bytes) {
@@ -742,6 +811,10 @@ int main(int argc, char** argv) {
             std::cout << "[SCENARIO] " << item.name << '\n';
             Fixture fixture(root / item.name, sevenZip, item.world, item.saves, item.backups);
             TestRoundTrip(test, fixture, std::string(item.name) == "unicode-file");
+        }
+        for (const auto* format : {L"7z", L"zip"}) {
+            Fixture legacy(root / (L"legacy-" + std::wstring(format)), sevenZip);
+            TestLegacySelections(test, legacy, format);
         }
         Fixture protectedCloud(root / "protected-cloud", sevenZip);
         TestProtectedLocalReceipt(test, protectedCloud);

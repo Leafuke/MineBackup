@@ -210,7 +210,7 @@ ProfileRuntimeInitialization ProfileRuntime::Reload() {
 	auto createRestore = [this, state](BackupService* backup) {
 		RestoreServiceDependencies restoreDependencies;
 		restoreDependencies.paths = paths_;
-		restoreDependencies.isWorldOccupied = IsRuntimeWorldOccupied;
+		restoreDependencies.probeWorldUse = ProbeRuntimeWorldUse;
 		restoreDependencies.backupBeforeRestore = [backup](
 			const BackupRequest& request,
 			stop_token stopToken,

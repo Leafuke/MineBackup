@@ -1,3 +1,4 @@
+#include "FileUse.h"
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <dwmapi.h>
 #include "Platform_win.h"
@@ -227,21 +228,8 @@ bool ShowTrayNotification(const wstring& title, const wstring& message) {
 	return Shell_NotifyIconW(NIM_MODIFY, &notification) == TRUE;
 }
 
-bool IsFileLocked(const wstring& path) {
-	if (!filesystem::exists(path)) {
-		return false;
-	}
-	HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (hFile == INVALID_HANDLE_VALUE) {
-		DWORD err = GetLastError();
-		if (err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION) {
-			return true;
-		}
-		// 其他错误（如文件不存在等）不视为锁定
-		return false;
-	}
-	CloseHandle(hFile);
-	return false;
+bool IsFileLocked(const std::wstring& path) {
+    return !ProbeFileUse(std::filesystem::path(path)).IsFree();
 }
 
 
@@ -425,91 +413,50 @@ bool ConfirmMessageBox(const string& title, const string& message) {
 		MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES;
 }
 
-//选择文件
-wstring SelectFileDialog() {
-	HWND hwndOwner = NULL;
-	IFileDialog* pfd;
-	HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL,
-		IID_IFileDialog, reinterpret_cast<void**>(&pfd));
-
-	if (SUCCEEDED(hr)) {
-		hr = pfd->Show(hwndOwner);
-		if (SUCCEEDED(hr)) {
-			IShellItem* psi;
-			hr = pfd->GetResult(&psi);
-			if (SUCCEEDED(hr)) {
-				PWSTR path = nullptr;
-				psi->GetDisplayName(SIGDN_FILESYSPATH, &path);
-				wstring wpath(path);
-				CoTaskMemFree(path);
-				psi->Release();
-				return wpath;
-			}
-		}
-		pfd->Release();
-	}
-	return L"";
+namespace {
+template<class T> struct DialogObject {
+    T* value = nullptr;
+    ~DialogObject() { if (value) value->Release(); }
+};
+DesktopPathResult DialogFailure(HRESULT status) {
+    return {CapabilityStatus::Failed(L"Windows file dialog failed (HRESULT "
+        + to_wstring(static_cast<unsigned long>(status)) + L")."), {}, false};
+}
 }
 
-//选择文件夹
-wstring SelectFolderDialog() {
-	HWND hwndOwner = NULL;
-	IFileDialog* pfd;
-	HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL,
-		IID_IFileDialog, reinterpret_cast<void**>(&pfd));
-
-	if (SUCCEEDED(hr)) {
-		DWORD options;
-		pfd->GetOptions(&options);
-		pfd->SetOptions(options | FOS_PICKFOLDERS); // 设置为选择文件夹
-		hr = pfd->Show(hwndOwner);
-		if (SUCCEEDED(hr)) {
-			IShellItem* psi;
-			hr = pfd->GetResult(&psi);
-			if (SUCCEEDED(hr)) {
-				PWSTR path = nullptr;
-				psi->GetDisplayName(SIGDN_FILESYSPATH, &path);
-				wstring wpath(path);
-				CoTaskMemFree(path);
-				psi->Release();
-				return wpath;
-			}
-		}
-		pfd->Release();
-	}
-	return L"";
+DesktopPathResult SelectWindowsPathDialog(WindowsPathDialog kind,
+    const wstring& defaultFileName, HWND owner) {
+    DialogObject<IFileDialog> dialog;
+    HRESULT status = CoCreateInstance(kind == WindowsPathDialog::Save
+        ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&dialog.value));
+    if (FAILED(status)) return DialogFailure(status);
+    if (kind == WindowsPathDialog::Folder) {
+        DWORD options = 0;
+        status = dialog.value->GetOptions(&options);
+        if (SUCCEEDED(status)) status = dialog.value->SetOptions(options | FOS_PICKFOLDERS);
+    }
+    if (SUCCEEDED(status) && !defaultFileName.empty())
+        status = dialog.value->SetFileName(defaultFileName.c_str());
+    if (FAILED(status)) return DialogFailure(status);
+    status = dialog.value->Show(owner);
+    if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        return {CapabilityStatus::Ready(), {}, true};
+    if (FAILED(status)) return DialogFailure(status);
+    DialogObject<IShellItem> item;
+    status = dialog.value->GetResult(&item.value);
+    if (FAILED(status)) return DialogFailure(status);
+    PWSTR path = nullptr;
+    status = item.value->GetDisplayName(SIGDN_FILESYSPATH, &path);
+    struct PathLifetime { PWSTR value; ~PathLifetime() { CoTaskMemFree(value); } } lifetime{path};
+    if (FAILED(status) || !path) return DialogFailure(FAILED(status) ? status : E_UNEXPECTED);
+    return {CapabilityStatus::Ready(), filesystem::path(path), false};
 }
 
-// 保存文件对话框
-wstring SelectSaveFileDialog(const wstring& defaultFileName, const wstring& filter) {
-	HWND hwndOwner = NULL;
-	IFileSaveDialog* pfd;
-	HRESULT hr = CoCreateInstance(CLSID_FileSaveDialog, NULL, CLSCTX_ALL,
-		IID_IFileSaveDialog, reinterpret_cast<void**>(&pfd));
-
-	if (SUCCEEDED(hr)) {
-		// 设置默认文件名
-		if (!defaultFileName.empty()) {
-			pfd->SetFileName(defaultFileName.c_str());
-		}
-		
-		hr = pfd->Show(hwndOwner);
-		if (SUCCEEDED(hr)) {
-			IShellItem* psi;
-			hr = pfd->GetResult(&psi);
-			if (SUCCEEDED(hr)) {
-				PWSTR path = nullptr;
-				psi->GetDisplayName(SIGDN_FILESYSPATH, &path);
-				wstring wpath(path);
-				CoTaskMemFree(path);
-				psi->Release();
-				pfd->Release();
-				return wpath;
-			}
-		}
-		pfd->Release();
-	}
-	return L"";
+wstring SelectFileDialog() { return SelectWindowsPathDialog(WindowsPathDialog::File).path.wstring(); }
+wstring SelectFolderDialog() { return SelectWindowsPathDialog(WindowsPathDialog::Folder).path.wstring(); }
+wstring SelectSaveFileDialog(const wstring& name, const wstring&) {
+    return SelectWindowsPathDialog(WindowsPathDialog::Save, name).path.wstring();
 }
 
 bool Extract7zToTempFile(wstring& extractedPath) {

@@ -143,7 +143,7 @@ bool Normalize(const vector<wstring>& input, vector<wstring>& output, string& er
 }
 
 bool Apply(const filesystem::path& current, const filesystem::path& staging,
-    const vector<wstring>& input, string& error, stop_token token) {
+    const vector<wstring>& input, string& error, stop_token token, RestoreTree::Inventory* expectedTree) {
     vector<wstring> selectors;
     if (!Normalize(input, selectors, error)) return false;
     if (selectors.empty()) return true;
@@ -201,6 +201,16 @@ bool Apply(const filesystem::path& current, const filesystem::path& staging,
         sort(removeDirectories.begin(), removeDirectories.end(), [](const auto& a, const auto& b) {
             return distance(a.begin(), a.end()) > distance(b.begin(), b.end());
         });
+        if (expectedTree) {
+            vector<filesystem::path> removed;
+            vector<ArchiveMember> installed;
+            for (const auto& path : deletes) removed.push_back(path.lexically_relative(staging));
+            for (const auto& path : removeDirectories) removed.push_back(path.lexically_relative(staging));
+            for (const auto& relative : createDirectories) installed.push_back({relative.generic_wstring(), true, 0});
+            for (const auto& file : files) installed.push_back({file.relative.generic_wstring(), false, file.bytes.size()});
+            if (!RestoreTree::ApplyChanges(*expectedTree, staging, removed, installed, error, token))
+                throw runtime_error(error);
+        }
         // Everything has been read and checked before staging changes begin.
         for (const auto& path : deletes) {
             if (token.stop_requested()) throw runtime_error("Preservation cancelled.");

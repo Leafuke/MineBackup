@@ -22,24 +22,43 @@ jobs:
       shell: pwsh
       run: .\cmake\VerifyWindowsSevenZip.ps1
 
-    - name: Build and verify CMake MSVC shadow candidate
+    - name: Verify native command failure propagation
+      shell: pwsh
+      run: ./tests/WindowsFailurePropagation.ps1
+
+    - name: Configure CMake MSVC candidate
+      shell: pwsh
+      run: cmake --preset windows-msvc-x64
+
+    - name: Build CMake MSVC candidate
+      shell: pwsh
+      run: cmake --build --preset windows-msvc-x64-release
+
+    - name: Test CMake MSVC candidate
+      shell: pwsh
+      run: ctest --preset windows-msvc-x64-release --output-on-failure
+
+    - name: Verify CMake MSVC candidate
       shell: pwsh
       run: |
-        cmake --preset windows-msvc-x64
-        cmake --build --preset windows-msvc-x64-release
-        ctest --preset windows-msvc-x64-release --output-on-failure
-        .\cmake\VerifyWindowsArtifact.ps1 -Executable .\build\windows-msvc-x64\bin\Release\MineBackup.exe
-        .\cmake\SmokeTestWindowsArtifact.ps1 -Executable .\build\windows-msvc-x64\bin\Release\MineBackup.exe
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        ./cmake/VerifyWindowsArtifact.ps1 -Executable ./build/windows-msvc-x64/bin/Release/MineBackup.exe
+        ./cmake/SmokeTestWindowsArtifact.ps1 -Executable ./build/windows-msvc-x64/bin/Release/MineBackup.exe
         cmake --build --preset windows-msvc-x64-release --target check_msbuild_source_parity
 
     - name: Build Release x64
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
         msbuild .\MineBackup.sln /p:Configuration=Release /p:Platform=x64 /m
 
     - name: Collect unsigned executables
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
         Start-Sleep -Seconds 3
         $desktopCandidates = @(
           '.\x64\Release\MineBackup.exe'
@@ -78,6 +97,8 @@ jobs:
     - name: Verify unsigned executable
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
         .\cmake\VerifyWindowsArtifact.ps1 -Executable .\out\unsigned\MineBackup.exe
         .\cmake\SmokeTestWindowsArtifact.ps1 -Executable .\out\unsigned\MineBackup.exe
 
@@ -111,6 +132,8 @@ jobs:
     - name: Collect signed executable
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
         $signedCandidates = @(
           '.\out\signed\MineBackup.exe',
           '.\out\signed\x64\Release\MineBackup.exe'
@@ -150,6 +173,8 @@ jobs:
     - name: Collect signed CLI executable
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
         $signedCli = Get-ChildItem -Path .\out\signed-cli -Filter MineBackup.exe -Recurse -File |
           Sort-Object LastWriteTime -Descending |
           Select-Object -First 1
@@ -162,12 +187,16 @@ jobs:
     - name: Verify signed executable
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
         .\cmake\VerifyWindowsArtifact.ps1 -Executable .\out\release\MineBackup-windows-x64.exe
         .\cmake\SmokeTestWindowsArtifact.ps1 -Executable .\out\release\MineBackup-windows-x64.exe
 
     - name: Verify signed CLI executable
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
         $signature = Get-AuthenticodeSignature -LiteralPath .\out\release\minebackup-cli.exe
         if ($signature.Status -ne 'Valid') {
           throw "The packaged CLI is not Authenticode-signed: $($signature.Status)"
@@ -180,6 +209,8 @@ jobs:
     - name: Build headless Windows server candidate
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
         $versionFile = Join-Path $env:RUNNER_TEMP 'minebackup-version.txt'
         cmake "-DMINEBACKUP_VERSION_OUTPUT=$versionFile" `
           -P .\cmake\ExportMineBackupVersion.cmake
@@ -196,6 +227,8 @@ jobs:
     - name: Print SignPath links
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
         Write-Host "Signing Policy Slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}"
         Write-Host "Signing Request ID: ${{ steps.signpath.outputs.signing-request-id }}"
         Write-Host "Signing Request URL: ${{ steps.signpath.outputs.signing-request-web-url }}"
@@ -218,6 +251,8 @@ jobs:
     - name: Create Windows cross-restore fixtures
       shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
         New-Item -ItemType Directory -Path .\out\cross-restore -Force | Out-Null
         Set-Content -LiteralPath .\out\cross-restore\windows.txt `
           -Value 'MineBackup 1.16 cross-restore fixture: windows' -Encoding utf8 -NoNewline

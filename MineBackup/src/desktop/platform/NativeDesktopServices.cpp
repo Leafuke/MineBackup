@@ -8,6 +8,10 @@
 #endif
 
 #include <GLFW/glfw3.h>
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
 
 #include <cstdlib>
 #include <cctype>
@@ -238,7 +242,10 @@ public:
     }
 
     DesktopPathResult SelectFile() override {
-#ifdef __APPLE__
+#ifdef _WIN32
+        return SelectWindowsPathDialog(WindowsPathDialog::File, {},
+            context_.appWindow ? glfwGetWin32Window(static_cast<GLFWwindow*>(context_.appWindow)) : nullptr);
+#elif defined(__APPLE__)
         return MacSelectFile();
 #else
         const auto status = Capabilities().fileDialogs;
@@ -249,7 +256,10 @@ public:
     }
 
     DesktopPathResult SelectFolder() override {
-#ifdef __APPLE__
+#ifdef _WIN32
+        return SelectWindowsPathDialog(WindowsPathDialog::Folder, {},
+            context_.appWindow ? glfwGetWin32Window(static_cast<GLFWwindow*>(context_.appWindow)) : nullptr);
+#elif defined(__APPLE__)
         return MacSelectFolder();
 #else
         const auto status = Capabilities().fileDialogs;
@@ -260,7 +270,11 @@ public:
     }
 
     DesktopPathResult SelectSaveFile(const wstring& defaultFileName, const wstring& filter) override {
-#ifdef __APPLE__
+#ifdef _WIN32
+        (void)filter;
+        return SelectWindowsPathDialog(WindowsPathDialog::Save, defaultFileName,
+            context_.appWindow ? glfwGetWin32Window(static_cast<GLFWwindow*>(context_.appWindow)) : nullptr);
+#elif defined(__APPLE__)
         return MacSelectSaveFile(defaultFileName, filter);
 #else
         const auto status = Capabilities().fileDialogs;
