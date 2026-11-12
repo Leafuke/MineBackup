@@ -31,6 +31,17 @@
 #include "DesktopPlatform.h"
 #include "DesktopServices.h"
 #include "NativeDesktopServices.h"
+#include "DesktopIntegrationState.h"
+#include "DesktopRestart.h"
+#ifdef _WIN32
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
+#ifdef __APPLE__
+#include "MacDesktopBridge.h"
+#elif defined(__linux__)
+#include "LinuxDesktopPortal.h"
+#endif
 #include "CommandConsole.h"
 #include "ConfigManager.h"
 #include "text_to_text.h"
@@ -105,8 +116,8 @@ static void main_window_close_callback(GLFWwindow* window)
 		glfwSetWindowShouldClose(window, GLFW_FALSE);
 		auto services = GetDesktopServices();
 		if (CanHideToTray(services->Capabilities())) {
-			const auto trayStatus = services->SetTrayVisible(true);
-			if (trayStatus.IsAvailable()) {
+			const auto trayStatus = services->EnsureTrayReachable();
+            if (trayStatus.IsAvailable()) {
 				g_appState.showMainApp = false;
 				glfwHideWindow(window);
 			} else {
@@ -213,6 +224,19 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 		#endif
 		return 6;
 	}
+    GlfwProcessLifetime glfwLifetime;
+#ifdef __APPLE__
+    MacPrepareLaunchObservation();
+    glfwSetErrorCallback(glfw_error_callback);
+    if (!glfwInit()) { MessageBoxWin("MineBackup", L("GRAPHICS_INIT_ERROR"), 2); return 1; }
+    glfwLifetime.MarkInitialized();
+    launchOptions.autostart = launchOptions.autostart || MacLaunchedAtLogin();
+#endif
+    const bool restartLaunch = !launchOptions.restartChannel.empty();
+    if (restartLaunch && !DesktopRestart::Accept(launchOptions.restartChannel,
+            AppPathRequest{launchOptions.dataDirectory}, GetExecutablePath(), launchError)) {
+        MessageBoxWin("MineBackup", wstring_to_utf8(launchError), 2); return 3;
+    }
 	AppPaths appPaths;
 	if (!ResolveAppPaths(
 			AppPathRequest{launchOptions.dataDirectory},
@@ -227,7 +251,17 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 	bool launchSilentStartup = launchOptions.silentStartup;
 	const auto& paths = GetAppPaths();
 	SingleInstanceService singleInstance;
-	const auto instanceResult = singleInstance.Acquire(paths.profileIdentity, paths.runtimeRoot, launchError);
+	auto instanceResult = singleInstance.Acquire(paths.profileIdentity, paths.runtimeRoot, launchError);
+    if (restartLaunch) {
+        const auto deadline=chrono::steady_clock::now()+chrono::seconds(5);
+        while (instanceResult==InstanceAcquireResult::AlreadyRunning && chrono::steady_clock::now()<deadline) {
+            this_thread::sleep_for(chrono::milliseconds(10));
+            instanceResult=singleInstance.Acquire(paths.profileIdentity, paths.runtimeRoot, launchError);
+        }
+        if(instanceResult!=InstanceAcquireResult::Acquired) {
+            MessageBoxWin("MineBackup", "The replacement instance could not exclusively acquire its original Profile.", 2); return 3;
+        }
+    }
 	if (instanceResult == InstanceAcquireResult::AlreadyRunning) {
 		// 登录启动不应把已经打开的 GUI 窗口抢到前台；普通重复启动仍保持
 		// 原有的激活行为。
@@ -357,10 +391,10 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 	HWND hwnd_hidden = CreateHiddenWindow(hInstance);
 	auto desktopServices = CreateNativeDesktopServices({
 		reinterpret_cast<void*>(hInstance), reinterpret_cast<void*>(hwnd_hidden),
-		nullptr, GetExecutablePath(), paths.mode != AppPathMode::Explicit});
+		nullptr, GetExecutablePath(), paths.mode != AppPathMode::Explicit, paths.stateRoot / L"desktop-integrations.json"});
 #else
 	auto desktopServices = CreateNativeDesktopServices({
-		nullptr, nullptr, nullptr, GetExecutablePath(), paths.mode != AppPathMode::Explicit});
+		nullptr, nullptr, nullptr, GetExecutablePath(), paths.mode != AppPathMode::Explicit, paths.stateRoot / L"desktop-integrations.json"});
 #endif
 	InstallDesktopServices(desktopServices);
 	if (desktopServices->Capabilities().autostart.IsAvailable()) {
@@ -379,16 +413,6 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 				wstring_to_utf8(autostartStatus.diagnostic).c_str());
 		}
 	}
-
-	GlfwProcessLifetime glfwLifetime;
-	#ifdef __APPLE__
-	glfwSetErrorCallback(glfw_error_callback);
-	if (!glfwInit()) {
-		MessageBoxWin(L("FATAL_ERROR_TITLE"), L("GRAPHICS_INIT_ERROR"), 2);
-		return 1;
-	}
-	glfwLifetime.MarkInitialized();
-	#endif
 
 
 	wstring g_7zTempPath, g_FontTempPath;
@@ -422,7 +446,7 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 				event.values[L"tag"] = utf8_to_wstring(result.latestTag);
 				event.values[L"notes"] = utf8_to_wstring(result.releaseNotes);
 				TaskCoordinator::Instance().PostEvent(std::move(event));
-			});
+			}, TaskKind::Observer);
 	}
 	if (SettingsState().receiveNotices) {
 		UpdateState().noticeCheckDone = false;
@@ -439,10 +463,10 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 				event.values[L"content"] = utf8_to_wstring(result.content);
 				event.values[L"content-id"] = utf8_to_wstring(result.contentId);
 				TaskCoordinator::Instance().PostEvent(std::move(event));
-			});
+			}, TaskKind::Observer);
 	}
 	TaskCoordinator::Instance().Submit(L"game-session-watcher", {},
-		[](stop_token token) { GameSessionWatcherThread(token); });
+		[](stop_token token) { GameSessionWatcherThread(token); }, TaskKind::Observer);
 	// KnotLink 状态检测包含两次回环 TCP 连接;即使每次有 250ms 上限,防火墙
 	// 丢弃 SYN 时仍会推迟首帧。检测与初始化全部放入后台任务,状态经
 	// knotlink-startup-status 事件回传,主循环再决定是否弹更新提醒。
@@ -490,13 +514,20 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 	bool knotLinkUpdateReminderOpened = false;
 	bool knotLinkStartupStatusHandled = false;
 	const bool requestedHiddenToTray = launchSilentStartup && !isFirstRun;
-#ifdef __linux__
-	// Probe the actual AppIndicator/GTK session before deciding to create an
-	// invisible window. A compiled-in tray backend may still fail at runtime.
-	const auto startupTrayStatus = desktopServices->SetTrayVisible(true);
-#else
-	const auto startupTrayStatus = desktopServices->Capabilities().tray;
+#if defined(__linux__) && defined(MB_HAVE_APPINDICATOR)
+    // Resolve the initial tray asynchronously before choosing window visibility.
+    // No authorization is allowed here, and native events keep being serviced.
+    const auto startupTrayDeadline = chrono::steady_clock::now() + chrono::seconds(3);
+    while (requestedHiddenToTray && LinuxDesktopTrayProbePending()
+        && chrono::steady_clock::now() < startupTrayDeadline && !g_appState.done) {
+        PumpLinuxDesktopEvents();
+        if (g_appState.done) break;
+        desktopServices->Pump(false, true);
+        glfwWaitEventsTimeout(0.01);
+    }
+    if (g_appState.done) return 0;
 #endif
+	const auto startupTrayStatus = desktopServices->EnsureTrayReachable();
 	const bool shouldStartHiddenToTray = requestedHiddenToTray && startupTrayStatus.IsAvailable();
 	if (requestedHiddenToTray && !shouldStartHiddenToTray) {
 		const wstring detail = startupTrayStatus.diagnostic.empty()
@@ -526,7 +557,7 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 #ifdef _WIN32
 	uiOptions.nativeInstance = hInstance;
 #endif
-	const auto traySetup = desktopServices->SetTrayVisible(true);
+	const auto traySetup = desktopServices->EnsureTrayReachable();
 	if (!traySetup.IsAvailable() && !traySetup.diagnostic.empty()) {
 		PLATFORM_PRINTF_WARNING("platform.tray.unavailable",
 			"Tray unavailable: %s", wstring_to_utf8(traySetup.diagnostic).c_str());
@@ -539,12 +570,6 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 				utf8_to_wstring(L("HOTKEY_RESTORE_DESCRIPTION"))}
 		};
 	};
-	const auto hotkeySetup = desktopServices->ConfigureGlobalHotkeys(currentGlobalHotkeys());
-	if (!hotkeySetup.IsAvailable() && !hotkeySetup.diagnostic.empty()) {
-		PLATFORM_PRINTF_WARNING("platform.hotkey.unavailable",
-			"Global hotkeys unavailable: %s",
-			wstring_to_utf8(hotkeySetup.diagnostic).c_str());
-	}
 
 	bool uiSessionCreatedOnce = false;
 	auto createUiSession = [&](bool initiallyVisible) {
@@ -577,6 +602,12 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 	}
 	DesktopUiLifecycle uiLifecycle(startUiCold
 		? DesktopUiState::HiddenCold : DesktopUiState::Visible);
+    desktopServices->Pump(g_appState.showMainApp, isFirstRun);
+    (void)desktopServices->BeginConfigureHotkeys(currentGlobalHotkeys(), false);
+    TrayReachability trayReachability;
+    bool passiveActivation = false;
+    std::wstring desktopNotice;
+
 	const bool canUnloadForTray =
 #ifdef _WIN32
 		traySetup.IsAvailable() && CanHideToTray(desktopServices->Capabilities());
@@ -607,8 +638,18 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 	ApplicationEventRouter eventRouter;
 	auto activateUiWindow = [&]() {
 		if (WindowState().handle == nullptr) return;
+		glfwSetWindowAttrib(WindowState().handle, GLFW_FOCUS_ON_SHOW, passiveActivation ? GLFW_FALSE : GLFW_TRUE);
+#ifdef _WIN32
+        if (passiveActivation) {
+            // GLFW's restore path uses SW_RESTORE, which would activate a minimized window.
+            ::ShowWindow(glfwGetWin32Window(WindowState().handle), SW_SHOWNOACTIVATE);
+            glfwPostEmptyEvent();
+            return;
+        }
+#endif
 		glfwShowWindow(WindowState().handle);
 		if (glfwGetWindowAttrib(WindowState().handle, GLFW_ICONIFIED) != 0) glfwRestoreWindow(WindowState().handle);
+		if (passiveActivation) { glfwPostEmptyEvent(); return; }
 		glfwFocusWindow(WindowState().handle);
 		const auto activation = desktopServices->ActivateWindow();
 		if (!activation.IsAvailable() && !activation.diagnostic.empty()) {
@@ -641,6 +682,23 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 #ifdef __linux__
 		PumpLinuxDesktopEvents();
 #endif
+        if (g_appState.done) break;
+        desktopServices->Pump(g_appState.showMainApp, UiState().onboardingActive);
+        for (const auto& notice : PollDesktopNotices()) desktopNotice=notice.title+L"\n"+notice.message;
+        for (const auto& operation : desktopServices->PollOperations()) {
+            if (operation.kind==DesktopOperationKind::Restart && operation.status.IsAvailable()
+                && operation.state==DesktopRequestState::Completed) { g_appState.done=true; }
+            else if (!operation.status.IsAvailable()) {
+                desktopNotice=operation.status.diagnostic;
+                PLATFORM_PRINTF_WARNING("platform.request.failed", "%s", wstring_to_utf8(desktopNotice).c_str());
+            }
+        }
+        if (g_appState.done) break;
+        if (trayReachability.Tick(!g_appState.showMainApp && !UiState().onboardingActive,
+                desktopServices->TrayPresent(),false,chrono::steady_clock::now())) {
+            g_appState.showMainApp=true; passiveActivation=true;
+            desktopNotice=L"The tray could not be restored. The main window was shown to keep MineBackup reachable.";
+        }
 		wstring instanceError;
 		bool activationRequested = false;
 		for (const auto& request : singleInstance.PollRequests(instanceError)) {
@@ -700,13 +758,15 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 					activateUiWindow();
 				}
 			}
-			if (!g_appState.showMainApp
+			if (!g_appState.showMainApp && desktopServices->TrayPresent()
 				&& uiLifecycle.Tick(DesktopUiLifecycle::Clock::now())
 					== DesktopUiAction::UnloadSession) {
 				unloadUiSession();
 			}
 		}
 #endif
+		if (passiveActivation && uiSession.IsActive() && g_appState.showMainApp) activateUiWindow();
+		if (activationRequested) passiveActivation=false;
 		if (activationRequested && uiSession.IsActive()
 			&& g_appState.showMainApp) {
 			activateUiWindow();
@@ -748,7 +808,14 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 
 		ImGui_ImplOpenGL3_NewFrame();
 		ImGui_ImplGlfw_NewFrame();
+        passiveActivation=false;
 		ImGui::NewFrame();
+        if (!desktopNotice.empty()) {
+            ImGui::Begin("MineBackup###DesktopNotice");
+            ImGui::TextWrapped("%s",wstring_to_utf8(desktopNotice).c_str());
+            if(ImGui::Button(L("BUTTON_OK"))) desktopNotice.clear();
+            ImGui::End();
+        }
 
 		const string migrationPopupTitle = string(L("MIGRATION_STARTUP_TITLE")) + "###MigrationSummary";
         if (MigrationCoordinator::ShouldShowStartupSummary()) {
@@ -872,6 +939,7 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 	APP_PRINTF_INFO("application.shutdown.config_saved", "Configs saved in %lld ms",
 		static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(configSaved - tasksStopped).count()));
 
+	desktopServices->Shutdown();
 	(void)desktopServices->ConfigureGlobalHotkeys({});
 	(void)desktopServices->SetTrayVisible(false);
 	unloadUiSession();

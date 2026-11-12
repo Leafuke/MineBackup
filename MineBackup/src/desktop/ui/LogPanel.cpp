@@ -295,7 +295,7 @@ private:
             if (ImGui::MenuItem(L("LOG_CLEAR_VIEW"))) ClearView();
             ImGui::Separator();
             if (ImGui::MenuItem(L("LOG_OPEN_DIRECTORY"))) {
-                (void)GetDesktopServices()->OpenFolder(GetAppPaths().logsRoot);
+                (void)GetDesktopServices()->BeginOpenFolder(GetAppPaths().logsRoot);
             }
             if (ImGui::MenuItem(L("LOG_EXPORT_DIAGNOSTICS"))) {
                 openExportDialog_ = true;
@@ -347,7 +347,7 @@ private:
                     exportStatus_ = wstring_to_utf8(MineFormatMessage(
                         "LOG_EXPORT_DIAGNOSTICS_SUCCESS",
                         wstring_to_utf8(result.path.wstring()).c_str()));
-                    (void)GetDesktopServices()->RevealInFolder(
+                    (void)GetDesktopServices()->BeginRevealInFolder(
                         result.path.parent_path(), result.path);
                     MB_LOG_INFO(minebackup::logging::LogCategory::Application,
                         "diagnostics.export.completed",

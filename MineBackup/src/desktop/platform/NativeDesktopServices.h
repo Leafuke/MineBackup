@@ -11,6 +11,7 @@ struct NativeDesktopContext {
     void* appWindow = nullptr;
     std::filesystem::path executablePath;
     bool autostartAllowed = false;
+    std::filesystem::path interactionStateFile;
 };
 
 [[nodiscard]] std::shared_ptr<DesktopServices> CreateNativeDesktopServices(

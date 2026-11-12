@@ -231,7 +231,7 @@ void DrawPathSettings(Config& cfg) {
 	ImGui::SameLine();
 	if (ImGui::Button(L("BUTTON_OPEN_CONFIG_FOLDER"),
 		ImVec2(CalcButtonWidth(L("BUTTON_OPEN_CONFIG_FOLDER")), 0))) {
-		(void)GetDesktopServices()->OpenFolder(GetAppPaths().configRoot);
+		(void)GetDesktopServices()->BeginOpenFolder(GetAppPaths().configRoot);
 	}
 	if (!toolStatus.empty()) {
 		ImGui::PushStyleColor(ImGuiCol_Text, toolStatusOk
@@ -349,14 +349,14 @@ void DrawSystemIntegrationSettings() {
 	}
 
 	if (ImGui::Button(L("MOD_LINK_MINEBACKUP_MODRINTH"), ImVec2(-1, 0))) {
-		(void)GetDesktopServices()->OpenUri(L"https://modrinth.com/mod/minebackup");
+		(void)GetDesktopServices()->BeginOpenUri(L"https://modrinth.com/mod/minebackup");
 	}
 	if (ImGui::Button(L("MOD_LINK_KNOTLINK_HOME"), ImVec2(-1, 0))) {
-		(void)GetDesktopServices()->OpenUri(
+		(void)GetDesktopServices()->BeginOpenUri(
 			L"https://github.com/KnotLink-Protocol/KnotLinkService");
 	}
 	if (ImGui::Button(L("MOD_LINK_KNOTLINK_DOWNLOAD"), ImVec2(-1, 0))) {
-		(void)GetDesktopServices()->OpenUri(
+		(void)GetDesktopServices()->BeginOpenUri(
 			L"https://github.com/KnotLink-Protocol/KnotLinkService/releases");
 	}
 	if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("TIP_KNOTLINK_DOWNLOAD_LINK"));

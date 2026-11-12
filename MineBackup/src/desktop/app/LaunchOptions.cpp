@@ -28,6 +28,9 @@ bool ParseLaunchOptions(const vector<wstring>& arguments, LaunchOptions& options
             options.dataDirectory = filesystem::path(value);
         }
         else if (argument == L"--autostart") options.autostart = true;
+        else if (argument == L"--restart-channel") {
+            if (!ReadValue(arguments,index,L"--restart-channel",options.restartChannel,error)) return false;
+        }
         else if (argument == L"--silent-startup" || argument == L"-silentstartup") options.silentStartup = true;
         else if (argument == L"--select-config") {
             if (!ReadValue(arguments, index, L"--select-config", options.selectConfigId, error)) return false;
@@ -41,7 +44,7 @@ bool ParseLaunchOptions(const vector<wstring>& arguments, LaunchOptions& options
             return false;
         }
     }
-    const bool hasProfileLaunchOptions = options.dataDirectory.has_value()
+    const bool hasProfileLaunchOptions = !options.restartChannel.empty() || options.dataDirectory.has_value()
         || options.autostart || options.silentStartup
 		|| !options.selectConfigId.empty();
     if (!options.legacyServiceCleanup.empty()

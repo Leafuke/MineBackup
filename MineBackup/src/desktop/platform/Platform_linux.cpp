@@ -9,6 +9,7 @@
 #include "ProcessRunner.h"
 #include "ExternalToolManager.h"
 #include <GLFW/glfw3.h>
+#include <gio/gio.h>
 
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
@@ -118,8 +119,39 @@ static void ApplyGrabMasks(Display* display, Window root, int keycode, bool grab
 }
 
 void MessageBoxWin(const std::string& title, const std::string& message, int iconType) {
-    (void)iconType;
-    std::cout << "[" << title << "] " << message << std::endl;
+    if (WindowState().handle) { PostDesktopNotice({utf8_to_wstring(title),utf8_to_wstring(message)}); return; }
+#ifdef MB_HAVE_GTK
+    if (EnsureGtkInitialized()) {
+        auto* dialog=gtk_message_dialog_new(nullptr,GTK_DIALOG_MODAL,
+            iconType==2?GTK_MESSAGE_ERROR:iconType==1?GTK_MESSAGE_WARNING:GTK_MESSAGE_INFO,
+            GTK_BUTTONS_OK,"%s",message.c_str());
+        gtk_window_set_title(GTK_WINDOW(dialog),title.c_str());
+        gtk_dialog_run(GTK_DIALOG(dialog));gtk_widget_destroy(dialog);return;
+    }
+#endif
+    std::cerr << "[" << title << "] " << message << std::endl;
+}
+
+DesktopPathResult SelectLinuxPathDialog(LinuxPathDialog kind,const std::wstring& name) {
+#ifdef MB_HAVE_GTK
+    if (!EnsureGtkInitialized()) return {CapabilityStatus::Failed(L"GTK could not connect to a graphical session."),{},false};
+    auto action=kind==LinuxPathDialog::Folder?GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER:
+        kind==LinuxPathDialog::Save?GTK_FILE_CHOOSER_ACTION_SAVE:GTK_FILE_CHOOSER_ACTION_OPEN;
+    auto* dialog=gtk_file_chooser_native_new(kind==LinuxPathDialog::Save?L("DIALOG_SAVE_FILE_TITLE"):
+        kind==LinuxPathDialog::Folder?L("DIALOG_SELECT_FOLDER_TITLE"):L("DIALOG_SELECT_FILE_TITLE"),nullptr,action,L("BUTTON_SELECT"),L("BUTTON_CANCEL"));
+    if(!dialog)return {CapabilityStatus::Failed(L"The native file chooser could not be created."),{},false};
+    if(!name.empty())gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog),wstring_to_utf8(name).c_str());
+    int response=gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog));
+    DesktopPathResult result{CapabilityStatus::Ready(),{},false};
+    if(response==GTK_RESPONSE_ACCEPT){char* selected=gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+        if(selected){result.path=std::filesystem::path(selected);g_free(selected);}
+        else result.status=CapabilityStatus::Failed(L"The file chooser returned no local path.");
+    }else if(response==GTK_RESPONSE_CANCEL || response==GTK_RESPONSE_DELETE_EVENT || response==GTK_RESPONSE_CLOSE)result.cancelled=true;
+    else result.status=CapabilityStatus::Failed(L"The native file chooser failed.");
+    g_object_unref(dialog);return result;
+#else
+    return {CapabilityStatus::Unavailable(L"This build does not include GTK file dialogs."),{},false};
+#endif
 }
 
 static std::wstring RunNativeFileChooser(
@@ -276,12 +308,10 @@ void RemoveTrayIcon() {
 }
 
 void PumpLinuxDesktopEvents() {
-#ifdef MB_HAVE_GTK
     GMainContext* context = g_main_context_default();
     while (g_main_context_pending(context)) {
         g_main_context_iteration(context, FALSE);
     }
-#endif
     // The dedicated hotkey Display is opened, read and closed exclusively by
     // the GLFW main thread. This avoids relying on process-wide XInitThreads.
     while (g_hotkeyDisplay && XPending(g_hotkeyDisplay)) {

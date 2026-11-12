@@ -8,6 +8,7 @@
 struct LaunchOptions {
     std::optional<std::filesystem::path> dataDirectory;
     bool autostart = false;
+    std::wstring restartChannel;
     bool silentStartup = false;
     std::wstring selectConfigId;
 	std::wstring legacyServiceCleanup;

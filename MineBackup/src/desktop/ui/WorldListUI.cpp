@@ -609,15 +609,15 @@ if (ImGui::Begin(L("WORLD_DETAILS_PANE_TITLE"))) {
 			if (ImGui::Button(L("OPEN_BACKUP_FOLDER"), ImVec2(-1, 0))) {
 				wstring path = JoinPath(displayWorlds[selectedWorldIndex].effectiveConfig.backupPath, displayWorlds[selectedWorldIndex].name).wstring();
 				if (filesystem::exists(path)) {
-					(void)desktopServices->OpenFolder(path);
+					(void)desktopServices->BeginOpenFolder(path);
 				}
 				else {
-					(void)desktopServices->OpenFolder(displayWorlds[selectedWorldIndex].effectiveConfig.backupPath);
+					(void)desktopServices->BeginOpenFolder(displayWorlds[selectedWorldIndex].effectiveConfig.backupPath);
 				}
 			}
 			if (ImGui::Button(L("OPEN_SAVEROOT_FOLDER"), ImVec2(-1, 0))) {
 				wstring path = JoinPath(displayWorlds[selectedWorldIndex].effectiveConfig.saveRoot, displayWorlds[selectedWorldIndex].name).wstring();
-				(void)desktopServices->OpenFolder(path);
+				(void)desktopServices->BeginOpenFolder(path);
 			}
 
 			// 模组备份
@@ -902,7 +902,7 @@ if (ImGui::Begin(L("WORLD_DETAILS_PANE_TITLE"))) {
                                 [taskName = task.taskName, initial, interval = SettingsState().lastIntervalMinutes](stop_token token) {
                                     AutoBackupThreadFunction(initial.configIndex, initial.worldIndex, interval, token, &initial);
                                     TaskCoordinator::Instance().PostEvent({L"auto-backup-finished", taskName});
-                                });
+                                }, TaskKind::Observer);
                             if (!started) g_appState.g_active_auto_backups.erase(taskKey);
 							ImGui::CloseCurrentPopup();
 						}

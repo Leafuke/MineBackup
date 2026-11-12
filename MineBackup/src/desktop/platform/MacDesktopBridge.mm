@@ -1,4 +1,7 @@
 #include "MacDesktopBridge.h"
+#include "DesktopIntegrationState.h"
+#include "Logging.h"
+#import <Carbon/Carbon.h>
 
 #include "i18n.h"
 #include "text_to_text.h"
@@ -29,6 +32,15 @@ namespace fs = std::filesystem;
 @end
 
 namespace {
+MacNotificationBackend g_notificationBackend;
+bool g_injectedNotificationBackend = false;
+bool g_bridgeStopped = false;
+uint64_t g_bridgeGeneration = 1;
+
+NotificationQueue::Clock::time_point NotificationNow() {
+    return g_injectedNotificationBackend && g_notificationBackend.now
+        ? g_notificationBackend.now() : NotificationQueue::Clock::now();
+}
 
 NSString* NativeString(const wstring& value) {
     const string utf8 = wstring_to_utf8(value);
@@ -58,6 +70,7 @@ wstring WideString(NSString* value) {
 }
 
 bool IsPackagedApplication() {
+    if (g_injectedNotificationBackend) return true;
     NSBundle* bundle = [NSBundle mainBundle];
     return bundle.bundleIdentifier.length > 0
         && [bundle.bundlePath.pathExtension caseInsensitiveCompare:@"app"] == NSOrderedSame;
@@ -118,14 +131,7 @@ DesktopPathResult OpenPanel(bool folders) {
     });
 }
 
-enum class NotificationState {
-    Unknown,
-    Querying,
-    NotDetermined,
-    Authorized,
-    Denied,
-    Failed
-};
+enum class NotificationState { Unknown, Querying, NotDetermined, Authorized, Denied, Failed };
 
 mutex g_notificationMutex;
 NotificationState g_notificationState = NotificationState::Unknown;
@@ -140,49 +146,130 @@ void SetNotificationState(NotificationState state, wstring diagnostic = {}) {
 }
 
 void InstallNotificationDelegate() {
+    const auto generation = g_bridgeGeneration;
     void (^install)(void) = ^{
-        if (!g_notificationDelegate) {
-            g_notificationDelegate = [[MBNotificationDelegate alloc] init];
-            [UNUserNotificationCenter currentNotificationCenter].delegate = g_notificationDelegate;
-        }
+      if (g_bridgeStopped || generation != g_bridgeGeneration)
+          return;
+      if (!g_notificationDelegate) {
+          g_notificationDelegate = [[MBNotificationDelegate alloc] init];
+          [UNUserNotificationCenter currentNotificationCenter].delegate = g_notificationDelegate;
+      }
     };
-    if ([NSThread isMainThread]) install();
-    else dispatch_async(dispatch_get_main_queue(), install);
+    if ([NSThread isMainThread])
+        install();
+    else
+        dispatch_async(dispatch_get_main_queue(), install);
 }
 
 void ApplyNotificationSettings(UNNotificationSettings* settings) {
     switch (settings.authorizationStatus) {
     case UNAuthorizationStatusAuthorized:
     case UNAuthorizationStatusProvisional:
-        SetNotificationState(NotificationState::Authorized,
-            L"Native macOS notifications are authorized.");
+        SetNotificationState(NotificationState::Authorized, L"Native macOS notifications are authorized.");
         break;
     case UNAuthorizationStatusDenied:
         SetNotificationState(NotificationState::Denied,
-            L"Notifications are disabled for MineBackup in System Settings.");
+                             L"Notifications are disabled for MineBackup in System Settings.");
         break;
     case UNAuthorizationStatusNotDetermined:
         SetNotificationState(NotificationState::NotDetermined,
-            L"macOS will request notification permission when MineBackup first needs it.");
+                             L"macOS will request notification permission when MineBackup first needs it.");
         break;
     default:
         SetNotificationState(NotificationState::Failed,
-            L"macOS returned an unknown notification authorization state.");
+                             L"macOS returned an unknown notification authorization state.");
         break;
     }
 }
 
+id g_launchObserver = nil;
+id g_activeObserver = nil;
+bool g_launchedAtLogin = false;
+bool g_notificationQuerying = false;
+bool g_notificationDirty = true;
+bool g_authorizationPending = false;
+bool g_authorizeOnDemand = false;
+NotificationQueue g_pendingNotifications;
+void QueueNotification(const wstring& title, const wstring& message);
+void ApplyInjectedNotificationState(MacNotificationAuthorization state) {
+    SetNotificationState(state == MacNotificationAuthorization::Authorized ? NotificationState::Authorized
+                         : state == MacNotificationAuthorization::Denied   ? NotificationState::Denied
+                         : state == MacNotificationAuthorization::NotDetermined
+                             ? NotificationState::NotDetermined
+                             : NotificationState::Failed);
+}
+void DeliverPendingNotifications() {
+    if (g_notificationState == NotificationState::Authorized) {
+        for (const auto& item : g_pendingNotifications.Take(NotificationNow()))
+            QueueNotification(item.title, item.message);
+        g_authorizeOnDemand = false;
+    } else if (g_notificationState == NotificationState::Denied ||
+               g_notificationState == NotificationState::Failed) {
+        g_pendingNotifications.Clear();
+        g_authorizeOnDemand = false;
+    } else if (g_notificationState == NotificationState::NotDetermined && g_authorizeOnDemand &&
+               !g_authorizationPending) {
+        g_authorizationPending = true;
+        const auto generation = g_bridgeGeneration;
+        if (g_injectedNotificationBackend && g_notificationBackend.authorize) {
+            g_notificationBackend.authorize([generation](MacNotificationAuthorization state) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                  if (g_bridgeStopped || generation != g_bridgeGeneration)
+                      return;
+                  g_authorizationPending = false;
+                  ApplyInjectedNotificationState(state);
+                  DeliverPendingNotifications();
+                });
+            });
+            return;
+        }
+        [[UNUserNotificationCenter currentNotificationCenter]
+            requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                          completionHandler:^(BOOL granted, NSError* error) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                              if (g_bridgeStopped || generation != g_bridgeGeneration)
+                                  return;
+                              g_authorizationPending = false;
+                              SetNotificationState(
+                                  error     ? NotificationState::Failed
+                                  : granted ? NotificationState::Authorized
+                                            : NotificationState::Denied,
+                                  error     ? NativeError(error, L"Notification authorization failed.")
+                                  : granted ? L"Native notifications are authorized."
+                                            : L"Notification permission was denied.");
+                              DeliverPendingNotifications();
+                            });
+                          }];
+    }
+}
 void RefreshNotificationSettings() {
-    {
-        lock_guard lock(g_notificationMutex);
-        if (g_notificationState != NotificationState::Unknown) return;
-        g_notificationState = NotificationState::Querying;
-        g_notificationDiagnostic = L"Checking native notification permission.";
+    if (g_bridgeStopped || g_notificationQuerying || g_authorizationPending || !g_notificationDirty || !IsPackagedApplication())
+        return;
+    g_notificationDirty = false;
+    g_notificationQuerying = true;
+    const auto generation = g_bridgeGeneration;
+    if (g_injectedNotificationBackend && g_notificationBackend.query) {
+        g_notificationBackend.query([generation](MacNotificationAuthorization state) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+              if (g_bridgeStopped || generation != g_bridgeGeneration)
+                  return;
+              g_notificationQuerying = false;
+              ApplyInjectedNotificationState(state);
+              DeliverPendingNotifications();
+            });
+        });
+        return;
     }
     InstallNotificationDelegate();
     [[UNUserNotificationCenter currentNotificationCenter]
         getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings* settings) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            if (g_bridgeStopped || generation != g_bridgeGeneration)
+                return;
+            g_notificationQuerying = false;
             ApplyNotificationSettings(settings);
+            DeliverPendingNotifications();
+          });
         }];
 }
 
@@ -198,28 +285,35 @@ CapabilityStatus CurrentNotificationStatus() {
     case NotificationState::Failed:
         return CapabilityStatus::Failed(g_notificationDiagnostic);
     case NotificationState::Unknown:
-        return CapabilityStatus::PermissionRequired(
-            L"Checking native notification permission.");
+        return CapabilityStatus::PermissionRequired(L"Checking native notification permission.");
     }
     return CapabilityStatus::Failed(L"Unknown notification capability state.");
 }
 
 void QueueNotification(const wstring& title, const wstring& message) {
+    if (g_injectedNotificationBackend && g_notificationBackend.deliver) {
+        g_notificationBackend.deliver(title, message);
+        return;
+    }
     UNMutableNotificationContent* content = [[UNMutableNotificationContent alloc] init];
     content.title = NativeString(title);
     content.body = NativeString(message);
     content.sound = [UNNotificationSound defaultSound];
     content.threadIdentifier = @"MineBackup";
     NSString* identifier = [@"MineBackup-" stringByAppendingString:[NSUUID UUID].UUIDString];
-    UNNotificationRequest* request = [UNNotificationRequest
-        requestWithIdentifier:identifier content:content trigger:nil];
+    UNNotificationRequest* request = [UNNotificationRequest requestWithIdentifier:identifier
+                                                                          content:content
+                                                                          trigger:nil];
+    const auto generation = g_bridgeGeneration;
     [[UNUserNotificationCenter currentNotificationCenter]
-        addNotificationRequest:request withCompletionHandler:^(NSError* error) {
-            if (error) {
-                SetNotificationState(NotificationState::Failed,
-                    NativeError(error, L"macOS rejected the notification request."));
-            }
-        }];
+        addNotificationRequest:request
+         withCompletionHandler:^(NSError* error) {
+           dispatch_async(dispatch_get_main_queue(), ^{
+             if (error && !g_bridgeStopped && generation == g_bridgeGeneration)
+                 SetNotificationState(NotificationState::Failed,
+                                      NativeError(error, L"macOS rejected the notification request."));
+           });
+         }];
 }
 
 CapabilityStatus LoginItemStatus() {
@@ -240,8 +334,7 @@ CapabilityStatus LoginItemStatus() {
         return CapabilityStatus::PermissionRequired(
             L"MineBackup is registered but requires approval in System Settings > General > Login Items.");
     case SMAppServiceStatusNotFound:
-        return CapabilityStatus::Failed(
-            L"ServiceManagement could not find the main application login item.");
+        return CapabilityStatus::Failed(L"ServiceManagement could not find the main application login item.");
     }
     return CapabilityStatus::Failed(L"ServiceManagement returned an unknown login-item state.");
 }
@@ -328,49 +421,86 @@ CapabilityStatus MacNotificationCapability() {
         return CapabilityStatus::Unavailable(
             L"Native notifications require a packaged MineBackup.app bundle.");
     }
-    RefreshNotificationSettings();
     return CurrentNotificationStatus();
 }
 
 CapabilityStatus MacNotify(const wstring& title, const wstring& message) {
-    if (title.empty() || message.empty()) {
+    if (title.empty() || message.empty())
         return CapabilityStatus::Failed(L"Notification title and message must not be empty.");
-    }
-    const auto capability = MacNotificationCapability();
-    NotificationState state;
-    {
-        lock_guard lock(g_notificationMutex);
-        state = g_notificationState;
-    }
-    if (state == NotificationState::Authorized) {
-        QueueNotification(title, message);
-        return CapabilityStatus::Ready(L"The native notification was queued.");
-    }
-    if (state == NotificationState::NotDetermined) {
-        InstallNotificationDelegate();
-        const wstring notificationTitle = title;
-        const wstring notificationMessage = message;
-        [[UNUserNotificationCenter currentNotificationCenter]
-            requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
-            completionHandler:^(BOOL granted, NSError* error) {
-                if (error) {
-                    SetNotificationState(NotificationState::Failed,
-                        NativeError(error, L"macOS notification authorization failed."));
-                }
-                else if (granted) {
-                    SetNotificationState(NotificationState::Authorized,
-                        L"Native macOS notifications are authorized.");
-                    QueueNotification(notificationTitle, notificationMessage);
-                }
-                else {
-                    SetNotificationState(NotificationState::Denied,
-                        L"Notification permission was denied in System Settings.");
-                }
-            }];
+    if (!IsPackagedApplication())
+        return CapabilityStatus::Unavailable(L"Native notifications require a packaged application.");
+    return OnMainThread([title, message]() {
+        if (g_bridgeStopped)
+            return CapabilityStatus::Unavailable(L"The desktop bridge has stopped.");
+        if (g_pendingNotifications.Push(title, message, NotificationNow()))
+            MB_LOG_WARNING(minebackup::logging::LogCategory::Platform, "platform.notification.queue_full",
+                           "The oldest queued desktop notification was discarded.");
+        g_authorizeOnDemand = true;
+        g_notificationDirty = true;
+        RefreshNotificationSettings();
         return CapabilityStatus::PermissionRequired(
-            L"macOS is requesting permission to show notifications.");
-    }
-    return capability;
+            L"Checking notification permission; the notification is queued for up to 60 seconds.");
+    });
+}
+
+void MacPrepareLaunchObservation() {
+    g_bridgeStopped = false;
+    g_launchedAtLogin = false;
+    if (g_launchObserver)
+        [[NSNotificationCenter defaultCenter] removeObserver:g_launchObserver];
+    g_launchObserver = [[NSNotificationCenter defaultCenter]
+        addObserverForName:NSApplicationDidFinishLaunchingNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification*) {
+                  NSAppleEventDescriptor* event =
+                      [NSAppleEventManager sharedAppleEventManager].currentAppleEvent;
+                  MacRecordLaunchEvent(event.eventID,
+                                       [event paramDescriptorForKeyword:keyAEPropData].enumCodeValue);
+                }];
+}
+bool MacLaunchedAtLogin() { return g_launchedAtLogin; }
+void MacRecordLaunchEvent(uint32_t eventId, uint32_t launchKind) {
+    g_launchedAtLogin = eventId == kAEOpenApplication && launchKind == keyAELaunchedAsLogInItem;
+}
+void MacPumpDesktopBridge() {
+    if (g_bridgeStopped)
+        return;
+    if (!g_activeObserver)
+        g_activeObserver =
+            [[NSNotificationCenter defaultCenter] addObserverForName:NSApplicationDidBecomeActiveNotification
+                                                              object:nil
+                                                               queue:nil
+                                                          usingBlock:^(NSNotification*) {
+                                                            g_notificationDirty = true;
+                                                          }];
+    RefreshNotificationSettings();
+}
+void MacRefreshDesktopBridge() {
+    g_notificationDirty = true;
+    RefreshNotificationSettings();
+}
+void MacShutdownDesktopBridge() {
+    g_bridgeStopped = true;
+    ++g_bridgeGeneration;
+    g_notificationQuerying = false;
+    g_authorizationPending = false;
+    g_authorizeOnDemand = false;
+    g_pendingNotifications.Clear();
+    if (g_activeObserver)
+        [[NSNotificationCenter defaultCenter] removeObserver:g_activeObserver];
+    if (g_launchObserver)
+        [[NSNotificationCenter defaultCenter] removeObserver:g_launchObserver];
+    g_activeObserver = nil;
+    g_launchObserver = nil;
+}
+void MacInstallNotificationBackendForTests(MacNotificationBackend backend) {
+    MacShutdownDesktopBridge();
+    g_notificationBackend = std::move(backend);
+    g_injectedNotificationBackend = static_cast<bool>(g_notificationBackend.query);
+    g_bridgeStopped = false;
+    g_notificationDirty = true;
+    SetNotificationState(NotificationState::Unknown);
 }
 
 CapabilityStatus MacAutostartCapability() {
@@ -388,7 +518,8 @@ CapabilityStatus MacSetAutostart(bool enabled) {
                 L"Move MineBackup.app to /Applications or ~/Applications before enabling launch at login.");
         }
         SMAppService* service = [SMAppService mainAppService];
-        if (enabled && service.status == SMAppServiceStatusEnabled) return LoginItemStatus();
+        if (enabled && service.status == SMAppServiceStatusEnabled)
+            return LoginItemStatus();
         if (!enabled && service.status == SMAppServiceStatusNotRegistered) {
             return CapabilityStatus::Ready(L"MineBackup is not registered in Login Items.");
         }

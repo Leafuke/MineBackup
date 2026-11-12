@@ -195,6 +195,7 @@ bool CreateTrayIcon(HWND hwnd, HINSTANCE hInstance) {
 	(void)Shell_NotifyIconW(NIM_SETVERSION, &version);
 	return true;
 }
+bool IsTrayIconPresent() { return g_trayIconAdded; }
 void RemoveTrayIcon() {
 	if (g_trayIconAdded) {
 		(void)Shell_NotifyIconW(NIM_DELETE, &nid);
@@ -235,6 +236,12 @@ bool IsFileLocked(const std::wstring& path) {
 
 LRESULT WINAPI HiddenWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    static const UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    if (taskbarCreated && msg == taskbarCreated) {
+        g_trayIconAdded = false;
+        if (g_trayIcon) { DestroyIcon(g_trayIcon); g_trayIcon = nullptr; }
+        return 0;
+    }
 	switch (msg)
 	{
 	case WM_MINEBACKUP_TRAY_NOTIFY: {

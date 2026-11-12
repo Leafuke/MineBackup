@@ -18,16 +18,26 @@ struct LinuxPortalShortcutBinding {
 struct LinuxPortalShortcutResult {
     CapabilityStatus status;
     std::map<int, std::wstring> actualTriggers;
+    bool denied = false;
+    bool cancelled = false;
 };
 
 [[nodiscard]] CapabilityStatus ProbeLinuxPortalInterface(const char* interfaceName);
 [[nodiscard]] CapabilityStatus ProbeLinuxStatusNotifierHost();
-[[nodiscard]] CapabilityStatus OpenUriWithLinuxPortal(const std::wstring& uri);
-[[nodiscard]] CapabilityStatus OpenPathWithLinuxPortal(
-    const std::filesystem::path& path, bool revealInFolder);
+using LinuxPortalCompletion = std::function<void(CapabilityStatus, bool)>;
+void PumpLinuxDesktopPortal();
+void RefreshLinuxDesktopPortal();
+std::uint64_t LinuxDesktopPortalGeneration();
+std::uint64_t LinuxDesktopTrayGeneration();
+bool LinuxDesktopTrayProbePending();
+void BeginLinuxPortalUri(DesktopRequestId id, const std::wstring& uri, LinuxPortalCompletion done);
+void BeginLinuxPortalPath(DesktopRequestId id, const std::filesystem::path& path, bool reveal, LinuxPortalCompletion done);
+void CancelLinuxPortalRequest(DesktopRequestId id);
 [[nodiscard]] CapabilityStatus NotifyWithLinuxPortal(
     const std::wstring& title, const std::wstring& message);
-[[nodiscard]] LinuxPortalShortcutResult ConfigureLinuxPortalShortcuts(
+void BeginLinuxPortalShortcuts(DesktopRequestId id,
     const std::vector<LinuxPortalShortcutBinding>& bindings,
-    std::function<void(int)> activatedCallback);
+    std::function<void(int)> activatedCallback,
+    std::function<void(LinuxPortalShortcutResult)> done);
+std::map<int, std::wstring> LinuxPortalActualTriggers();
 void ShutdownLinuxDesktopPortal();

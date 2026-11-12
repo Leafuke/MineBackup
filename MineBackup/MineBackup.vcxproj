@@ -65,7 +65,7 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(MineBackupGlfwBuildDir)\_deps\glfw-build\src\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>glfw3.lib;version.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>glfw3.lib;version.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <ResourceCompile>
       <AdditionalIncludeDirectories>$(ProjectDir)$(IntDir)generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -89,7 +89,7 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(MineBackupGlfwBuildDir)\_deps\glfw-build\src\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>glfw3.lib;version.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>glfw3.lib;version.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <ResourceCompile>
       <AdditionalIncludeDirectories>$(ProjectDir)$(IntDir)generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -200,6 +200,8 @@
     <ClCompile Include="src\desktop\adapters\ConfigManager.cpp" />
     <ClCompile Include="src\desktop\adapters\i18n.cpp" />
     <ClCompile Include="src\desktop\platform\Platform_win.cpp" />
+    <ClCompile Include="src\desktop\platform\DesktopIntegrationState.cpp" />
+    <ClCompile Include="src\desktop\platform\DesktopRestart.cpp" />
     <ClCompile Include="src\desktop\platform\NativeDesktopServices.cpp" />
     <ClCompile Include="src\infra\platform\NetworkBackend_win.cpp" />
     <ClCompile Include="src\desktop\ui\CommandConsole.cpp" />
@@ -341,6 +343,8 @@
     <ClInclude Include="src\desktop\adapters\i18n.h" />
     <ClInclude Include="src\infra\platform\PlatformCompat.h" />
     <ClInclude Include="src\desktop\platform\DesktopServices.h" />
+    <ClInclude Include="src\desktop\platform\DesktopIntegrationState.h" />
+    <ClInclude Include="src\desktop\platform\DesktopRestart.h" />
     <ClInclude Include="src\desktop\platform\NativeDesktopServices.h" />
     <ClInclude Include="src\desktop\platform\Platform_linux.h" />
     <ClInclude Include="src\desktop\platform\Platform_macos.h" />

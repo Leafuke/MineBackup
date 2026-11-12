@@ -59,7 +59,7 @@ void DrawSettings() {
             const std::filesystem::path snapshot(unit.snapshotPath);
             if (std::filesystem::exists(snapshot)) {
                 if (ImGui::SmallButton(L("BUTTON_OPEN"))) {
-                    (void)GetDesktopServices()->OpenFolder(snapshot.parent_path());
+                    (void)GetDesktopServices()->BeginOpenFolder(snapshot.parent_path());
                 }
             }
         }

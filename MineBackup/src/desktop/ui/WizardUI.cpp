@@ -557,7 +557,7 @@ void DrawCoreValidationStage(WizardRuntime& runtime, bool& showConfigWizard) {
 		"%s", L("WIZARD_CORE_VALIDATION_FAILED"));
 	ImGui::TextWrapped("%s", L("WIZARD_CORE_VALIDATION_FAILED_DESC"));
 	if (ImGui::Button(L("WIZARD_OPEN_LOGS"), ImVec2(-1, 0))) {
-		(void)GetDesktopServices()->OpenFolder(GetAppPaths().logsRoot);
+		(void)GetDesktopServices()->BeginOpenFolder(GetAppPaths().logsRoot);
 	}
 	if (ImGui::Button(L("WIZARD_OPEN_SETTINGS"), ImVec2(-1, 0))) {
 		FinishWizard(showConfigWizard, true);

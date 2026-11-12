@@ -1,564 +1,735 @@
 #include "LinuxDesktopPortal.h"
-
 #include "text_to_text.h"
-
-#include <gio/gio.h>
-#include <gio/gunixfdlist.h>
-
-#include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <fcntl.h>
+#include <gio/gio.h>
+#include <gio/gunixfdlist.h>
+#include <memory>
 #include <set>
 #include <unistd.h>
-#include <utility>
 
 using namespace std;
-
-namespace {
-
-constexpr const char* PortalBus = "org.freedesktop.portal.Desktop";
-constexpr const char* PortalPath = "/org/freedesktop/portal/desktop";
-
-GDBusConnection* g_connection = nullptr;
-map<string, CapabilityStatus> g_probeCache;
-string g_shortcutSession;
-guint g_shortcutSignal = 0;
-map<string, int> g_shortcutIds;
-function<void(int)> g_shortcutCallback;
-atomic_uint64_t g_tokenCounter{0};
-
-wstring ErrorText(const char* prefix, GError* error) {
-    wstring message = utf8_to_wstring(prefix);
-    if (error && error->message) message += L": " + utf8_to_wstring(error->message);
-    return message;
-}
-
-GDBusConnection* Connection(wstring& error) {
-    if (g_connection) return g_connection;
-    GError* nativeError = nullptr;
-    g_connection = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &nativeError);
-    if (!g_connection) {
-        error = ErrorText("The D-Bus session bus is unavailable", nativeError);
-        g_clear_error(&nativeError);
+namespace
+{
+constexpr auto Bus = "org.freedesktop.portal.Desktop";
+constexpr auto Path = "/org/freedesktop/portal/desktop";
+constexpr auto Shortcuts = "org.freedesktop.portal.GlobalShortcuts";
+constexpr auto OpenURI = "org.freedesktop.portal.OpenURI";
+constexpr auto Watcher = "org.kde.StatusNotifierWatcher";
+using Clock = chrono::steady_clock;
+struct Request;
+struct Portal
+{
+    GDBusConnection *connection = nullptr;
+    bool connecting = false, stopped = false;
+    bool trayProbed = false;
+    uint64_t generation = 0;
+    uint64_t trayGeneration = 1;
+    uint64_t probeEpoch = 0;
+    int attempts = 0;
+    Clock::time_point retry{};
+    map<string, CapabilityStatus> capabilities;
+    CapabilityStatus tray = CapabilityStatus::Unavailable(L"Checking the desktop tray host.");
+    map<DesktopRequestId, shared_ptr<Request>> requests;
+    vector<guint> signals;
+    string session;
+    map<string, DesktopRequestId> candidates;
+    map<string, int> ids;
+    map<int, wstring> triggers;
+    function<void(int)> activated;
+    ~Portal()
+    {
+        if (connection)
+            g_object_unref(connection);
     }
-    return g_connection;
-}
-
-string NextToken(const char* prefix) {
-    return string(prefix) + "_" + to_string(getpid()) + "_"
-        + to_string(++g_tokenCounter);
-}
-
-string RequestPath(GDBusConnection* connection, const string& token) {
-    string sender = g_dbus_connection_get_unique_name(connection);
-    if (!sender.empty() && sender.front() == ':') sender.erase(sender.begin());
-    replace(sender.begin(), sender.end(), '.', '_');
-    return "/org/freedesktop/portal/desktop/request/" + sender + "/" + token;
-}
-
-struct PortalRequestState {
-    GMainLoop* loop = nullptr;
-    guint32 response = 2;
-    GVariant* results = nullptr;
-    bool received = false;
-    bool timedOut = false;
 };
-
-void PortalResponse(
-    GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*,
-    GVariant* parameters, gpointer userData) {
-    auto* state = static_cast<PortalRequestState*>(userData);
-    if (state->received) return;
-    g_variant_get(parameters, "(u@a{sv})", &state->response, &state->results);
-    state->received = true;
-    g_main_loop_quit(state->loop);
-}
-
-gboolean PortalRequestTimeout(gpointer userData) {
-    auto* state = static_cast<PortalRequestState*>(userData);
-    state->timedOut = true;
-    g_main_loop_quit(state->loop);
-    return G_SOURCE_REMOVE;
-}
-
-struct PortalRequestResult {
-    guint32 response = 2;
-    GVariant* results = nullptr;
-    wstring error;
-    bool timedOut = false;
+struct Request
+{
+    weak_ptr<Portal> owner;
+    DesktopRequestId id = 0;
+    uint64_t generation = 0;
+    string path;
+    GCancellable *cancellable = g_cancellable_new();
+    guint signal = 0, timeout = 0;
+    bool finished = false;
+    function<void(guint32, GVariant *, wstring, bool)> done;
+    ~Request()
+    {
+        g_object_unref(cancellable);
+    }
 };
-
-PortalRequestResult RunPortalRequest(
-    const char* interfaceName,
-    const char* methodName,
-    const function<GVariant*(const string&)>& parameters,
-    GUnixFDList* fileDescriptors = nullptr) {
-    PortalRequestResult result;
-    wstring connectionError;
-    auto* connection = Connection(connectionError);
-    if (!connection) {
-        result.error = std::move(connectionError);
-        return result;
-    }
-
-    const string token = NextToken("minebackup");
-    string requestPath = RequestPath(connection, token);
-    PortalRequestState state;
-    state.loop = g_main_loop_new(nullptr, FALSE);
-    guint subscription = g_dbus_connection_signal_subscribe(connection, PortalBus,
-        "org.freedesktop.portal.Request", "Response", requestPath.c_str(), nullptr,
-        G_DBUS_SIGNAL_FLAGS_NONE, PortalResponse, &state, nullptr);
-
-    GError* nativeError = nullptr;
-    GVariant* reply = nullptr;
-    if (fileDescriptors) {
-        GUnixFDList* returnedDescriptors = nullptr;
-        reply = g_dbus_connection_call_with_unix_fd_list_sync(
-            connection, PortalBus, PortalPath, interfaceName, methodName,
-            parameters(token), G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, 5000,
-            fileDescriptors, &returnedDescriptors, nullptr, &nativeError);
-        if (returnedDescriptors) g_object_unref(returnedDescriptors);
-    }
-    else {
-        reply = g_dbus_connection_call_sync(connection, PortalBus, PortalPath,
-            interfaceName, methodName, parameters(token), G_VARIANT_TYPE("(o)"),
-            G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, &nativeError);
-    }
-    if (!reply) {
-        result.error = ErrorText("The desktop portal request failed", nativeError);
-        g_clear_error(&nativeError);
-        g_dbus_connection_signal_unsubscribe(connection, subscription);
-        g_main_loop_unref(state.loop);
-        return result;
-    }
-
-    const char* returnedPath = nullptr;
-    g_variant_get(reply, "(&o)", &returnedPath);
-    if (returnedPath && requestPath != returnedPath) {
-        g_dbus_connection_signal_unsubscribe(connection, subscription);
-        requestPath = returnedPath;
-        subscription = g_dbus_connection_signal_subscribe(connection, PortalBus,
-            "org.freedesktop.portal.Request", "Response", requestPath.c_str(), nullptr,
-            G_DBUS_SIGNAL_FLAGS_NONE, PortalResponse, &state, nullptr);
-    }
-    g_variant_unref(reply);
-
-    const guint timeout = g_timeout_add_seconds(300, PortalRequestTimeout, &state);
-    if (!state.received) g_main_loop_run(state.loop);
-    if (!state.timedOut) g_source_remove(timeout);
-    else {
-        GVariant* closed = g_dbus_connection_call_sync(
-            connection, PortalBus, requestPath.c_str(),
-            "org.freedesktop.portal.Request", "Close", nullptr, nullptr,
-            G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, nullptr);
-        if (closed) g_variant_unref(closed);
-    }
-    g_dbus_connection_signal_unsubscribe(connection, subscription);
-    g_main_loop_unref(state.loop);
-
-    result.response = state.response;
-    result.results = state.results;
-    result.timedOut = state.timedOut;
-    if (state.timedOut) result.error = L"The desktop portal request timed out.";
-    return result;
+shared_ptr<Portal> portal;
+wstring Error(GError *error)
+{
+    return utf8_to_wstring(error && error->message ? error->message : "Desktop service request failed.");
 }
-
-CapabilityStatus RequestStatus(const PortalRequestResult& result, const wchar_t* cancelled) {
-    if (!result.error.empty()) return CapabilityStatus::Failed(result.error);
-    if (result.response == 0) return CapabilityStatus::Ready();
-    if (result.response == 1) return CapabilityStatus::PermissionRequired(cancelled);
-    return CapabilityStatus::Failed(L"The desktop portal rejected the request.");
+string Token()
+{
+    char *uuid = g_uuid_string_random();
+    string value = "minebackup_";
+    value += uuid;
+    g_free(uuid);
+    for (auto &c : value)
+        if (c == '-')
+            c = '_';
+    return value;
 }
-
-CapabilityStatus ShortcutRequestStatus(
-    const PortalRequestResult& result, const wchar_t* denied) {
-    if (!result.error.empty()) return CapabilityStatus::Failed(result.error);
-    if (result.response == 0) return CapabilityStatus::Ready();
-    return CapabilityStatus::PermissionRequired(denied);
+GVariant *Options(const string &token)
+{
+    GVariantBuilder b;
+    g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&b, "{sv}", "handle_token", g_variant_new_string(token.c_str()));
+    return g_variant_builder_end(&b);
 }
-
-void ClosePortalSession(const string& sessionPath) {
-    if (!g_connection || sessionPath.empty()) return;
-    GVariant* closed = g_dbus_connection_call_sync(
-        g_connection, PortalBus, sessionPath.c_str(),
-        "org.freedesktop.portal.Session", "Close", nullptr, nullptr,
-        G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, nullptr);
-    if (closed) g_variant_unref(closed);
+string SenderPath(const shared_ptr<Portal> &p, const char *type, const string &token)
+{
+    string sender = g_dbus_connection_get_unique_name(p->connection);
+    if (sender.starts_with(':'))
+        sender.erase(0, 1);
+    for (auto &c : sender)
+        if (c == '.')
+            c = '_';
+    return string("/org/freedesktop/portal/desktop/") + type + "/" + sender + "/" + token;
 }
-
-void CloseShortcutSession() {
-    if (g_shortcutSignal != 0) {
-        if (g_connection) {
-            g_dbus_connection_signal_unsubscribe(g_connection, g_shortcutSignal);
-        }
-        g_shortcutSignal = 0;
-    }
-    if (!g_shortcutSession.empty()) {
-        ClosePortalSession(g_shortcutSession);
-        g_shortcutSession.clear();
-    }
-    g_shortcutIds.clear();
-    g_shortcutCallback = {};
-}
-
-void ShortcutActivated(
-    GDBusConnection*, const gchar*, const gchar*, const gchar*, const gchar*,
-    GVariant* parameters, gpointer) {
-    const char* session = nullptr;
-    const char* shortcutId = nullptr;
-    guint64 timestamp = 0;
-    GVariant* options = nullptr;
-    g_variant_get(parameters, "(&o&st@a{sv})", &session, &shortcutId, &timestamp, &options);
-    (void)timestamp;
-    if (options) g_variant_unref(options);
-    if (!session || g_shortcutSession != session || !shortcutId) return;
-    const auto found = g_shortcutIds.find(shortcutId);
-    if (found != g_shortcutIds.end() && g_shortcutCallback) {
-        g_shortcutCallback(found->second);
-    }
-}
-
-} // namespace
-
-CapabilityStatus ProbeLinuxPortalInterface(const char* interfaceName) {
-    if (!interfaceName || !*interfaceName) {
-        return CapabilityStatus::Failed(L"A portal interface name is required.");
-    }
-    if (const auto cached = g_probeCache.find(interfaceName); cached != g_probeCache.end()) {
-        return cached->second;
-    }
-
-    wstring connectionError;
-    auto* connection = Connection(connectionError);
-    if (!connection) return CapabilityStatus::Unavailable(std::move(connectionError));
-
-    GError* nativeError = nullptr;
-    GVariant* reply = g_dbus_connection_call_sync(connection, PortalBus, PortalPath,
-        "org.freedesktop.DBus.Properties", "Get",
-        g_variant_new("(ss)", interfaceName, "version"), G_VARIANT_TYPE("(v)"),
-        G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, &nativeError);
-    CapabilityStatus status;
-    if (reply) {
+void Discard(GObject *source, GAsyncResult *result, gpointer)
+{
+    GError *error = nullptr;
+    auto *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+    if (reply)
         g_variant_unref(reply);
-        status = CapabilityStatus::Ready(
-            L"The XDG Desktop Portal interface is available.");
-    }
-    else {
-        status = CapabilityStatus::Unavailable(
-            ErrorText("The required XDG Desktop Portal interface is unavailable", nativeError));
-        g_clear_error(&nativeError);
-    }
-    g_probeCache.emplace(interfaceName, status);
-    return status;
+    g_clear_error(&error);
 }
-
-CapabilityStatus ProbeLinuxStatusNotifierHost() {
-    static CapabilityStatus cached;
-    static chrono::steady_clock::time_point checkedAt{};
-    const auto now = chrono::steady_clock::now();
-    if (!cached.diagnostic.empty() && now - checkedAt < chrono::seconds(2)) return cached;
-    checkedAt = now;
-
-    wstring connectionError;
-    auto* connection = Connection(connectionError);
-    if (!connection) {
-        cached = CapabilityStatus::Unavailable(std::move(connectionError));
-        return cached;
+void Close(const shared_ptr<Portal> &p, const string &path, const char *interfaceName)
+{
+    if (!p->connection || path.empty() || g_dbus_connection_is_closed(p->connection))
+        return;
+    g_dbus_connection_call(p->connection, Bus, path.c_str(), interfaceName, "Close", nullptr, nullptr,
+                           G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, Discard, nullptr);
+}
+void Finish(const shared_ptr<Request> &r, guint32 response, GVariant *values, wstring error = {},
+            bool cancelled = false)
+{
+    auto p = r->owner.lock();
+    if (!p || r->finished)
+        return;
+    r->finished = true;
+    if (r->timeout)
+    {
+        g_source_remove(r->timeout);
+        r->timeout = 0;
     }
-    GError* nativeError = nullptr;
-    GVariant* reply = g_dbus_connection_call_sync(connection, "org.freedesktop.DBus",
-        "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
-        g_variant_new("(s)", "org.kde.StatusNotifierWatcher"), G_VARIANT_TYPE("(b)"),
-        G_DBUS_CALL_FLAGS_NONE, 2000, nullptr, &nativeError);
-    if (!reply) {
-        cached = CapabilityStatus::Failed(
-            ErrorText("The system tray host could not be queried", nativeError));
-        g_clear_error(&nativeError);
-        return cached;
+    if (r->signal && p->connection)
+        g_dbus_connection_signal_unsubscribe(p->connection, r->signal);
+    r->signal = 0;
+    g_cancellable_cancel(r->cancellable);
+    auto found = p->requests.find(r->id);
+    if (found != p->requests.end() && found->second == r)
+        p->requests.erase(found);
+    if (p->stopped || r->generation != p->generation)
+        return;
+    r->done(response, values, std::move(error), cancelled);
+}
+void Response(GDBusConnection *, const gchar *, const gchar *, const gchar *, const gchar *,
+              GVariant *parameters, gpointer data)
+{
+    auto r = *static_cast<shared_ptr<Request> *>(data);
+    if (!g_variant_is_of_type(parameters, G_VARIANT_TYPE("(ua{sv})")))
+    {
+        Finish(r, 2, nullptr, L"The desktop request response had an invalid signature.");
+        return;
     }
-    gboolean hasOwner = FALSE;
-    g_variant_get(reply, "(b)", &hasOwner);
+    guint32 code = 2;
+    GVariant *values = nullptr;
+    g_variant_get(parameters, "(u@a{sv})", &code, &values);
+    Finish(r, code, values);
+    g_variant_unref(values);
+}
+void Subscribe(const shared_ptr<Portal> &p, const shared_ptr<Request> &r)
+{
+    r->signal = g_dbus_connection_signal_subscribe(
+        p->connection, Bus, "org.freedesktop.portal.Request", "Response", r->path.c_str(), nullptr,
+        G_DBUS_SIGNAL_FLAGS_NONE, Response, new shared_ptr<Request>(r),
+        [](gpointer d) { delete static_cast<shared_ptr<Request> *>(d); });
+}
+void RequestReply(GObject *source, GAsyncResult *result, gpointer data)
+{
+    unique_ptr<shared_ptr<Request>> holder(static_cast<shared_ptr<Request> *>(data));
+    auto r = *holder;
+    GError *error = nullptr;
+    auto *reply =
+        g_dbus_connection_call_with_unix_fd_list_finish(G_DBUS_CONNECTION(source), nullptr, result, &error);
+    auto p = r->owner.lock();
+    if (!reply)
+    {
+        if (!r->finished)
+            Finish(r, 2, nullptr, Error(error));
+        g_clear_error(&error);
+        return;
+    }
+    const char *returned = nullptr;
+    g_variant_get(reply, "(&o)", &returned);
+    if (p && !r->finished && r->generation == p->generation && returned && r->path != returned)
+    {
+        g_dbus_connection_signal_unsubscribe(p->connection, r->signal);
+        r->path = returned;
+        Subscribe(p, r);
+    }
+    else if (p && r->finished && returned)
+        Close(p, returned, "org.freedesktop.portal.Request");
     g_variant_unref(reply);
-    cached = hasOwner
-        ? CapabilityStatus::Ready(L"A StatusNotifier tray host is available.")
-        : CapabilityStatus::Unavailable(
-            L"This desktop session does not provide a StatusNotifier tray host.");
-    return cached;
 }
-
-CapabilityStatus OpenUriWithLinuxPortal(const wstring& uri) {
-    const auto capability = ProbeLinuxPortalInterface("org.freedesktop.portal.OpenURI");
-    if (!capability.IsAvailable()) return capability;
-    if (uri.empty()) return CapabilityStatus::Failed(L"The URI must not be empty.");
-    const string utf8Uri = wstring_to_utf8(uri);
-    auto request = RunPortalRequest("org.freedesktop.portal.OpenURI", "OpenURI",
-        [&](const string& token) {
-            GVariantBuilder options;
-            g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
-            g_variant_builder_add(&options, "{sv}", "handle_token",
-                g_variant_new_string(token.c_str()));
-            return g_variant_new("(ss@a{sv})", "", utf8Uri.c_str(),
-                g_variant_builder_end(&options));
-        });
-    const auto status = RequestStatus(request, L"Opening the URI was cancelled or denied.");
-    if (request.results) g_variant_unref(request.results);
-    return status;
+void Start(DesktopRequestId id, const char *interfaceName, const char *method,
+           function<GVariant *(const string &)> parameters,
+           function<void(guint32, GVariant *, wstring, bool)> done, GUnixFDList *fds = nullptr)
+{
+    auto p = portal;
+    if (!p || !p->connection || p->stopped || g_dbus_connection_is_closed(p->connection))
+    {
+        done(2, nullptr, L"The desktop session bus is unavailable. Retry when the service is ready.", false);
+        return;
+    }
+    CancelLinuxPortalRequest(id);
+    auto r = make_shared<Request>();
+    r->owner = p;
+    r->id = id;
+    r->generation = p->generation;
+    r->done = std::move(done);
+    auto token = Token();
+    r->path = SenderPath(p, "request", token);
+    p->requests[id] = r;
+    Subscribe(p, r);
+    r->timeout = g_timeout_add_seconds_full(
+        G_PRIORITY_DEFAULT, 300,
+        [](gpointer d) -> gboolean {
+            auto r = *static_cast<shared_ptr<Request> *>(d);
+            r->timeout = 0;
+            if (auto p = r->owner.lock())
+                Close(p, r->path, "org.freedesktop.portal.Request");
+            Finish(r, 2, nullptr, L"The desktop authorization request timed out.");
+            return G_SOURCE_REMOVE;
+        },
+        new shared_ptr<Request>(r), [](gpointer d) { delete static_cast<shared_ptr<Request> *>(d); });
+    g_dbus_connection_call_with_unix_fd_list(
+        p->connection, Bus, Path, interfaceName, method, parameters(token), G_VARIANT_TYPE("(o)"),
+        G_DBUS_CALL_FLAGS_NONE, 5000, fds, r->cancellable, RequestReply, new shared_ptr<Request>(r));
 }
-
-CapabilityStatus OpenPathWithLinuxPortal(const filesystem::path& path, bool revealInFolder) {
-    const auto capability = ProbeLinuxPortalInterface("org.freedesktop.portal.OpenURI");
-    if (!capability.IsAvailable()) return capability;
-    if (path.empty()) return CapabilityStatus::Failed(L"The local path must not be empty.");
-
-    const int descriptor = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (descriptor < 0) {
-        return CapabilityStatus::Failed(
-            L"The local path could not be opened for the desktop portal.");
-    }
-    GError* nativeError = nullptr;
-    GUnixFDList* descriptors = g_unix_fd_list_new();
-    const int descriptorIndex = g_unix_fd_list_append(descriptors, descriptor, &nativeError);
-    close(descriptor);
-    if (descriptorIndex < 0) {
-        auto status = CapabilityStatus::Failed(
-            ErrorText("The local file descriptor could not be passed to the desktop portal", nativeError));
-        g_clear_error(&nativeError);
-        g_object_unref(descriptors);
-        return status;
-    }
-
-    const char* method = revealInFolder ? "OpenDirectory" : "OpenFile";
-    auto request = RunPortalRequest("org.freedesktop.portal.OpenURI", method,
-        [&](const string& token) {
-            GVariantBuilder options;
-            g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
-            g_variant_builder_add(&options, "{sv}", "handle_token",
-                g_variant_new_string(token.c_str()));
-            return g_variant_new("(sh@a{sv})", "", descriptorIndex,
-                g_variant_builder_end(&options));
-        }, descriptors);
-    g_object_unref(descriptors);
-    const auto status = RequestStatus(
-        request, L"Opening the local path was cancelled or denied.");
-    if (request.results) g_variant_unref(request.results);
-    return status;
+CapabilityStatus Status(guint32 code, const wstring &error, bool cancelled)
+{
+    if (cancelled || (code != 0 && error.empty()))
+        return CapabilityStatus::PermissionRequired(
+            L"The desktop request was cancelled or denied. Retry manually.");
+    if (!error.empty())
+        return CapabilityStatus::Failed(error);
+    return code == 0 ? CapabilityStatus::Ready()
+                     : CapabilityStatus::Failed(L"The desktop service rejected the request.");
 }
-
-CapabilityStatus NotifyWithLinuxPortal(const wstring& title, const wstring& message) {
-    const auto capability = ProbeLinuxPortalInterface("org.freedesktop.portal.Notification");
-    if (!capability.IsAvailable()) return capability;
-    wstring connectionError;
-    auto* connection = Connection(connectionError);
-    if (!connection) return CapabilityStatus::Unavailable(std::move(connectionError));
-
-    GVariantBuilder notification;
-    g_variant_builder_init(&notification, G_VARIANT_TYPE_VARDICT);
-    g_variant_builder_add(&notification, "{sv}", "title",
-        g_variant_new_string(wstring_to_utf8(title).c_str()));
-    g_variant_builder_add(&notification, "{sv}", "body",
-        g_variant_new_string(wstring_to_utf8(message).c_str()));
-    const string id = NextToken("notification");
-    GError* nativeError = nullptr;
-    GVariant* reply = g_dbus_connection_call_sync(connection, PortalBus, PortalPath,
-        "org.freedesktop.portal.Notification", "AddNotification",
-        g_variant_new("(s@a{sv})", id.c_str(), g_variant_builder_end(&notification)),
-        G_VARIANT_TYPE("()"), G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, &nativeError);
-    if (!reply) {
-        auto status = CapabilityStatus::Failed(
-            ErrorText("The desktop notification could not be sent", nativeError));
-        g_clear_error(&nativeError);
-        return status;
+struct Probe
+{
+    weak_ptr<Portal> owner;
+    uint64_t generation;
+    string interfaceName;
+    bool tray;
+};
+void ProbeReply(GObject *source, GAsyncResult *result, gpointer data)
+{
+    unique_ptr<Probe> probe(static_cast<Probe *>(data));
+    GError *error = nullptr;
+    auto *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, &error);
+    auto p = probe->owner.lock();
+    if (p && !p->stopped && probe->generation == p->probeEpoch)
+    {
+        auto status = reply ? CapabilityStatus::Ready() : CapabilityStatus::Unavailable(Error(error));
+        if (reply)
+        {
+            GVariant *value = nullptr;
+            g_variant_get(reply, "(v)", &value);
+            if (!probe->tray &&
+                (!g_variant_is_of_type(value, G_VARIANT_TYPE_UINT32) || g_variant_get_uint32(value) < 1))
+                status =
+                    CapabilityStatus::Unavailable(L"The desktop portal interface version is unsupported.");
+            if (probe->tray)
+                if (!g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN) || !g_variant_get_boolean(value))
+                    status = CapabilityStatus::Unavailable(L"No visible StatusNotifier host is registered.");
+            g_variant_unref(value);
+        }
+        if (probe->tray)
+        {
+            p->trayProbed = true;
+            if (p->tray.IsAvailable() != status.IsAvailable())
+                ++p->trayGeneration;
+            p->tray = std::move(status);
+        }
+        else
+            p->capabilities[probe->interfaceName] = std::move(status);
     }
-    g_variant_unref(reply);
-    return CapabilityStatus::Ready();
+    if (reply)
+        g_variant_unref(reply);
+    g_clear_error(&error);
 }
-
-LinuxPortalShortcutResult ConfigureLinuxPortalShortcuts(
-    const vector<LinuxPortalShortcutBinding>& bindings,
-    function<void(int)> activatedCallback) {
-    LinuxPortalShortcutResult output;
-    if (bindings.empty()) {
-        CloseShortcutSession();
-        output.status = CapabilityStatus::Ready();
-        return output;
-    }
-    if (!activatedCallback) {
-        output.status = CapabilityStatus::Failed(
-            L"A GlobalShortcuts activation callback is required.");
-        return output;
-    }
-    set<string> shortcutIds;
-    set<int> hotkeyIds;
-    for (const auto& binding : bindings) {
-        if (binding.hotkeyId <= 0 || binding.shortcutId.empty()
-            || binding.description.empty() || binding.preferredTrigger.empty()
-            || !shortcutIds.insert(binding.shortcutId).second
-            || !hotkeyIds.insert(binding.hotkeyId).second) {
-            output.status = CapabilityStatus::Failed(
-                L"Global shortcut bindings must be complete and uniquely identified.");
-            return output;
+void ProbeAll(const shared_ptr<Portal> &p)
+{
+    if (!p->connection)
+        return;
+    ++p->probeEpoch;
+    for (auto *name : {OpenURI, "org.freedesktop.portal.Notification", Shortcuts})
+        g_dbus_connection_call(p->connection, Bus, Path, "org.freedesktop.DBus.Properties", "Get",
+                               g_variant_new("(ss)", name, "version"), G_VARIANT_TYPE("(v)"),
+                               G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, ProbeReply,
+                               new Probe{p, p->probeEpoch, name, false});
+    g_dbus_connection_call(
+        p->connection, Watcher, "/StatusNotifierWatcher", "org.freedesktop.DBus.Properties", "Get",
+        g_variant_new("(ss)", "org.kde.StatusNotifierWatcher", "IsStatusNotifierHostRegistered"),
+        G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, ProbeReply,
+        new Probe{p, p->probeEpoch, "", true});
+}
+void Invalidate(const shared_ptr<Portal> &p)
+{
+    vector<shared_ptr<Request>> requests;
+    for (auto &[id, r] : p->requests)
+        requests.push_back(r);
+    for (auto &r : requests)
+        Finish(r, 2, nullptr, L"The desktop service changed while the request was pending.");
+    ++p->generation;
+    ++p->trayGeneration;
+    p->session.clear();
+    p->triggers.clear();
+    p->ids.clear();
+    p->activated = {};
+    p->candidates.clear();
+    p->capabilities.clear();
+    p->tray = CapabilityStatus::Unavailable(L"The tray host is being checked.");
+    p->trayProbed = false;
+    p->attempts = 0;
+    p->retry = Clock::now();
+}
+void Signal(GDBusConnection *, const gchar *, const gchar *object, const gchar *, const gchar *member,
+            GVariant *values, gpointer data)
+{
+    auto p = static_cast<weak_ptr<Portal> *>(data)->lock();
+    if (!p || p->stopped)
+        return;
+    if (string_view(member) == "NameOwnerChanged")
+    {
+        const char *name, *oldOwner, *newOwner;
+        g_variant_get(values, "(&s&s&s)", &name, &oldOwner, &newOwner);
+        if (string_view(name) == Bus)
+            Invalidate(p);
+        if (string_view(name) == Watcher)
+        {
+            ++p->trayGeneration;
+            p->tray = CapabilityStatus::Unavailable(L"The tray host changed.");
+        }
+        if (string_view(name) == Watcher || string_view(name) == Bus)
+        {
+            p->attempts = 0;
+            p->retry = Clock::now();
+            ProbeAll(p);
         }
     }
-    const auto capability = ProbeLinuxPortalInterface(
-        "org.freedesktop.portal.GlobalShortcuts");
-    if (!capability.IsAvailable()) {
-        output.status = capability;
-        return output;
+    else if (string_view(member) == "Closed")
+    {
+        if (auto candidate = p->candidates.find(object); candidate != p->candidates.end())
+        {
+            if (auto request = p->requests.find(candidate->second); request != p->requests.end())
+            {
+                auto pending = request->second;
+                Finish(pending, 2, nullptr,
+                       L"The candidate shortcut session was closed before binding completed.");
+            }
+        }
+        if (p->session == object)
+        {
+            p->session.clear();
+            p->triggers.clear();
+            p->ids.clear();
+        }
     }
-
-    auto create = RunPortalRequest("org.freedesktop.portal.GlobalShortcuts", "CreateSession",
-        [&](const string& token) {
+    else if (string_view(member) == "Activated")
+    {
+        const char *session, *id;
+        guint64 time;
+        GVariant *options;
+        g_variant_get(values, "(&o&st@a{sv})", &session, &id, &time, &options);
+        g_variant_unref(options);
+        if (p->session == session && p->ids.contains(id) && p->triggers.contains(p->ids.at(id)) &&
+            p->activated)
+            p->activated(p->ids.at(id));
+    }
+    else if (string_view(member) == "ShortcutsChanged")
+    {
+        const char *session;
+        GVariant *shortcuts;
+        g_variant_get(values, "(&o@a(sa{sv}))", &session, &shortcuts);
+        if (p->session == session)
+        {
+            p->triggers.clear();
+            GVariantIter it;
+            g_variant_iter_init(&it, shortcuts);
+            const char *id;
+            GVariant *props;
+            while (g_variant_iter_next(&it, "(&s@a{sv})", &id, &props))
+            {
+                const char *trigger = nullptr;
+                if (p->ids.contains(id) && g_variant_lookup(props, "trigger_description", "&s", &trigger))
+                    p->triggers[p->ids.at(id)] = utf8_to_wstring(trigger);
+                g_variant_unref(props);
+            }
+        }
+        g_variant_unref(shortcuts);
+    }
+    else
+    {
+        if (string_view(member) == "PropertiesChanged")
+        {
+            auto *changes = g_variant_get_child_value(values, 1);
+            gboolean registered = FALSE;
+            bool relevant = g_variant_lookup(changes, "IsStatusNotifierHostRegistered", "b", &registered);
+            g_variant_unref(changes);
+            if (!relevant)
+            {
+                auto *invalidated = g_variant_get_child_value(values, 2);
+                GVariantIter iter;
+                g_variant_iter_init(&iter, invalidated);
+                const char *property;
+                while (g_variant_iter_next(&iter, "&s", &property))
+                    if (string_view(property) == "IsStatusNotifierHostRegistered")
+                        relevant = true;
+                g_variant_unref(invalidated);
+                if (!relevant)
+                    return;
+            }
+            p->tray = registered
+                          ? CapabilityStatus::Ready()
+                          : CapabilityStatus::Unavailable(L"No visible StatusNotifier host is registered.");
+        }
+        else
+            p->tray = CapabilityStatus::Unavailable(L"The tray host changed.");
+        ++p->trayGeneration;
+        p->attempts = 0;
+        p->retry = Clock::now();
+        ProbeAll(p);
+    }
+}
+void Connected(GObject *, GAsyncResult *result, gpointer data)
+{
+    unique_ptr<weak_ptr<Portal>> weak(static_cast<weak_ptr<Portal> *>(data));
+    GError *error = nullptr;
+    auto *connection = g_bus_get_finish(result, &error);
+    auto p = weak->lock();
+    if (!p || p->stopped)
+    {
+        if (connection)
+            g_object_unref(connection);
+        g_clear_error(&error);
+        return;
+    }
+    p->connecting = false;
+    if (!connection)
+    {
+        p->trayProbed = true;
+        p->tray = CapabilityStatus::Unavailable(Error(error));
+        g_clear_error(&error);
+        return;
+    }
+    p->connection = connection;
+    g_dbus_connection_set_exit_on_close(connection, FALSE);
+    auto subscribe = [&](const char *sender, const char *iface, const char *member, const char *path) {
+        p->signals.push_back(g_dbus_connection_signal_subscribe(
+            connection, sender, iface, member, path, nullptr, G_DBUS_SIGNAL_FLAGS_NONE, Signal,
+            new weak_ptr<Portal>(p), [](gpointer d) { delete static_cast<weak_ptr<Portal> *>(d); }));
+    };
+    subscribe("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus");
+    subscribe(Watcher, "org.freedesktop.DBus.Properties", "PropertiesChanged", "/StatusNotifierWatcher");
+    subscribe(Watcher, "org.kde.StatusNotifierWatcher", "StatusNotifierHostRegistered",
+              "/StatusNotifierWatcher");
+    subscribe(Watcher, "org.kde.StatusNotifierWatcher", "StatusNotifierHostUnregistered",
+              "/StatusNotifierWatcher");
+    subscribe(Bus, "org.freedesktop.portal.Session", "Closed", nullptr);
+    subscribe(Bus, Shortcuts, "Activated", Path);
+    subscribe(Bus, Shortcuts, "ShortcutsChanged", Path);
+    ProbeAll(p);
+}
+} // namespace
+void PumpLinuxDesktopPortal()
+{
+    if (!portal)
+        portal = make_shared<Portal>();
+    auto p = portal;
+    if (p->connection && g_dbus_connection_is_closed(p->connection))
+    {
+        Invalidate(p);
+        for (auto id : p->signals)
+            g_dbus_connection_signal_unsubscribe(p->connection, id);
+        p->signals.clear();
+        g_object_unref(p->connection);
+        p->connection = nullptr;
+    }
+    if (p->attempts < 4 && Clock::now() >= p->retry)
+    {
+        static constexpr int delays[] = {1, 2, 5, 5};
+        p->retry = Clock::now() + chrono::seconds(delays[p->attempts++]);
+        if (!p->connection && !p->connecting)
+        {
+            p->connecting = true;
+            g_bus_get(G_BUS_TYPE_SESSION, nullptr, Connected, new weak_ptr<Portal>(p));
+        }
+        else if (p->connection)
+            ProbeAll(p);
+    }
+}
+void RefreshLinuxDesktopPortal()
+{
+    if (portal)
+    {
+        portal->attempts = 0;
+        portal->retry = Clock::now();
+    }
+    PumpLinuxDesktopPortal();
+}
+uint64_t LinuxDesktopPortalGeneration()
+{
+    return portal ? portal->generation : 0;
+}
+uint64_t LinuxDesktopTrayGeneration()
+{
+    return portal ? portal->trayGeneration : 0;
+}
+bool LinuxDesktopTrayProbePending()
+{
+    return !portal || !portal->trayProbed;
+}
+CapabilityStatus ProbeLinuxPortalInterface(const char *name)
+{
+    if (portal && portal->capabilities.contains(name))
+        return portal->capabilities.at(name);
+    return CapabilityStatus::Unavailable(L"Waiting for the desktop portal. Retry is available.");
+}
+CapabilityStatus ProbeLinuxStatusNotifierHost()
+{
+    return portal ? portal->tray : CapabilityStatus::Unavailable(L"Waiting for the desktop tray host.");
+}
+void BeginLinuxPortalUri(DesktopRequestId id, const wstring &uri, LinuxPortalCompletion done)
+{
+    if (uri.empty())
+    {
+        done(CapabilityStatus::Failed(L"The URI is empty."), false);
+        return;
+    }
+    Start(
+        id, OpenURI, "OpenURI",
+        [uri](const string &token) {
+            return g_variant_new("(ss@a{sv})", "", wstring_to_utf8(uri).c_str(), Options(token));
+        },
+        [done](guint32 code, GVariant *, wstring error, bool cancel) {
+            done(Status(code, error, cancel), cancel || code == 1);
+        });
+}
+void BeginLinuxPortalPath(DesktopRequestId id, const filesystem::path &path, bool reveal,
+                          LinuxPortalCompletion done)
+{
+    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+    {
+        done(CapabilityStatus::Failed(L"Could not open the local path."), false);
+        return;
+    }
+    auto *fds = g_unix_fd_list_new();
+    GError *error = nullptr;
+    int index = g_unix_fd_list_append(fds, fd, &error);
+    close(fd);
+    if (index < 0)
+    {
+        done(CapabilityStatus::Failed(Error(error)), false);
+        g_clear_error(&error);
+        g_object_unref(fds);
+        return;
+    }
+    Start(
+        id, OpenURI, reveal ? "OpenDirectory" : "OpenFile",
+        [index](const string &token) { return g_variant_new("(sh@a{sv})", "", index, Options(token)); },
+        [done](guint32 code, GVariant *, wstring error, bool cancel) {
+            done(Status(code, error, cancel), cancel || code == 1);
+        },
+        fds);
+    g_object_unref(fds);
+}
+void CancelLinuxPortalRequest(DesktopRequestId id)
+{
+    if (!portal)
+        return;
+    auto found = portal->requests.find(id);
+    if (found == portal->requests.end())
+        return;
+    auto r = found->second;
+    Close(portal, r->path, "org.freedesktop.portal.Request");
+    Finish(r, 1, nullptr, {}, true);
+}
+void BeginLinuxPortalShortcuts(DesktopRequestId id, const vector<LinuxPortalShortcutBinding> &bindings,
+                               function<void(int)> activated, function<void(LinuxPortalShortcutResult)> done)
+{
+    auto p = portal;
+    if (!p)
+    {
+        done({CapabilityStatus::Unavailable(L"Desktop service not ready."), {}});
+        return;
+    }
+    if (bindings.empty())
+    {
+        Close(p, p->session, "org.freedesktop.portal.Session");
+        p->session.clear();
+        p->triggers.clear();
+        p->ids.clear();
+        done({CapabilityStatus::Ready(), {}});
+        return;
+    }
+    set<string> ids;
+    for (const auto &b : bindings)
+        if (b.shortcutId.empty() || b.hotkeyId <= 0 || !ids.insert(b.shortcutId).second)
+        {
+            done({CapabilityStatus::Failed(L"Invalid shortcut bindings."), {}});
+            return;
+        }
+    const auto sessionToken = Token();
+    const auto expectedSession = p->connection ? SenderPath(p, "session", sessionToken) : string();
+    Start(
+        id, Shortcuts, "CreateSession",
+        [sessionToken](const string &token) {
             GVariantBuilder options;
             g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
-            g_variant_builder_add(&options, "{sv}", "handle_token",
-                g_variant_new_string(token.c_str()));
-            const string sessionToken = NextToken("shortcut_session");
+            g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token.c_str()));
             g_variant_builder_add(&options, "{sv}", "session_handle_token",
-                g_variant_new_string(sessionToken.c_str()));
+                                  g_variant_new_string(sessionToken.c_str()));
             return g_variant_new("(@a{sv})", g_variant_builder_end(&options));
-        });
-    output.status = ShortcutRequestStatus(
-        create, L"Global shortcut access was cancelled, denied or rejected.");
-    if (!output.status.IsAvailable()) {
-        if (create.results) g_variant_unref(create.results);
-        return output;
-    }
-    if (!create.results) {
-        output.status = CapabilityStatus::Failed(
-            L"The GlobalShortcuts portal returned an empty session response.");
-        return output;
-    }
-    // The portal specification intentionally keeps this object path encoded
-    // as a string for compatibility with the original implementation.
-    GVariant* sessionValue = g_variant_lookup_value(
-        create.results, "session_handle", G_VARIANT_TYPE_STRING);
-    if (!sessionValue) {
-        output.status = CapabilityStatus::Failed(
-            L"The GlobalShortcuts portal did not return a session handle.");
-        if (create.results) g_variant_unref(create.results);
-        return output;
-    }
-    const string newSession = g_variant_get_string(sessionValue, nullptr);
-    g_variant_unref(sessionValue);
-    g_variant_unref(create.results);
-    if (!g_variant_is_object_path(newSession.c_str())) {
-        output.status = CapabilityStatus::Failed(
-            L"The GlobalShortcuts portal returned an invalid session handle.");
-        return output;
-    }
-
-    map<string, int> newShortcutIds;
-    map<int, wstring> shortcutDescriptions;
-    for (const auto& binding : bindings) {
-        newShortcutIds[binding.shortcutId] = binding.hotkeyId;
-        shortcutDescriptions[binding.hotkeyId] = binding.description;
-    }
-
-    auto bind = RunPortalRequest("org.freedesktop.portal.GlobalShortcuts", "BindShortcuts",
-        [&](const string& token) {
-            GVariantBuilder shortcuts;
-            g_variant_builder_init(&shortcuts, G_VARIANT_TYPE("a(sa{sv})"));
-            for (const auto& binding : bindings) {
-                GVariantBuilder properties;
-                g_variant_builder_init(&properties, G_VARIANT_TYPE_VARDICT);
-                g_variant_builder_add(&properties, "{sv}", "description",
-                    g_variant_new_string(wstring_to_utf8(binding.description).c_str()));
-                g_variant_builder_add(&properties, "{sv}", "preferred_trigger",
-                    g_variant_new_string(binding.preferredTrigger.c_str()));
-                g_variant_builder_add(&shortcuts, "(s@a{sv})", binding.shortcutId.c_str(),
-                    g_variant_builder_end(&properties));
+        },
+        [p, id, bindings, activated, done, expectedSession](guint32 code, GVariant *values, wstring error,
+                                                            bool cancel) {
+            const char *handle = nullptr;
+            if (code != 0 || !error.empty() || !values ||
+                !g_variant_lookup(values, "session_handle", "&s", &handle) ||
+                !g_variant_is_object_path(handle ? handle : ""))
+            {
+                Close(p, expectedSession, "org.freedesktop.portal.Session");
+                done({code == 0 && error.empty()
+                          ? CapabilityStatus::Failed(L"Invalid shortcut session response.")
+                          : Status(code, error, cancel),
+                      {},
+                      cancel || (code != 0 && error.empty()),
+                      cancel || code == 1});
+                return;
             }
-            GVariantBuilder options;
-            g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
-            g_variant_builder_add(&options, "{sv}", "handle_token",
-                g_variant_new_string(token.c_str()));
-            return g_variant_new("(o@a(sa{sv})s@a{sv})", newSession.c_str(),
-                g_variant_builder_end(&shortcuts), "", g_variant_builder_end(&options));
+            string session = handle;
+            p->candidates[session] = id;
+            Start(
+                id, Shortcuts, "BindShortcuts",
+                [bindings, session](const string &token) {
+                    GVariantBuilder array;
+                    g_variant_builder_init(&array, G_VARIANT_TYPE("a(sa{sv})"));
+                    for (const auto &b : bindings)
+                    {
+                        GVariantBuilder props;
+                        g_variant_builder_init(&props, G_VARIANT_TYPE_VARDICT);
+                        g_variant_builder_add(&props, "{sv}", "description",
+                                              g_variant_new_string(wstring_to_utf8(b.description).c_str()));
+                        g_variant_builder_add(&props, "{sv}", "preferred_trigger",
+                                              g_variant_new_string(b.preferredTrigger.c_str()));
+                        g_variant_builder_add(&array, "(s@a{sv})", b.shortcutId.c_str(),
+                                              g_variant_builder_end(&props));
+                    }
+                    return g_variant_new("(o@a(sa{sv})s@a{sv})", session.c_str(),
+                                         g_variant_builder_end(&array), "", Options(token));
+                },
+                [p, session, bindings, activated, done](guint32 code, GVariant *values, wstring error,
+                                                        bool cancel) {
+                    p->candidates.erase(session);
+                    LinuxPortalShortcutResult result{Status(code, error, cancel),
+                                                     {},
+                                                     cancel || (code != 0 && error.empty()),
+                                                     cancel || code == 1};
+                    if (code == 0 && error.empty() && values)
+                    {
+                        auto *array =
+                            g_variant_lookup_value(values, "shortcuts", G_VARIANT_TYPE("a(sa{sv})"));
+                        if (array)
+                        {
+                            GVariantIter it;
+                            g_variant_iter_init(&it, array);
+                            const char *id;
+                            GVariant *props;
+                            while (g_variant_iter_next(&it, "(&s@a{sv})", &id, &props))
+                            {
+                                for (const auto &binding : bindings)
+                                    if (binding.shortcutId == id)
+                                    {
+                                        const char *trigger = nullptr;
+                                        if (g_variant_lookup(props, "trigger_description", "&s", &trigger))
+                                            result.actualTriggers[binding.hotkeyId] =
+                                                utf8_to_wstring(trigger);
+                                    }
+                                g_variant_unref(props);
+                            }
+                            g_variant_unref(array);
+                        }
+                        if (!array)
+                        {
+                            result.status =
+                                CapabilityStatus::Failed(L"The shortcut response contained no binding list.");
+                        }
+                        else if (result.actualTriggers.empty())
+                        {
+                            result.status = CapabilityStatus::PermissionRequired(
+                                L"No shortcuts were granted. Retry manually.");
+                            result.denied = true;
+                        }
+                    }
+                    if (!result.actualTriggers.empty())
+                    {
+                        Close(p, p->session, "org.freedesktop.portal.Session");
+                        p->session = session;
+                        p->ids.clear();
+                        for (const auto &b : bindings)
+                            p->ids[b.shortcutId] = b.hotkeyId;
+                        p->triggers = result.actualTriggers;
+                        p->activated = activated;
+                    }
+                    else
+                        Close(p, session, "org.freedesktop.portal.Session");
+                    done(std::move(result));
+                });
         });
-    output.status = ShortcutRequestStatus(
-        bind, L"Global shortcut access was cancelled, denied or rejected.");
-    if (!output.status.IsAvailable()) {
-        if (bind.results) g_variant_unref(bind.results);
-        ClosePortalSession(newSession);
-        return output;
-    }
-    if (!bind.results) {
-        output.status = CapabilityStatus::Failed(
-            L"The GlobalShortcuts portal returned an empty binding response.");
-        ClosePortalSession(newSession);
-        return output;
-    }
-
-    GVariant* returned = g_variant_lookup_value(
-        bind.results, "shortcuts", G_VARIANT_TYPE("a(sa{sv})"));
-    if (returned) {
-        GVariantIter iterator;
-        g_variant_iter_init(&iterator, returned);
-        while (GVariant* item = g_variant_iter_next_value(&iterator)) {
-            const char* shortcutId = nullptr;
-            GVariant* properties = nullptr;
-            g_variant_get(item, "(&s@a{sv})", &shortcutId, &properties);
-            GVariant* trigger = g_variant_lookup_value(
-                properties, "trigger_description", G_VARIANT_TYPE_STRING);
-            if (shortcutId && trigger) {
-                const auto found = newShortcutIds.find(shortcutId);
-                if (found != newShortcutIds.end()) {
-                    output.actualTriggers[found->second] = utf8_to_wstring(
-                        g_variant_get_string(trigger, nullptr));
-                }
-            }
-            if (trigger) g_variant_unref(trigger);
-            g_variant_unref(properties);
-            g_variant_unref(item);
-        }
-        g_variant_unref(returned);
-    }
-    g_variant_unref(bind.results);
-
-    if (output.actualTriggers.empty()) {
-        output.status = CapabilityStatus::PermissionRequired(
-            L"The GlobalShortcuts portal did not bind any shortcut.");
-        ClosePortalSession(newSession);
-        return output;
-    }
-    wstring diagnostic = L"Portal shortcuts: ";
-    bool first = true;
-    for (const auto& [hotkeyId, trigger] : output.actualTriggers) {
-        if (!first) diagnostic += L"; ";
-        first = false;
-        const auto description = shortcutDescriptions.find(hotkeyId);
-        diagnostic += (description == shortcutDescriptions.end()
-            ? L"Shortcut " + to_wstring(hotkeyId)
-            : description->second) + L" = " + trigger;
-    }
-    output.status = CapabilityStatus::Ready(std::move(diagnostic));
-
-    // A failed reconfiguration leaves the previous session alive. Only swap
-    // the process-wide session after the portal accepted at least one binding.
-    const guint newSignal = g_dbus_connection_signal_subscribe(g_connection, PortalBus,
-        "org.freedesktop.portal.GlobalShortcuts", "Activated", PortalPath, nullptr,
-        G_DBUS_SIGNAL_FLAGS_NONE, ShortcutActivated, nullptr, nullptr);
-    if (newSignal == 0) {
-        ClosePortalSession(newSession);
-        output.status = CapabilityStatus::Failed(
-            L"The GlobalShortcuts activation signal could not be subscribed.");
-        output.actualTriggers.clear();
-        return output;
-    }
-    CloseShortcutSession();
-    g_shortcutSession = newSession;
-    g_shortcutIds = std::move(newShortcutIds);
-    g_shortcutCallback = std::move(activatedCallback);
-    g_shortcutSignal = newSignal;
-    return output;
 }
-
-void ShutdownLinuxDesktopPortal() {
-    CloseShortcutSession();
-    g_probeCache.clear();
-    if (g_connection) {
-        g_object_unref(g_connection);
-        g_connection = nullptr;
-    }
+map<int, wstring> LinuxPortalActualTriggers()
+{
+    return portal ? portal->triggers : map<int, wstring>{};
+}
+CapabilityStatus NotifyWithLinuxPortal(const wstring &title, const wstring &message)
+{
+    if (!portal || !portal->connection)
+        return CapabilityStatus::Unavailable(L"The notification service is unavailable.");
+    GVariantBuilder b;
+    g_variant_builder_init(&b, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&b, "{sv}", "title", g_variant_new_string(wstring_to_utf8(title).c_str()));
+    g_variant_builder_add(&b, "{sv}", "body", g_variant_new_string(wstring_to_utf8(message).c_str()));
+    g_dbus_connection_call(portal->connection, Bus, Path, "org.freedesktop.portal.Notification",
+                           "AddNotification",
+                           g_variant_new("(s@a{sv})", Token().c_str(), g_variant_builder_end(&b)), nullptr,
+                           G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, Discard, nullptr);
+    return CapabilityStatus::Ready(L"The notification was submitted.");
+}
+void ShutdownLinuxDesktopPortal()
+{
+    if (!portal)
+        return;
+    auto p = portal;
+    vector<DesktopRequestId> ids;
+    for (auto &[id, r] : p->requests)
+        ids.push_back(id);
+    for (auto id : ids)
+        CancelLinuxPortalRequest(id);
+    Close(p, p->session, "org.freedesktop.portal.Session");
+    p->stopped = true;
+    for (auto id : p->signals)
+        if (p->connection)
+            g_dbus_connection_signal_unsubscribe(p->connection, id);
+    p->signals.clear();
+    portal.reset();
 }

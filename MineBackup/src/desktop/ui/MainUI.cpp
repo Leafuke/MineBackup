@@ -353,67 +353,33 @@ if (ImGui::BeginMenuBar()) {
 		if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("TIP_STOP_AUTOBACKUP_ON_EXIT"));
 		ImGui::Separator();
 		// 热键设置右拉栏（鼠标放上去会向右展开两个）
-		ImGui::BeginDisabled(!desktopCapabilities.globalHotkeys.IsAvailable());
-		if (ImGui::BeginMenu(L("HOTKEY_SETTINGS"))) {
-			if (ImGui::MenuItem(L("BUTTON_BACKUP_SELECTED"))) {
-				MB_LOG_I18N_INFO(minebackup::logging::LogCategory::Platform,
-					"platform.hotkey.capture_started",
-					"HOTKEY_INSTRUCTION");
-				waitingForHotkey = true;
-				whichFunc = 1;
-			}
-			if (ImGui::MenuItem(L("BUTTON_RESTORE_SELECTED"))) {
-				MB_LOG_I18N_INFO(minebackup::logging::LogCategory::Platform,
-					"platform.hotkey.capture_started",
-					"HOTKEY_INSTRUCTION");
-				waitingForHotkey = true;
-				whichFunc = 2;
-			}
-			if (waitingForHotkey) {
-				ImGui::TextColored(ThemePalette::GetStatusColor(ThemePalette::StatusColor::Warning), "%s", L("WAITING"));
-				for (int key = ImGuiKey_0; key <= ImGuiKey_Z; ++key) {
-					if (ImGui::IsKeyPressed((ImGuiKey)key)) {
-					waitingForHotkey = false;
-					if (whichFunc == 1) {
-						const int previousKey = SettingsState().hotKeyBackupId;
-						SettingsState().hotKeyBackupId = ImGuiKeyToPlatformHotkey((ImGuiKey)key);
-						const auto status = desktopServices->ConfigureGlobalHotkeys(
-							currentGlobalHotkeys());
-						if (!status.IsAvailable()) {
-							SettingsState().hotKeyBackupId = previousKey;
-							PLATFORM_PRINTF_ERROR("platform.hotkey.configure_failed",
-								"%s", wstring_to_utf8(status.diagnostic).c_str());
-							MessageBoxWin("MineBackup", L("HOTKEY_OPERATION_FAILED"), 1);
-						}
-						MB_LOG_I18N_INFO(minebackup::logging::LogCategory::Platform,
-							"platform.hotkey.configured", "HOTKEY_SET_TO",
-							(char)SettingsState().hotKeyBackupId);
-							break;
-						}
-					else if (whichFunc == 2) {
-						const int previousKey = SettingsState().hotKeyRestoreId;
-						SettingsState().hotKeyRestoreId = ImGuiKeyToPlatformHotkey((ImGuiKey)key);
-						const auto status = desktopServices->ConfigureGlobalHotkeys(
-							currentGlobalHotkeys());
-						if (!status.IsAvailable()) {
-							SettingsState().hotKeyRestoreId = previousKey;
-							PLATFORM_PRINTF_ERROR("platform.hotkey.configure_failed",
-								"%s", wstring_to_utf8(status.diagnostic).c_str());
-							MessageBoxWin("MineBackup", L("HOTKEY_OPERATION_FAILED"), 1);
-						}
-							MB_LOG_I18N_INFO(minebackup::logging::LogCategory::Platform,
-								"platform.hotkey.configured", "HOTKEY_SET_TO",
-								(char)SettingsState().hotKeyRestoreId);
-
-							break;
-						}
-						break;
-					}
-				}
-			}
-			ImGui::EndMenu();
-		}
-		ImGui::EndDisabled();
+        if (ImGui::BeginMenu(L("HOTKEY_SETTINGS"))) {
+            for (const auto& binding : desktopServices->HotkeyStates()) {
+                const auto text = wstring_to_utf8(binding.trigger.empty() ? binding.status.diagnostic : binding.trigger);
+                ImGui::TextWrapped("%s: %s", binding.id == 1 ? L("BUTTON_BACKUP_SELECTED") : L("BUTTON_RESTORE_SELECTED"), text.c_str());
+            }
+            if (desktopServices->HasPendingHotkeys()) {
+                ImGui::TextUnformatted(L("WAITING"));
+                if (ImGui::MenuItem(L("BUTTON_CANCEL"))) desktopServices->CancelRequest(desktopServices->PendingHotkeyRequest());
+            } else {
+                if (ImGui::MenuItem(L("BUTTON_RETRY"))) (void)desktopServices->BeginConfigureHotkeys(currentGlobalHotkeys(), true);
+                if (ImGui::MenuItem(L("BUTTON_BACKUP_SELECTED"))) { waitingForHotkey=true; whichFunc=1; }
+                if (ImGui::MenuItem(L("BUTTON_RESTORE_SELECTED"))) { waitingForHotkey=true; whichFunc=2; }
+            }
+            if (waitingForHotkey) {
+                ImGui::TextUnformatted(L("WAITING"));
+                for (int key=ImGuiKey_0;key<=ImGuiKey_Z;++key) if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(key))) {
+                    const auto platformKey=ImGuiKeyToPlatformHotkey(static_cast<ImGuiKey>(key));
+                    if (!platformKey) continue;
+                    waitingForHotkey=false;
+                    if (whichFunc==1) SettingsState().hotKeyBackupId=platformKey;
+                    else SettingsState().hotKeyRestoreId=platformKey;
+                    (void)desktopServices->BeginConfigureHotkeys(currentGlobalHotkeys(),true);
+                    break;
+                }
+            }
+            ImGui::EndMenu();
+        }
 		if (!desktopCapabilities.globalHotkeys.IsAvailable()
 			&& ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 			ImGui::SetTooltip("%s", wstring_to_utf8(desktopCapabilities.globalHotkeys.diagnostic).c_str());
@@ -445,16 +411,16 @@ if (ImGui::BeginMenuBar()) {
 	}
 	if (ImGui::BeginMenu(L("MENU_HELP"))) {
 		if (ImGui::MenuItem(L("MENU_GITHUB"))) {
-			(void)desktopServices->OpenUri(L"https://github.com/Leafuke/MineBackup");
+			(void)desktopServices->BeginOpenUri(L"https://github.com/Leafuke/MineBackup");
 		}
 		if (ImGui::MenuItem(L("MENU_ISSUE"))) {
-			(void)desktopServices->OpenUri(L"https://github.com/Leafuke/MineBackup/issues");
+			(void)desktopServices->BeginOpenUri(L"https://github.com/Leafuke/MineBackup/issues");
 		}
 		if (ImGui::MenuItem(L("HELP_DOCUMENT"))) {
-			(void)desktopServices->OpenUri(L"https://folderrewind.top/docs/guides/minebackup-v1/overview");
+			(void)desktopServices->BeginOpenUri(L"https://folderrewind.top/docs/guides/minebackup-v1/overview");
 		}
 		if (ImGui::MenuItem(L("SPONSOR_ME"))) {
-			(void)desktopServices->OpenUri(L"https://afdian.com/a/MineBackup");
+			(void)desktopServices->BeginOpenUri(L"https://afdian.com/a/MineBackup");
 		}
 		if (ImGui::MenuItem(L("MENU_ABOUT"))) {
 			showAboutWindow = true;
@@ -516,7 +482,7 @@ if (ImGui::BeginMenuBar()) {
 				1.0f, (ImGui::GetContentRegionAvail().x - updateStyle.ItemSpacing.x) * 0.5f);
 			auto openUpdateLink = [&](const string& url) {
 				if (url.empty()) return;
-				(void)desktopServices->OpenUri(utf8_to_wstring(url));
+				(void)desktopServices->BeginOpenUri(utf8_to_wstring(url));
 				open_update_popup = false;
 				ImGui::CloseCurrentPopup();
 			};
@@ -612,9 +578,13 @@ if (ImGui::BeginPopupModal(L("CLOSE_CONFIRM_TITLE"), nullptr, ImGuiWindowFlags_A
 			UiState().rememberCloseAction = true;
 		}
 		if (canHideToTray) {
-			(void)desktopServices->SetTrayVisible(true);
-			g_appState.showMainApp = false;
-			glfwHideWindow(frameWindow);
+			const auto created = desktopServices->EnsureTrayReachable();
+            if (created.IsAvailable()) {
+                g_appState.showMainApp = false;
+                glfwHideWindow(frameWindow);
+            } else {
+                PostDesktopNotice({L"MineBackup", created.diagnostic});
+            }
 		}
 		else {
 			glfwIconifyWindow(frameWindow);
@@ -657,28 +627,28 @@ if (ImGui::BeginPopupModal(L("MENU_ABOUT"), &showAboutWindow, ImGuiWindowFlags_A
 
 	if (ImGui::Button(L("ABOUT_VISIT_GITHUB")))
 	{
-		(void)desktopServices->OpenUri(L"https://github.com/Leafuke/MineBackup");
+		(void)desktopServices->BeginOpenUri(L"https://github.com/Leafuke/MineBackup");
 	}
 	ImGui::SameLine();
 	if (ImGui::Button(L("ABOUT_VISIT_BILIBILI")))
 
 	{
-		(void)desktopServices->OpenUri(L"https://space.bilibili.com/545429962");
+		(void)desktopServices->BeginOpenUri(L"https://space.bilibili.com/545429962");
 	}
 
 	if (ImGui::Button(L("ABOUT_VISIT_KNOTLINK")))
 	{
-		(void)desktopServices->OpenUri(L"https://github.com/hxh230802/KnotLink");
+		(void)desktopServices->BeginOpenUri(L"https://github.com/hxh230802/KnotLink");
 	}
 	if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("ABOUT_VISIT_KNOTLINK_TIP"));
 	if (ImGui::Button(L("ABOUT_VISIT_FOLDERREWIND")))
 	{
-		(void)desktopServices->OpenUri(L"https://github.com/Leafuke/FolderRewind");
+		(void)desktopServices->BeginOpenUri(L"https://github.com/Leafuke/FolderRewind");
 	}
 	if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("ABOUT_VISIT_FOLDERREWIND_TIP"));
 	if (ImGui::Button(L("ABOUT_VISIT_MINEBACKUP-MOD")))
 	{
-		(void)desktopServices->OpenUri(L"https://modrinth.com/mod/minebackup");
+		(void)desktopServices->BeginOpenUri(L"https://modrinth.com/mod/minebackup");
 	}
 	if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("ABOUT_VISIT_MINEBACKUP-MOD_TIP"));
 

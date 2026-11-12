@@ -215,7 +215,7 @@ filesystem::path GetExecutablePath() {
 }
 
 bool ResolveAppPaths(const AppPathRequest& request, const filesystem::path& requestedExecutablePath,
-    AppPaths& paths, wstring& error) {
+    AppPaths& paths, wstring& error, bool ensureDirectories) {
     paths = {};
     error.clear();
     error_code fileError;
@@ -294,7 +294,7 @@ bool ResolveAppPaths(const AppPathRequest& request, const filesystem::path& requ
         }
     }
 
-    if (!EnsureRoots(paths, error)) return false;
+    if (ensureDirectories && !EnsureRoots(paths, error)) return false;
     const auto identityPath = NormalizeAbsolute(paths.configRoot, fileError);
     if (fileError || identityPath.empty()) {
         error = L"Could not establish the profile identity.";

@@ -17,6 +17,7 @@ std::wstring GetLastOpenTime(const std::wstring& worldPath);
 std::wstring GetLastBackupTime(const std::wstring& backupDir);
 bool CreateTrayIcon(HWND hwnd, HINSTANCE hInstance);
 void RemoveTrayIcon();
+bool IsTrayIconPresent();
 bool ShowTrayNotification(const std::wstring& title, const std::wstring& message);
 void TriggerHotkeyBackup(std::string comment = "Hotkey");
 void TriggerHotkeyRestore(const std::string& backupFile = "");

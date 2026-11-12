@@ -1,6 +1,10 @@
 #include "NativeDesktopServices.h"
 
 #include "DesktopPlatform.h"
+#include "DesktopIntegrationState.h"
+#include "DesktopRestart.h"
+#include "AppPaths.h"
+#include "TaskCoordinator.h"
 #ifdef __linux__
 #include "LinuxDesktopPortal.h"
 #elif defined(__APPLE__)
@@ -145,9 +149,13 @@ CapabilityStatus ConfigureWindowsAutostart(const fs::path& executablePath, bool 
 
 class NativeDesktopServices final : public DesktopServices {
 public:
-    explicit NativeDesktopServices(NativeDesktopContext context) : context_(std::move(context)) {}
+    explicit NativeDesktopServices(NativeDesktopContext context) : context_(std::move(context)), policy_(context_.interactionStateFile) {
+        cached_ = ReadCapabilities();
+        if(!policy_.Diagnostic().empty())PostDesktopNotice({L"MineBackup",policy_.Diagnostic()});
+    }
 
     ~NativeDesktopServices() override {
+        Shutdown();
         if (trayVisible_) ::RemoveTrayIcon();
         for (const auto& [hotkeyId, key] : registeredHotkeys_) {
             (void)key;
@@ -163,124 +171,396 @@ public:
 #endif
     }
 
-    PlatformCapabilities Capabilities() const override {
+    PlatformCapabilities Capabilities() const override { return cached_; }
+    PlatformCapabilities ReadCapabilities() const {
         PlatformCapabilities result;
 #ifdef _WIN32
         result.fileDialogs = CapabilityStatus::Ready();
         result.openUri = CapabilityStatus::Ready();
-        result.notifications = context_.messageWindow
-            ? CapabilityStatus::Ready(L"Notifications use the native Windows tray balloon service.")
-            : CapabilityStatus::Failed(L"The Windows notification message window is unavailable.");
+        result.notifications =
+            context_.messageWindow
+                ? CapabilityStatus::Ready(L"Notifications use the native Windows tray balloon service.")
+                : CapabilityStatus::Failed(L"The Windows notification message window is unavailable.");
         result.tray = context_.messageWindow && context_.nativeInstance
-            ? CapabilityStatus::Ready()
-            : CapabilityStatus::Failed(L"The Windows tray message window is unavailable.");
-        result.globalHotkeys = context_.messageWindow
-            ? CapabilityStatus::Ready()
-            : CapabilityStatus::Failed(L"The Windows hotkey message window is unavailable.");
+                          ? CapabilityStatus::Ready()
+                          : CapabilityStatus::Failed(L"The Windows tray message window is unavailable.");
+        result.globalHotkeys =
+            context_.messageWindow
+                ? CapabilityStatus::Ready()
+                : CapabilityStatus::Failed(L"The Windows hotkey message window is unavailable.");
         result.autostart = context_.autostartAllowed
-            ? CapabilityStatus::Ready()
-            : CapabilityStatus::Unavailable(
-                L"Autostart is unavailable for an explicit --data-dir profile because the startup entry intentionally contains only --autostart.");
+                               ? CapabilityStatus::Ready()
+                               : CapabilityStatus::Unavailable(
+                                     L"Autostart is unavailable for an explicit --data-dir profile because "
+                                     L"the startup entry intentionally contains only --autostart.");
 #elif defined(__APPLE__)
-        result.fileDialogs = CapabilityStatus::Ready(
-            L"File dialogs use native NSOpenPanel and NSSavePanel services.");
-        result.openUri = CapabilityStatus::Ready(
-            L"Links and files use the native NSWorkspace service.");
+        result.fileDialogs =
+            CapabilityStatus::Ready(L"File dialogs use native NSOpenPanel and NSSavePanel services.");
+        result.openUri = CapabilityStatus::Ready(L"Links and files use the native NSWorkspace service.");
         result.notifications = MacNotificationCapability();
         result.tray = CapabilityStatus::Ready(L"The menu-bar item uses NSStatusItem.");
-        result.globalHotkeys = CapabilityStatus::Ready(
-            L"Global hotkeys use the isolated macOS EventHotKey bridge.");
-        result.autostart = context_.autostartAllowed
-            ? MacAutostartCapability()
-            : CapabilityStatus::Unavailable(
-                L"Autostart is unavailable for an explicit --data-dir profile because the login item opens the default profile.");
+        result.globalHotkeys =
+            CapabilityStatus::Ready(L"Global hotkeys use the isolated macOS EventHotKey bridge.");
+        result.autostart =
+            context_.autostartAllowed
+                ? MacAutostartCapability()
+                : CapabilityStatus::Unavailable(L"Autostart is unavailable for an explicit --data-dir "
+                                                L"profile because the login item opens the default profile.");
 #else
 #ifdef MB_HAVE_GTK
         result.fileDialogs = CapabilityStatus::Ready(
             L"File dialogs use GtkFileChooserNative and the desktop portal when required.");
 #else
-        result.fileDialogs = CapabilityStatus::Unavailable(
-            L"This build does not include GTK3 native file-dialog support.");
+        result.fileDialogs =
+            CapabilityStatus::Unavailable(L"This build does not include GTK3 native file-dialog support.");
 #endif
         result.openUri = ProbeLinuxPortalInterface("org.freedesktop.portal.OpenURI");
-        result.notifications = ProbeLinuxPortalInterface(
-            "org.freedesktop.portal.Notification");
+        result.notifications = ProbeLinuxPortalInterface("org.freedesktop.portal.Notification");
 #ifdef MB_HAVE_APPINDICATOR
         result.tray = ProbeLinuxStatusNotifierHost();
 #else
-        result.tray = CapabilityStatus::Unavailable(
-            L"This build does not include Ayatana AppIndicator support.");
+        result.tray =
+            CapabilityStatus::Unavailable(L"This build does not include Ayatana AppIndicator support.");
 #endif
         if (!context_.appWindow) {
-            result.globalHotkeys = CapabilityStatus::Unavailable(
-                L"The GLFW desktop backend has not been selected yet.");
-        }
-        else if (glfwGetPlatform() == GLFW_PLATFORM_X11) {
-            result.globalHotkeys = CapabilityStatus::Ready(
-                L"Global hotkeys use the X11 backend selected by GLFW.");
-        }
-        else if (glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {
-            result.globalHotkeys = portalHotkeyStatus_.diagnostic.empty()
-                ? ProbeLinuxPortalInterface("org.freedesktop.portal.GlobalShortcuts")
-                : portalHotkeyStatus_;
-        }
-        else {
+            result.globalHotkeys =
+                CapabilityStatus::Unavailable(L"The GLFW desktop backend has not been selected yet.");
+        } else if (glfwGetPlatform() == GLFW_PLATFORM_X11) {
+            result.globalHotkeys =
+                CapabilityStatus::Ready(L"Global hotkeys use the X11 backend selected by GLFW.");
+        } else if (glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {
+            result.globalHotkeys = !LinuxPortalActualTriggers().empty()
+                                       ? CapabilityStatus::Ready(
+                                             L"See the individual shortcut bindings for actual availability.")
+                                   : portalHotkeyStatus_.diagnostic.empty()
+                                       ? ProbeLinuxPortalInterface("org.freedesktop.portal.GlobalShortcuts")
+                                       : portalHotkeyStatus_;
+        } else {
             result.globalHotkeys = CapabilityStatus::Unavailable(
                 L"Global hotkeys are unavailable on the selected GLFW backend.");
         }
-        result.autostart = CapabilityStatus::Unavailable(
-            L"Desktop autostart integration is not implemented on Linux yet.");
+        result.autostart =
+            CapabilityStatus::Unavailable(L"Desktop autostart integration is not implemented on Linux yet.");
 #endif
-        result.windowActivation = context_.appWindow
-            ? CapabilityStatus::Ready()
-            : CapabilityStatus::Unavailable(L"The application window has not been created yet.");
+        result.windowActivation =
+            context_.appWindow
+                ? CapabilityStatus::Ready()
+                : CapabilityStatus::Unavailable(L"The application window has not been created yet.");
+        return result;
+    }
+
+    void Shutdown() override {
+        if (!*alive_)
+            return;
+        recordDenial_ = false;
+        DesktopServices::Shutdown();
+        restart_.reset();
+        if (restartGate_) {
+            TaskCoordinator::Instance().CancelRestart();
+            restartGate_ = false;
+        }
+#ifdef __linux__
+        ShutdownLinuxDesktopPortal();
+#elif defined(__APPLE__)
+        MacShutdownDesktopBridge();
+#endif
+        *alive_ = false;
+    }
+
+    bool TrayPresent() const override {
+#ifdef _WIN32
+        return trayVisible_ && ::IsTrayIconPresent();
+#elif defined(__linux__)
+        return trayVisible_ && ProbeLinuxStatusNotifierHost().IsAvailable();
+#else
+        return trayVisible_;
+#endif
+    }
+    void RefreshCapabilities() override {
+#ifdef __linux__
+        RefreshLinuxDesktopPortal();
+#elif defined(__APPLE__)
+        MacRefreshDesktopBridge();
+#endif
+    }
+
+    void Pump(bool visible, bool onboarding) override {
+        if (!*alive_)
+            return;
+        visible_ = visible;
+        onboarding_ = onboarding;
+#ifdef __linux__
+        PumpLinuxDesktopPortal();
+        if (lastPortalGeneration_ != LinuxDesktopPortalGeneration()) {
+            lastPortalGeneration_ = LinuxDesktopPortalGeneration();
+            automaticAttempted_ = false;
+        }
+        const bool trayChanged = lastTrayGeneration_ != LinuxDesktopTrayGeneration();
+        lastTrayGeneration_ = LinuxDesktopTrayGeneration();
+        const bool available =
+            ProbeLinuxPortalInterface("org.freedesktop.portal.GlobalShortcuts").IsAvailable();
+        const auto effective = LinuxPortalActualTriggers();
+        if (!lastPortalTriggers_.empty() && effective.empty())
+            automaticAttempted_ = false;
+        lastPortalTriggers_ = effective;
+        if (!available && portalWasAvailable_)
+            automaticAttempted_ = false;
+        portalWasAvailable_ = available;
+        if ((trayChanged || !ProbeLinuxStatusNotifierHost().IsAvailable()) && trayVisible_) {
+            ::RemoveTrayIcon();
+            trayVisible_ = false;
+        }
+#elif defined(__APPLE__)
+        MacPumpDesktopBridge();
+#endif
+        cached_ = ReadCapabilities();
+        if (restart_) {
+            wstring error;
+            auto progress = restart_->Poll(error);
+            if (progress == RestartProgress::Ready) {
+                const bool committed = restart_->Commit(error);
+                CompleteRequest(restartRequest_,
+                                committed ? CapabilityStatus::Ready() : CapabilityStatus::Failed(error));
+                restart_.reset();
+                if (!committed) {
+                    TaskCoordinator::Instance().CancelRestart();
+                    restartGate_ = false;
+                }
+            } else if (progress == RestartProgress::Failed) {
+                CompleteRequest(restartRequest_, CapabilityStatus::Failed(error));
+                restart_.reset();
+                TaskCoordinator::Instance().CancelRestart();
+                restartGate_ = false;
+            }
+        }
+        const auto now = chrono::steady_clock::now();
+        if (!TrayPresent() && now >= trayRetry_) {
+            trayRetry_ = now + chrono::seconds(1);
+            (void)SetTrayVisible(true);
+        }
+#ifdef __linux__
+        if (context_.appWindow && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND && visible && !onboarding &&
+            available && !automaticAttempted_ && !HasPendingHotkeys() && !desiredBindings_.empty())
+            (void)BeginConfigureHotkeys(desiredBindings_, false);
+#endif
+    }
+
+    DesktopRequestId BeginOpenUri(const wstring& uri) override {
+#ifdef __linux__
+        const auto id = NewRequest(DesktopOperationKind::OpenUri);
+        BeginLinuxPortalUri(id, uri,
+                            [this, id, life = weak_ptr<bool>(alive_)](CapabilityStatus status, bool cancel) {
+                                if (auto alive = life.lock(); alive && *alive)
+                                    CompleteRequest(id, std::move(status), {}, cancel);
+                            });
+        return id;
+#else
+        return DesktopServices::BeginOpenUri(uri);
+#endif
+    }
+    DesktopRequestId BeginRestart(const function<bool()>& save) override {
+#ifdef _WIN32
+        auto id = NewRequest(DesktopOperationKind::Restart);
+        if (restart_ || !TaskCoordinator::Instance().TryBeginRestart()) {
+            CompleteRequest(
+                id, CapabilityStatus::Failed(
+                        L"A business operation is running or queued. Retry restart after it finishes."));
+            return id;
+        }
+        restartGate_ = true;
+        auto fail = [&](wstring error) {
+            TaskCoordinator::Instance().CancelRestart();
+            restartGate_ = false;
+            restart_.reset();
+            CompleteRequest(id, CapabilityStatus::Failed(std::move(error)));
+            return id;
+        };
+        try {
+            if (!save || !save())
+                return fail(L"Settings could not be saved. The current instance remains open.");
+        } catch (...) {
+            return fail(L"Settings saving failed unexpectedly. The current instance remains open.");
+        }
+        const auto& paths = GetAppPaths();
+        vector<wstring> arguments;
+        if (paths.mode == AppPathMode::Explicit) {
+            arguments.push_back(L"--data-dir");
+            arguments.push_back(paths.configRoot.parent_path().wstring());
+        }
+        if (!visible_)
+            arguments.push_back(L"--silent-startup");
+        restart_ = make_unique<DesktopRestart>();
+        wstring error;
+        if (!restart_->Start(context_.executablePath, arguments, paths, error))
+            return fail(std::move(error));
+        restartRequest_ = id;
+        return id;
+#else
+        return DesktopServices::BeginRestart(save);
+#endif
+    }
+    DesktopRequestId BeginOpenFolder(const fs::path& path) override {
+#ifdef __linux__
+        return BeginPath(path, false);
+#else
+        return DesktopServices::BeginOpenFolder(path);
+#endif
+    }
+    DesktopRequestId BeginRevealInFolder(const fs::path& folder, const fs::path& item) override {
+#ifdef __linux__
+        return BeginPath(item.empty() ? folder : item, true);
+#else
+        return DesktopServices::BeginRevealInFolder(folder, item);
+#endif
+    }
+    DesktopRequestId BeginPath(const fs::path& path, bool reveal) {
+        const auto id = NewRequest(reveal ? DesktopOperationKind::Reveal : DesktopOperationKind::OpenFolder);
+#ifdef __linux__
+        BeginLinuxPortalPath(id, path, reveal,
+                             [this, id, life = weak_ptr<bool>(alive_)](CapabilityStatus status, bool cancel) {
+                                 if (auto alive = life.lock(); alive && *alive)
+                                     CompleteRequest(id, std::move(status), {}, cancel);
+                             });
+#endif
+        return id;
+    }
+    DesktopRequestId BeginConfigureHotkeys(const vector<GlobalHotkeyBinding>& bindings,
+                                           bool manual) override {
+        desiredBindings_ = bindings;
+#ifdef __linux__
+        if (context_.appWindow && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {
+            if (!visible_ || onboarding_)
+                return 0;
+            if (!manual && (!portalWasAvailable_ || automaticAttempted_))
+                return 0;
+            if (hotkeyRequest_) {
+                recordDenial_ = false;
+                CancelRequest(hotkeyRequest_);
+                recordDenial_ = true;
+            }
+            automaticAttempted_ = true;
+            vector<LinuxPortalShortcutBinding> requested;
+            for (const auto& b : bindings)
+                if (manual || policy_.AllowsAutomatic(b.hotkeyId)) {
+                    string trigger = "CTRL+ALT+";
+                    trigger.push_back(static_cast<char>(tolower(static_cast<unsigned char>(b.key))));
+                    requested.push_back(
+                        {b.hotkeyId, b.hotkeyId == 1 ? "backup" : "restore", b.description, trigger});
+                }
+            if (requested.empty())
+                return 0;
+            const auto id = NewRequest(DesktopOperationKind::Hotkeys);
+            hotkeyRequest_ = id;
+            BeginLinuxPortalShortcuts(
+                id, requested,
+                [](int key) {
+                    if (key == 1)
+                        TriggerHotkeyBackup();
+                    else if (key == 2)
+                        TriggerHotkeyRestore();
+                },
+                [this, id, requested, life = weak_ptr<bool>(alive_)](LinuxPortalShortcutResult result) {
+                    if (auto alive = life.lock(); !alive || !*alive)
+                        return;
+                    vector<int> granted, denied;
+                    for (const auto& binding : requested) {
+                        if (result.actualTriggers.contains(binding.hotkeyId))
+                            granted.push_back(binding.hotkeyId);
+                        else if (recordDenial_ && (result.denied || result.status.IsAvailable()))
+                            denied.push_back(binding.hotkeyId);
+                    }
+                    if (!granted.empty())
+                        policy_.Granted(granted);
+                    if (!denied.empty())
+                        policy_.Suppress(denied);
+                    if (!policy_.Diagnostic().empty())
+                        PostDesktopNotice({L"MineBackup", policy_.Diagnostic()});
+                    portalHotkeyStatus_ = result.status;
+                    if (hotkeyRequest_ == id)
+                        hotkeyRequest_ = 0;
+                    CompleteRequest(id, result.status, std::move(result.actualTriggers), result.cancelled);
+                });
+            return id;
+        }
+#endif
+        return DesktopServices::BeginConfigureHotkeys(bindings, manual);
+    }
+    void CancelRequest(DesktopRequestId id) override {
+        if (restart_ && restartRequest_ == id) {
+            restart_.reset();
+            TaskCoordinator::Instance().CancelRestart();
+            restartGate_ = false;
+        }
+#ifdef __linux__
+        CancelLinuxPortalRequest(id);
+#endif
+        DesktopServices::CancelRequest(id);
+        if (hotkeyRequest_ == id)
+            hotkeyRequest_ = 0;
+    }
+    vector<DesktopHotkeyState> HotkeyStates() const override {
+        vector<DesktopHotkeyState> result;
+        map<int, wstring> effective;
+#ifdef __linux__
+        if (context_.appWindow && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND)
+            effective = LinuxPortalActualTriggers();
+        else
+#endif
+            for (const auto& [id, key] : registeredHotkeys_)
+                effective[id] = L"Ctrl+Alt+" + wstring(1, static_cast<wchar_t>(key));
+        for (const auto& binding : desiredBindings_) {
+            auto status =
+                effective.contains(binding.hotkeyId)
+                    ? CapabilityStatus::Ready()
+                    : CapabilityStatus::PermissionRequired(
+                          policy_.Diagnostic().empty() ? L"Not active; retry authorization is available."
+                                                       : policy_.Diagnostic());
+            result.push_back({binding.hotkeyId, std::move(status), effective[binding.hotkeyId]});
+        }
         return result;
     }
 
     void SetNativeWindow(void* nativeWindow) override {
         context_.appWindow = nativeWindow;
+        cached_ = ReadCapabilities();
     }
 
+    DesktopPathResult ReportSelection(DesktopPathResult result) {
+        if (!result.cancelled && !result.status.IsAvailable())
+            PostDesktopNotice({L"MineBackup", result.status.diagnostic});
+        return result;
+    }
     DesktopPathResult SelectFile() override {
 #ifdef _WIN32
-        return SelectWindowsPathDialog(WindowsPathDialog::File, {},
-            context_.appWindow ? glfwGetWin32Window(static_cast<GLFWwindow*>(context_.appWindow)) : nullptr);
+        return ReportSelection(SelectWindowsPathDialog(
+            WindowsPathDialog::File, {},
+            context_.appWindow ? glfwGetWin32Window(static_cast<GLFWwindow*>(context_.appWindow)) : nullptr));
 #elif defined(__APPLE__)
-        return MacSelectFile();
+        return ReportSelection(MacSelectFile());
 #else
-        const auto status = Capabilities().fileDialogs;
-        if (!status.IsAvailable()) return {status, {}, false};
-        const auto path = ::SelectFileDialog();
-        return {status, fs::path(path), path.empty()};
+        return ReportSelection(SelectLinuxPathDialog(LinuxPathDialog::File));
 #endif
     }
-
     DesktopPathResult SelectFolder() override {
 #ifdef _WIN32
-        return SelectWindowsPathDialog(WindowsPathDialog::Folder, {},
-            context_.appWindow ? glfwGetWin32Window(static_cast<GLFWwindow*>(context_.appWindow)) : nullptr);
+        return ReportSelection(SelectWindowsPathDialog(
+            WindowsPathDialog::Folder, {},
+            context_.appWindow ? glfwGetWin32Window(static_cast<GLFWwindow*>(context_.appWindow)) : nullptr));
 #elif defined(__APPLE__)
-        return MacSelectFolder();
+        return ReportSelection(MacSelectFolder());
 #else
-        const auto status = Capabilities().fileDialogs;
-        if (!status.IsAvailable()) return {status, {}, false};
-        const auto path = ::SelectFolderDialog();
-        return {status, fs::path(path), path.empty()};
+        return ReportSelection(SelectLinuxPathDialog(LinuxPathDialog::Folder));
 #endif
     }
-
-    DesktopPathResult SelectSaveFile(const wstring& defaultFileName, const wstring& filter) override {
+    DesktopPathResult SelectSaveFile(const wstring& name, const wstring& filter) override {
 #ifdef _WIN32
-        (void)filter;
-        return SelectWindowsPathDialog(WindowsPathDialog::Save, defaultFileName,
-            context_.appWindow ? glfwGetWin32Window(static_cast<GLFWwindow*>(context_.appWindow)) : nullptr);
+        return ReportSelection(SelectWindowsPathDialog(
+            WindowsPathDialog::Save, name,
+            context_.appWindow ? glfwGetWin32Window(static_cast<GLFWwindow*>(context_.appWindow)) : nullptr));
 #elif defined(__APPLE__)
-        return MacSelectSaveFile(defaultFileName, filter);
+        return ReportSelection(MacSelectSaveFile(name, filter));
 #else
-        const auto status = Capabilities().fileDialogs;
-        if (!status.IsAvailable()) return {status, {}, false};
-        const auto path = ::SelectSaveFileDialog(defaultFileName, filter);
-        return {status, fs::path(path), path.empty()};
+        return ReportSelection(SelectLinuxPathDialog(LinuxPathDialog::Save, name));
 #endif
     }
 
@@ -289,7 +569,7 @@ public:
         if (!status.IsAvailable()) return status;
         if (uri.empty()) return InvalidArgument(L"The URI");
 #ifdef __linux__
-        return OpenUriWithLinuxPortal(uri);
+        return CapabilityStatus::Failed(L"Use the asynchronous desktop request interface.");
 #elif defined(__APPLE__)
         return MacOpenUri(uri);
 #else
@@ -303,7 +583,7 @@ public:
         if (!status.IsAvailable()) return status;
         if (folder.empty()) return InvalidArgument(L"The folder path");
 #ifdef __linux__
-        return OpenPathWithLinuxPortal(folder, false);
+        return CapabilityStatus::Failed(L"Use the asynchronous desktop request interface.");
 #elif defined(__APPLE__)
         return MacOpenFolder(folder);
 #else
@@ -317,7 +597,7 @@ public:
         if (!status.IsAvailable()) return status;
         if (folder.empty()) return InvalidArgument(L"The folder path");
 #if defined(__linux__)
-        return OpenPathWithLinuxPortal(item.empty() ? folder : item, true);
+        return CapabilityStatus::Failed(L"Use the asynchronous desktop request interface.");
 #elif defined(_WIN32)
         const wstring focus = item.empty() ? wstring() : L"/select,\"" + item.wstring() + L"\"";
         ::OpenFolderWithFocus(folder.wstring(), focus);
@@ -361,7 +641,7 @@ public:
             return CapabilityStatus::Ready();
         }
         if (!status.IsAvailable()) return status;
-        if (trayVisible_) return status;
+        if (TrayPresent()) return status;
 #ifdef _WIN32
         if (!::CreateTrayIcon(static_cast<HWND>(context_.messageWindow),
                 static_cast<HINSTANCE>(context_.nativeInstance))) {
@@ -402,104 +682,30 @@ public:
             }
         }
 #ifdef __linux__
-        if (context_.appWindow && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND) {
-            vector<LinuxPortalShortcutBinding> portalBindings;
-            portalBindings.reserve(bindings.size());
-            for (const auto& binding : bindings) {
-                string preferred = "CTRL+ALT+";
-                preferred.push_back(static_cast<char>(
-                    std::tolower(static_cast<unsigned char>(binding.key))));
-                portalBindings.push_back({binding.hotkeyId,
-                    binding.hotkeyId == MINEBACKUP_HOTKEY_ID ? "backup"
-                        : binding.hotkeyId == MINERESTORE_HOTKEY_ID ? "restore"
-                        : "hotkey_" + to_string(binding.hotkeyId),
-                    binding.description, std::move(preferred)});
-            }
-            auto result = ConfigureLinuxPortalShortcuts(portalBindings, [](int hotkeyId) {
-                if (hotkeyId == MINEBACKUP_HOTKEY_ID) TriggerHotkeyBackup();
-                else if (hotkeyId == MINERESTORE_HOTKEY_ID) TriggerHotkeyRestore();
-            });
-            portalHotkeyStatus_ = result.status;
-            registeredHotkeys_.clear();
-            if (result.status.IsAvailable()) {
-                for (const auto& binding : bindings) {
-                    if (result.actualTriggers.count(binding.hotkeyId)) {
-                        registeredHotkeys_[binding.hotkeyId] = binding.key;
-                    }
-                }
-            }
-            return result.status;
-        }
+        if (context_.appWindow && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND)
+            return CapabilityStatus::Failed(L"Use the asynchronous shortcut request interface.");
 #endif
 
         const auto status = Capabilities().globalHotkeys;
         if (!bindings.empty() && !status.IsAvailable()) return status;
 
-        const auto previous = registeredHotkeys_;
-        for (const auto& [hotkeyId, key] : registeredHotkeys_) {
-            (void)key;
+        return ApplyDesktopHotkeys(registeredHotkeys_, bindings,
+            [this](int id, int key) {
 #ifdef _WIN32
-            ::UnregisterHotKey(static_cast<HWND>(context_.messageWindow), hotkeyId);
+                return ::RegisterHotKey(static_cast<HWND>(context_.messageWindow), id,
+                    MOD_ALT | MOD_CONTROL, static_cast<UINT>(key)) != FALSE;
+#elif defined(__linux__) || defined(__APPLE__)
+                return ::RegisterHotkeys(id, key);
 #else
-            ::UnregisterHotkeys(hotkeyId);
+                return false;
 #endif
-        }
-        registeredHotkeys_.clear();
-
-        for (const auto& binding : bindings) {
+            }, [this](int id) {
 #ifdef _WIN32
-            if (!::RegisterHotKey(static_cast<HWND>(context_.messageWindow), binding.hotkeyId,
-                    MOD_ALT | MOD_CONTROL, static_cast<UINT>(binding.key))) {
-                for (const auto& [hotkeyId, key] : registeredHotkeys_) {
-                    (void)key;
-                    ::UnregisterHotKey(static_cast<HWND>(context_.messageWindow), hotkeyId);
-                }
-                registeredHotkeys_.clear();
-                for (const auto& [hotkeyId, key] : previous) {
-                    if (::RegisterHotKey(static_cast<HWND>(context_.messageWindow), hotkeyId,
-                            MOD_ALT | MOD_CONTROL, static_cast<UINT>(key))) {
-                        registeredHotkeys_[hotkeyId] = key;
-                    }
-                }
-                return CapabilityStatus::Failed(
-                    L"A requested hotkey is already in use; the previous bindings were restored.");
-            }
-#elif defined(__linux__)
-            if (!::RegisterHotkeys(binding.hotkeyId, binding.key)) {
-                for (const auto& [hotkeyId, key] : registeredHotkeys_) {
-                    (void)key;
-                    ::UnregisterHotkeys(hotkeyId);
-                }
-                registeredHotkeys_.clear();
-                for (const auto& [hotkeyId, key] : previous) {
-                    if (::RegisterHotkeys(hotkeyId, key)) {
-                        registeredHotkeys_[hotkeyId] = key;
-                    }
-                }
-                return CapabilityStatus::Failed(
-                    L"The X11 hotkey backend could not register the requested key; the previous bindings were restored.");
-            }
-#elif defined(__APPLE__)
-            if (!::RegisterHotkeys(binding.hotkeyId, binding.key)) {
-                for (const auto& [hotkeyId, key] : registeredHotkeys_) {
-                    (void)key;
-                    ::UnregisterHotkeys(hotkeyId);
-                }
-                registeredHotkeys_.clear();
-                for (const auto& [hotkeyId, key] : previous) {
-                    if (::RegisterHotkeys(hotkeyId, key)) {
-                        registeredHotkeys_[hotkeyId] = key;
-                    }
-                }
-                return CapabilityStatus::Failed(
-                    L"A macOS global hotkey could not be registered; the previous bindings were restored.");
-            }
+                ::UnregisterHotKey(static_cast<HWND>(context_.messageWindow), id);
 #else
-            ::RegisterHotkeys(binding.hotkeyId, binding.key);
+                ::UnregisterHotkeys(id);
 #endif
-            registeredHotkeys_[binding.hotkeyId] = binding.key;
-        }
-        return status;
+            });
     }
 
     CapabilityStatus SetAutostart(bool enabled) override {
@@ -529,10 +735,12 @@ public:
 
     CapabilityStatus ActivateWindow() override {
         const auto status = Capabilities().windowActivation;
-        if (!status.IsAvailable()) return status;
+        if (!status.IsAvailable())
+            return status;
 #ifdef __APPLE__
         const auto activation = MacActivateApplication();
-        if (!activation.IsAvailable()) return activation;
+        if (!activation.IsAvailable())
+            return activation;
 #endif
         auto* window = static_cast<GLFWwindow*>(context_.appWindow);
         glfwShowWindow(window);
@@ -544,8 +752,7 @@ public:
 
     CapabilityStatus RestartApplication() override {
 #ifdef _WIN32
-        ::ReStartApplication();
-        return CapabilityStatus::Ready();
+        return CapabilityStatus::Failed(L"Use the coordinated restart request interface.");
 #elif defined(__APPLE__)
         ::ReStartApplication();
         return CapabilityStatus::PermissionRequired(
@@ -556,11 +763,25 @@ public:
 #endif
     }
 
-private:
+  private:
     NativeDesktopContext context_;
+    DesktopIntegrationState policy_;
+    PlatformCapabilities cached_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    std::vector<GlobalHotkeyBinding> desiredBindings_;
+    DesktopRequestId hotkeyRequest_ = 0;
+    bool visible_ = false, onboarding_ = false, automaticAttempted_ = false, portalWasAvailable_ = false;
+    std::unique_ptr<DesktopRestart> restart_;
+    DesktopRequestId restartRequest_ = 0;
+    bool restartGate_ = false;
+    bool recordDenial_ = true;
+    std::chrono::steady_clock::time_point trayRetry_{};
+
     bool trayVisible_ = false;
     map<int, int> registeredHotkeys_;
     CapabilityStatus portalHotkeyStatus_;
+    std::map<int, std::wstring> lastPortalTriggers_;
+    std::uint64_t lastPortalGeneration_ = 0, lastTrayGeneration_ = 0;
 };
 
 } // namespace

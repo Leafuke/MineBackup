@@ -405,8 +405,7 @@ void DoExportForSharing(Config tempConfig, wstring worldName, wstring worldPath,
 		if (RunInternalProcess(MakeInternalProcess(tempConfig.zipPath, std::move(arguments), worldPath,
 			tempConfig.useLowPriority))) {
 			BACKUP_INFO(L("LOG_EXPORT_SUCCESS"), wstring_to_utf8(outputPath).c_str());
-			(void)GetDesktopServices()->RevealInFolder(
-				filesystem::path(outputPath).parent_path(), filesystem::path(outputPath));
+			TaskCoordinator::Instance().PostEvent({L"desktop-reveal", outputPath});
 		}
 		else {
 			BACKUP_ERROR(L("LOG_EXPORT_FAILED"));

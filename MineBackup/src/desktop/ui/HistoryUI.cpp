@@ -511,7 +511,7 @@ void ShowHistoryWindow(int requestedConfigIndex,
 			ImGui::SeparatorText(L("HISTORY_COMMON_ACTIONS"));
 			ImGui::BeginDisabled(!localFile);
 			if (ImGui::Button(L("HISTORY_BUTTON_OPEN_FOLDER"))) {
-				(void)GetDesktopServices()->RevealInFolder(backupPath.parent_path(), backupPath);
+				(void)GetDesktopServices()->BeginRevealInFolder(backupPath.parent_path(), backupPath);
 			}
 			ImGui::EndDisabled();
 			SameLineFits(selectedEntry->isImportant

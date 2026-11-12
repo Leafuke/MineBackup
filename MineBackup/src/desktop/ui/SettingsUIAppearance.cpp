@@ -145,7 +145,7 @@ void DrawAppearanceSettings(Config& cfg) {
 		if (AppearanceState().theme == static_cast<int>(ThemeId::Custom) && !filesystem::exists(customThemePath)) {
 			ImGuiTheme::WriteDefaultCustomTheme(customThemePath, AppearanceState().userScale);
 			ApplyTheme();
-			(void)GetDesktopServices()->OpenFolder(customThemePath);
+			(void)GetDesktopServices()->BeginOpenFolder(customThemePath);
 		}
 		else {
 			ApplyTheme();
@@ -215,7 +215,7 @@ void DrawAppearanceSettings(Config& cfg) {
 			if (!filesystem::exists(customThemePath)) {
 				ImGuiTheme::WriteDefaultCustomTheme(customThemePath, AppearanceState().userScale);
 			}
-			(void)GetDesktopServices()->OpenFolder(customThemePath);
+			(void)GetDesktopServices()->BeginOpenFolder(customThemePath);
 		}
 		ImGui::SameLine();
 		if (ImGui::Button(L("CUSTOM_THEME_RELOAD"))) ApplyTheme();

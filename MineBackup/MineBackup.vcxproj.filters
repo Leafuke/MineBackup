@@ -384,6 +384,12 @@
     <ClCompile Include="src\desktop\platform\Platform_win.cpp">
       <Filter>src\desktop\platform</Filter>
     </ClCompile>
+    <ClCompile Include="src\desktop\platform\DesktopIntegrationState.cpp">
+      <Filter>src\desktop\platform</Filter>
+    </ClCompile>
+    <ClCompile Include="src\desktop\platform\DesktopRestart.cpp">
+      <Filter>src\desktop\platform</Filter>
+    </ClCompile>
     <ClCompile Include="src\desktop\platform\NativeDesktopServices.cpp">
       <Filter>src\desktop\platform</Filter>
     </ClCompile>
@@ -801,6 +807,12 @@
       <Filter>src\infra\platform</Filter>
     </ClInclude>
     <ClInclude Include="src\desktop\platform\DesktopServices.h">
+      <Filter>src\desktop\platform</Filter>
+    </ClInclude>
+    <ClInclude Include="src\desktop\platform\DesktopIntegrationState.h">
+      <Filter>src\desktop\platform</Filter>
+    </ClInclude>
+    <ClInclude Include="src\desktop\platform\DesktopRestart.h">
       <Filter>src\desktop\platform</Filter>
     </ClInclude>
     <ClInclude Include="src\desktop\platform\NativeDesktopServices.h">

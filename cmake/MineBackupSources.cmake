@@ -126,6 +126,8 @@ set(MINEBACKUP_APPLICATION_SOURCES
     ${MINEBACKUP_SRC_DIR}/desktop/adapters/KnotLinkService.cpp
     ${MINEBACKUP_SRC_DIR}/desktop/adapters/i18n.cpp
 	${MINEBACKUP_SRC_DIR}/desktop/adapters/DesktopServices.cpp
+    ${MINEBACKUP_SRC_DIR}/desktop/platform/DesktopIntegrationState.cpp
+    ${MINEBACKUP_SRC_DIR}/desktop/platform/DesktopRestart.cpp
 )
 
 set(MINEBACKUP_UI_SOURCES
@@ -324,6 +326,8 @@ set(MINEBACKUP_DESKTOP_HEADERS
     ${MINEBACKUP_SRC_DIR}/desktop/platform/LinuxDesktopPortal.h
     ${MINEBACKUP_SRC_DIR}/desktop/platform/MacDesktopBridge.h
     ${MINEBACKUP_SRC_DIR}/desktop/platform/NativeDesktopServices.h
+    ${MINEBACKUP_SRC_DIR}/desktop/platform/DesktopIntegrationState.h
+    ${MINEBACKUP_SRC_DIR}/desktop/platform/DesktopRestart.h
     ${MINEBACKUP_SRC_DIR}/desktop/platform/Platform_linux.h
     ${MINEBACKUP_SRC_DIR}/desktop/platform/Platform_macos.h
     ${MINEBACKUP_SRC_DIR}/desktop/platform/Platform_win.h

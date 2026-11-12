@@ -99,6 +99,26 @@ void DrawDesktopCapabilitySummary() {
 		}
 	}
 	DrawCapability("CAP_WINDOW_ACTIVATION", capabilities.windowActivation);
+    auto desktop=GetDesktopServices();
+    ImGui::PushID("desktop-capability-refresh");
+    if(ImGui::SmallButton(L("BUTTON_RETRY"))) desktop->RefreshCapabilities();
+    ImGui::PopID();
+    ImGui::SeparatorText(L("HOTKEY_SETTINGS"));
+    for(const auto& binding:desktop->HotkeyStates()) {
+        const auto text=wstring_to_utf8(binding.trigger.empty()?binding.status.diagnostic:binding.trigger);
+        ImGui::TextWrapped("%s: %s",binding.id==1?L("BUTTON_BACKUP_SELECTED"):L("BUTTON_RESTORE_SELECTED"),text.c_str());
+    }
+    ImGui::PushID("desktop-shortcut-authorization");
+    if(desktop->HasPendingHotkeys()) {
+        ImGui::TextUnformatted(L("WAITING"));
+        if(ImGui::SmallButton(L("BUTTON_CANCEL"))) desktop->CancelRequest(desktop->PendingHotkeyRequest());
+    } else if(ImGui::SmallButton(L("BUTTON_RETRY"))) {
+        (void)desktop->BeginConfigureHotkeys({
+            {1,SettingsState().hotKeyBackupId,utf8_to_wstring(L("HOTKEY_BACKUP_DESCRIPTION"))},
+            {2,SettingsState().hotKeyRestoreId,utf8_to_wstring(L("HOTKEY_RESTORE_DESCRIPTION"))}},true);
+    }
+    ImGui::PopID();
+
 }
 
 bool IsNormalCategory(SettingsCategory category) {
@@ -183,8 +203,12 @@ void DrawRestartBanner() {
 	BeginUiCard("##RestartRequired");
 	ImGui::TextWrapped("%s", L("SETTINGS_RESTART_REQUIRED"));
 	if (ImGui::Button(L("SETTINGS_RESTART_NOW"))) {
-		g_settingsAutoSave.Flush([] { return SaveConfigs(); });
-		if (GetDesktopServices()->RestartApplication().IsAvailable()) g_appState.done = true;
+        (void)GetDesktopServices()->BeginRestart([] {
+            FlushUiConfigDraft();
+            const bool saved = SaveConfigs();
+            if (saved) g_settingsAutoSave.AcknowledgeSaved();
+            return saved;
+        });
 	}
 	ImGui::SameLine();
 	if (ImGui::Button(L("SETTINGS_RESTART_LATER"))) {

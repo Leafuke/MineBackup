@@ -8,6 +8,7 @@
 #include "Logging.h"
 #include "PortableConfigDocument.h"
 #include "DesktopPlatform.h"
+#include "DesktopServices.h"
 #include "Sha256.h"
 #include "i18n.h"
 #include "text_to_text.h"
@@ -25,6 +26,7 @@ using namespace std;
 namespace {
 	namespace EventType {
 		constexpr wchar_t TaskFailed[] = L"task-failed";
+		constexpr wchar_t DesktopReveal[] = L"desktop-reveal";
 		constexpr wchar_t AutoBackupFinished[] = L"auto-backup-finished";
 		constexpr wchar_t UpdateCheckComplete[] = L"update-check-complete";
 		constexpr wchar_t NoticeCheckComplete[] = L"notice-check-complete";
@@ -211,6 +213,11 @@ void ApplicationEventRouter::Dispatch(const vector<TaskEvent>& events) const {
 
 void ApplicationEventRouter::DispatchOne(const TaskEvent& event) const {
 	if (event.type == L"save-configs") { SaveConfigs(); return; }
+	if (event.type == EventType::DesktopReveal) {
+		const filesystem::path item(event.message);
+		(void)GetDesktopServices()->BeginRevealInFolder(item.parent_path(), item);
+		return;
+	}
 	if (event.type == EventType::TaskFailed) {
 		MB_LOG_ERROR(
 			minebackup::logging::LogCategory::Task,

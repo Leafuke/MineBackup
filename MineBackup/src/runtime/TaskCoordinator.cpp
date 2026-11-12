@@ -20,10 +20,12 @@ struct TaskCoordinator::Impl {
         wstring name;
         shared_ptr<atomic<bool>> done;
         jthread worker;
+        TaskKind kind = TaskKind::Business;
     };
 
     mutable mutex stateMutex;
     bool accepting = true;
+    bool restarting = false;
     vector<unique_ptr<TaskRecord>> tasks;
     map<wstring, shared_ptr<mutex>> resources;
     mutex eventMutex;
@@ -42,13 +44,13 @@ TaskCoordinator::~TaskCoordinator() {
     delete impl_;
 }
 
-bool TaskCoordinator::Submit(wstring name, vector<wstring> resourceKeys, TaskFunction function) {
+bool TaskCoordinator::Submit(wstring name, vector<wstring> resourceKeys, TaskFunction function, TaskKind kind) {
     if (!function) return false;
     sort(resourceKeys.begin(), resourceKeys.end());
     resourceKeys.erase(unique(resourceKeys.begin(), resourceKeys.end()), resourceKeys.end());
 
     lock_guard lock(impl_->stateMutex);
-    if (!impl_->accepting) return false;
+    if (!impl_->accepting || (impl_->restarting && kind == TaskKind::Business)) return false;
     impl_->tasks.erase(remove_if(impl_->tasks.begin(), impl_->tasks.end(), [](const auto& task) {
         return task->done->load();
     }), impl_->tasks.end());
@@ -62,6 +64,7 @@ bool TaskCoordinator::Submit(wstring name, vector<wstring> resourceKeys, TaskFun
 
     auto record = make_unique<Impl::TaskRecord>();
     record->name = std::move(name);
+    record->kind = kind;
     record->done = make_shared<atomic<bool>>(false);
     const auto taskName = record->name;
     record->worker = jthread([this, taskName, locks = std::move(resourceMutexes),
@@ -152,6 +155,20 @@ bool TaskCoordinator::IsAcceptingTasks() const {
     if (!impl_) return false;
     lock_guard lock(impl_->stateMutex);
     return impl_->accepting;
+}
+
+bool TaskCoordinator::TryBeginRestart() {
+    lock_guard lock(impl_->stateMutex);
+    if (!impl_->accepting || impl_->restarting) return false;
+    for (const auto& task : impl_->tasks)
+        if (task->kind == TaskKind::Business && !task->done->load()) return false;
+    impl_->restarting = true;
+    return true;
+}
+
+void TaskCoordinator::CancelRestart() {
+    lock_guard lock(impl_->stateMutex);
+    impl_->restarting = false;
 }
 
 size_t TaskCoordinator::ActiveTaskCount() const {
