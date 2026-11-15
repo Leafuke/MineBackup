@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "RestorePreservedPaths.h"
 #include "text_to_text.h"
 
@@ -18,26 +19,26 @@ wstring Fold(wstring s) {
     transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return towlower(c); });
     return s;
 }
-wstring Relative(const filesystem::path& path, const filesystem::path& root) {
+wstring Relative(const NativeFs::path& path, const NativeFs::path& root) {
     const auto relative = path.lexically_relative(root).generic_u8string();
     return utf8_to_wstring(string(relative.begin(), relative.end()));
 }
-using Inventory = map<wstring, filesystem::path>;
-Inventory Inspect(const filesystem::path& root, stop_token token, Inventory& directories) {
+using Inventory = map<wstring, NativeFs::path>;
+Inventory Inspect(const NativeFs::path& root, stop_token token, Inventory& directories) {
     Inventory files;
     set<wstring> entries;
-    if (filesystem::is_symlink(filesystem::symlink_status(root)))
+    if (NativeFs::is_symlink(NativeFs::symlink_status(root)))
         throw runtime_error("Preservation root is a symbolic link.");
-    for (const auto& entry : filesystem::recursive_directory_iterator(root)) {
+    for (const auto& entry : NativeFs::recursive_directory_iterator(root)) {
         if (token.stop_requested()) throw runtime_error("Preservation cancelled.");
         auto status = entry.symlink_status();
-        if (filesystem::is_symlink(status))
+        if (NativeFs::is_symlink(status))
             throw runtime_error("Preservation does not accept symbolic links.");
         const auto name = Fold(Relative(entry.path(), root));
         if (!entries.insert(name).second) throw runtime_error("Case-ambiguous world paths.");
         if (entries.size() > 1000000) throw runtime_error("World inventory exceeds safety limit.");
-        if (filesystem::is_directory(status)) { directories.emplace(name, entry.path()); continue; }
-        if (!filesystem::is_regular_file(status))
+        if (NativeFs::is_directory(status)) { directories.emplace(name, entry.path()); continue; }
+        if (!NativeFs::is_regular_file(status))
             throw runtime_error("Preservation does not accept special files.");
         if (!files.emplace(name, entry.path()).second)
             throw runtime_error("Case-ambiguous world paths.");
@@ -50,12 +51,12 @@ wstring Trim(wstring value) {
     if (begin == wstring::npos) return {};
     return value.substr(begin, value.find_last_not_of(L" \t\r\n") - begin + 1);
 }
-filesystem::path ResolveLevel(const Inventory& files, const filesystem::path& root) {
+NativeFs::path ResolveLevel(const Inventory& files, const NativeFs::path& root) {
     if (const auto properties = files.find(L"server.properties"); properties != files.end()) {
-        const auto size = filesystem::file_size(properties->second);
+        const auto size = NativeFs::file_size(properties->second);
         if (size > 1024u * 1024u) throw runtime_error("Server properties exceeds the preservation limit.");
         string bytes(static_cast<size_t>(size), '\0');
-        ifstream stream(properties->second, ios::binary);
+        NativeFs::ifstream stream(properties->second, ios::binary);
         if (!stream || !stream.read(bytes.data(), static_cast<streamsize>(size))
             || stream.peek() != char_traits<char>::eof())
             throw runtime_error("Server properties could not be read consistently.");
@@ -88,7 +89,7 @@ filesystem::path ResolveLevel(const Inventory& files, const filesystem::path& ro
 #endif
         return level->second;
     }
-    optional<filesystem::path> level;
+    optional<NativeFs::path> level;
     for (const auto& [name, path] : files) {
         if (name != L"level.dat" && !name.ends_with(L"/level.dat")) continue;
         if (level) throw runtime_error("Preservation requires one managed Minecraft world.");
@@ -142,7 +143,7 @@ bool Normalize(const vector<wstring>& input, vector<wstring>& output, string& er
     return true;
 }
 
-bool Apply(const filesystem::path& current, const filesystem::path& staging,
+bool Apply(const NativeFs::path& current, const NativeFs::path& staging,
     const vector<wstring>& input, string& error, stop_token token, RestoreTree::Inventory* expectedTree) {
     vector<wstring> selectors;
     if (!Normalize(input, selectors, error)) return false;
@@ -159,17 +160,17 @@ bool Apply(const filesystem::path& current, const filesystem::path& staging,
         if (sourceLevel != targetLevel) throw runtime_error("Target and current server world roots conflict.");
         const auto prefix = Fold(sourceLevel.substr(0, sourceLevel.size() - 9));
         for (auto& selector : selectors) selector = prefix + Fold(selector);
-        struct File { filesystem::path relative; string bytes; };
+        struct File { NativeFs::path relative; string bytes; };
         vector<File> files;
-        vector<filesystem::path> deletes;
+        vector<NativeFs::path> deletes;
         size_t bytes = 0;
         for (const auto& [name, path] : source) {
             if (!Matches(selectors, name)) continue;
             if (token.stop_requested()) throw runtime_error("Preservation cancelled.");
-            const auto size = filesystem::file_size(path);
+            const auto size = NativeFs::file_size(path);
             if (size > ByteLimit - bytes) throw runtime_error("Preservation exceeds 64 MiB.");
             string content(static_cast<size_t>(size), '\0');
-            ifstream stream(path, ios::binary);
+            NativeFs::ifstream stream(path, ios::binary);
             if (!stream || (size && !stream.read(content.data(), static_cast<streamsize>(size)))
                 || stream.peek() != char_traits<char>::eof())
                 throw runtime_error("Preserved file could not be frozen consistently.");
@@ -191,7 +192,7 @@ bool Apply(const filesystem::path& current, const filesystem::path& staging,
             if (Matches(selectors, name) && !source.contains(name)) ++absent;
         }
         if (files.size() + absent > FileLimit) throw runtime_error("Preservation exceeds 4096 files.");
-        vector<filesystem::path> removeDirectories, createDirectories;
+        vector<NativeFs::path> removeDirectories, createDirectories;
         for (const auto& [name, path] : targetDirectories)
             if (Matches(selectors, name + L"/")) removeDirectories.push_back(path);
         for (const auto& [name, path] : sourceDirectories)
@@ -202,7 +203,7 @@ bool Apply(const filesystem::path& current, const filesystem::path& staging,
             return distance(a.begin(), a.end()) > distance(b.begin(), b.end());
         });
         if (expectedTree) {
-            vector<filesystem::path> removed;
+            vector<NativeFs::path> removed;
             vector<ArchiveMember> installed;
             for (const auto& path : deletes) removed.push_back(path.lexically_relative(staging));
             for (const auto& path : removeDirectories) removed.push_back(path.lexically_relative(staging));
@@ -214,21 +215,21 @@ bool Apply(const filesystem::path& current, const filesystem::path& staging,
         // Everything has been read and checked before staging changes begin.
         for (const auto& path : deletes) {
             if (token.stop_requested()) throw runtime_error("Preservation cancelled.");
-            filesystem::remove(path);
+            NativeFs::remove(path);
         }
         for (const auto& path : removeDirectories) {
             if (token.stop_requested()) throw runtime_error("Preservation cancelled.");
-            filesystem::remove(path); // Files and deeper selected directories were removed first.
+            NativeFs::remove(path); // Files and deeper selected directories were removed first.
         }
         for (const auto& relative : createDirectories) {
             if (token.stop_requested()) throw runtime_error("Preservation cancelled.");
-            filesystem::create_directories(staging / relative);
+            NativeFs::create_directories(staging / relative);
         }
         for (const auto& file : files) {
             if (token.stop_requested()) throw runtime_error("Preservation cancelled.");
             auto destination = staging / file.relative;
-            filesystem::create_directories(destination.parent_path());
-            ofstream stream(destination, ios::binary | ios::trunc);
+            NativeFs::create_directories(destination.parent_path());
+            NativeFs::ofstream stream(destination, ios::binary | ios::trunc);
             if (!stream || !stream.write(file.bytes.data(), static_cast<streamsize>(file.bytes.size())))
                 throw runtime_error("Could not stage preserved file.");
             stream.close();

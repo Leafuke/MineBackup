@@ -1,3 +1,5 @@
+#include "NativePath.h"
+#include "DesktopFeatures.h"
 #include "BackupManager.h"
 
 #include "AppPaths.h"
@@ -74,6 +76,7 @@ BackupResult RunDesktopBackup(
 	stop_token stopToken,
 	BackupExecutionOptions options,
 	const BackupRequest* operationOverrides) {
+    DesktopTaskNotice notice(L"backup",folder.desc.empty()?folder.name:folder.desc,options.deferRetention);
     // Include the archive and terminal event, not only the save handshake.
     // Recursive acquisition permits a restore's preflight safety backup.
     lock_guard conversation(minebackup::knotlink::KnotLinkService::ModConversationMutex());
@@ -115,7 +118,7 @@ BackupResult RunDesktopBackup(
 			value.world.relativePath,
 			value.sourcePath.wstring());
 	};
-	dependencies.isFileLocked = [](const filesystem::path& path) {
+	dependencies.isFileLocked = [](const NativeFs::path& path) {
 		return IsFileLocked(path.wstring());
 	};
 	dependencies.hotBackup = make_shared<CallbackHotBackupBridge>(PrepareDesktopHotBackup);
@@ -170,7 +173,9 @@ BackupResult RunDesktopBackup(
 	});
 
 	BackupService service(std::move(dependencies));
-	return service.Run(request, stopToken, options);
+	auto result=service.Run(request, stopToken, options);
+    notice.Finish(result.code);
+    return result;
 }
 
 BackupOutcome DoBackup(const MyFolder& folder, const wstring& comment) {

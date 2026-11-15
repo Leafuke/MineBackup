@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "SettingsUIPrivate.h"
 
 #include "ApplicationActions.h"
@@ -155,13 +156,12 @@ static void DrawResponsivePathField(
 	const char* browseTooltipKey) {
 	const UiMetrics metrics = GetUiMetrics();
 	ImGui::TextUnformatted(L(labelKey));
-	char buffer[512];
-	strncpy_s(buffer, wstring_to_utf8(value).c_str(), sizeof(buffer));
+	auto buffer=MakePathInputBuffer(value);
 	const float browseWidth = metrics.Em(2.5f);
 	ImGui::SetNextItemWidth((std::max)(metrics.Em(6.0f),
 		ImGui::GetContentRegionAvail().x - browseWidth - metrics.spacingX));
-	if (ImGui::InputText(id, buffer, sizeof(buffer))) {
-		value = utf8_to_wstring(buffer);
+	if (ImGui::InputText(id, buffer.data(), buffer.size())) {
+		value = utf8_to_wstring(buffer.data());
 	}
 	ImGui::SameLine();
 	const string browseId = string("...##Browse") + id;
@@ -178,7 +178,7 @@ static void DrawResponsivePathField(
 		return;
 	}
 	error_code error;
-	const bool exists = filesystem::exists(value, error) && !error;
+	const bool exists = NativeFs::exists(value, error) && !error;
 	ImGui::TextColored(exists
 		? ThemePalette::GetStatusColor(ThemePalette::StatusColor::Success)
 		: ThemePalette::GetStatusColor(ThemePalette::StatusColor::Warning),
@@ -242,14 +242,14 @@ void DrawPathSettings(Config& cfg) {
 	}
 	if (cfg.pendingLocalBinding) {
 		error_code bindingError;
-		const filesystem::path saveRoot = cfg.saveRoot;
-		const filesystem::path backupRoot = cfg.backupPath;
-		const bool saveRootValid = saveRoot.is_absolute() && filesystem::is_directory(saveRoot, bindingError) && !bindingError;
+		const NativeFs::path saveRoot = cfg.saveRoot;
+		const NativeFs::path backupRoot = cfg.backupPath;
+		const bool saveRootValid = saveRoot.is_absolute() && NativeFs::is_directory(saveRoot, bindingError) && !bindingError;
 		bindingError.clear();
-		bool backupRootValid = backupRoot.is_absolute() && filesystem::is_directory(backupRoot, bindingError) && !bindingError;
+		bool backupRootValid = backupRoot.is_absolute() && NativeFs::is_directory(backupRoot, bindingError) && !bindingError;
 		if (!backupRootValid && backupRoot.is_absolute() && !backupRoot.parent_path().empty()) {
 			bindingError.clear();
-			backupRootValid = filesystem::is_directory(backupRoot.parent_path(), bindingError) && !bindingError;
+			backupRootValid = NativeFs::is_directory(backupRoot.parent_path(), bindingError) && !bindingError;
 		}
 		const bool canCompleteBinding = saveRootValid && backupRootValid && !cfg.zipPath.empty();
 		ImGui::BeginDisabled(!canCompleteBinding);
@@ -369,8 +369,7 @@ void DrawWorldEditSettings(Config& cfg) {
 
 	ImGui::Checkbox(L("ENABLE_WE_INTEGRATION"), &cfg.enableWEIntegration);
 
-	char weSnapshotPathBuf[256];
-	strncpy_s(weSnapshotPathBuf, wstring_to_utf8(cfg.weSnapshotPath).c_str(), sizeof(weSnapshotPathBuf));
+	auto weSnapshotPathBuf=MakePathInputBuffer(cfg.weSnapshotPath);
 	ImGui::Text("%s", L("WE_SNAPSHOT_PATH_LABEL"));
 	if (ImGui::Button(L("BUTTON_SELECT_WE_SNAPSHOT_DIR"))) {
 		wstring sel = GetDesktopServices()->SelectFolder().path.wstring();
@@ -380,8 +379,8 @@ void DrawWorldEditSettings(Config& cfg) {
 	}
 	ImGui::SameLine();
 	ImGui::SetNextItemWidth(-1);
-	if (ImGui::InputText("##WESnapshotPath", weSnapshotPathBuf, 256)) {
-		cfg.weSnapshotPath = utf8_to_wstring(weSnapshotPathBuf);
+	if (ImGui::InputText("##WESnapshotPath", weSnapshotPathBuf.data(), weSnapshotPathBuf.size())) {
+		cfg.weSnapshotPath = utf8_to_wstring(weSnapshotPathBuf.data());
 	}
 	if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("TIP_WE_SNAPSHOT_PATH"));
 
@@ -394,8 +393,8 @@ void DrawWorldEditSettings(Config& cfg) {
 void DrawWorldManagement(Config& cfg) {
 	if (ImGui::Button(L("BUTTON_SCAN_SAVES"))) {
 		cfg.worlds.clear();
-		if (filesystem::exists(cfg.saveRoot))
-			for (auto& e : filesystem::directory_iterator(cfg.saveRoot))
+		if (NativeFs::exists(cfg.saveRoot))
+			for (auto& e : NativeFs::directory_iterator(cfg.saveRoot))
 				if (e.is_directory())
 					cfg.worlds.push_back({ e.path().filename().wstring(), L"" });
 	}

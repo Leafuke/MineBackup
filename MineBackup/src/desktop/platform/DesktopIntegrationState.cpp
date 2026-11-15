@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "DesktopIntegrationState.h"
 #include "AtomicFileWriter.h"
 #include "text_to_text.h"
@@ -45,18 +46,18 @@ CapabilityStatus ApplyDesktopHotkeys(std::map<int, int> &effective,
                                 L"binding; recovery of previous bindings was attempted.");
 }
 
-DesktopIntegrationState::DesktopIntegrationState(std::filesystem::path file) : file_(std::move(file))
+DesktopIntegrationState::DesktopIntegrationState(NativeFs::path file) : file_(std::move(file))
 {
     if (file_.empty())
         return;
     try
     {
         std::error_code error;
-        if (!std::filesystem::exists(file_, error) && !error)
+        if (!NativeFs::exists(file_, error) && !error)
             return;
-        if (error || std::filesystem::file_size(file_) > 65536)
+        if (error || NativeFs::file_size(file_) > 65536)
             throw std::runtime_error("Invalid desktop state file");
-        std::ifstream input(file_, std::ios::binary);
+        NativeFs::ifstream input(file_, std::ios::binary);
         auto data = nlohmann::json::parse(input);
         if (data.at("schemaVersion") != 1)
             throw std::runtime_error("Unknown desktop state version");

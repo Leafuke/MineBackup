@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "LegacyLocationMigration.h"
 
 #include "AtomicFileWriter.h"
@@ -14,28 +15,28 @@ using namespace std;
 
 namespace {
 
-bool IsUntrustedLink(const filesystem::path& path) {
+bool IsUntrustedLink(const NativeFs::path& path) {
     error_code error;
 #ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(path.c_str());
+    const DWORD attributes = GetFileAttributesW(NativePath::Io(path).c_str());
     return attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 #else
-    return filesystem::is_symlink(filesystem::symlink_status(path, error)) || error;
+    return NativeFs::is_symlink(NativeFs::symlink_status(path, error)) || error;
 #endif
 }
 
-bool ReadBounded(const filesystem::path& path, uintmax_t maximumBytes, string& content, wstring& error) {
+bool ReadBounded(const NativeFs::path& path, uintmax_t maximumBytes, string& content, wstring& error) {
     error_code fileError;
-    if (!filesystem::is_regular_file(path, fileError) || fileError || IsUntrustedLink(path)) {
+    if (!NativeFs::is_regular_file(path, fileError) || fileError || IsUntrustedLink(path)) {
         error = L"A legacy source file is missing, inaccessible, or linked.";
         return false;
     }
-    const auto size = filesystem::file_size(path, fileError);
+    const auto size = NativeFs::file_size(path, fileError);
     if (fileError || size > maximumBytes) {
         error = L"A legacy source file exceeds its safety limit.";
         return false;
     }
-    ifstream input(path, ios::binary);
+    NativeFs::ifstream input(path, ios::binary);
     content.assign(istreambuf_iterator<char>(input), istreambuf_iterator<char>());
     if (!input.good() && !input.eof()) {
         error = L"A legacy source file could not be read completely.";
@@ -48,16 +49,16 @@ bool ReadBounded(const filesystem::path& path, uintmax_t maximumBytes, string& c
 
 LegacyLocationMigrationResult ImportLegacyLocation(
     const LegacyLocationCandidate& source,
-    const filesystem::path& targetConfigFile,
-    const filesystem::path& targetHistoryFile) {
+    const NativeFs::path& targetConfigFile,
+    const NativeFs::path& targetHistoryFile) {
     LegacyLocationMigrationResult result;
     error_code error;
-    const bool configTargetExists = filesystem::exists(targetConfigFile, error);
+    const bool configTargetExists = NativeFs::exists(targetConfigFile, error);
     if (error) {
         result.error = L"The target configuration location could not be inspected safely.";
         return result;
     }
-    const bool historyTargetExists = filesystem::exists(targetHistoryFile, error);
+    const bool historyTargetExists = NativeFs::exists(targetHistoryFile, error);
     if (error) {
         result.error = L"The target history location could not be inspected safely.";
         return result;
@@ -101,7 +102,7 @@ LegacyLocationMigrationResult ImportLegacyLocation(
     }
     const auto configWrite = AtomicFileWriter::WriteText(targetConfigFile, config, options);
     if (!configWrite.success) {
-        if (historyWritten) filesystem::remove(targetHistoryFile, error);
+        if (historyWritten) NativeFs::remove(targetHistoryFile, error);
         result.error = configWrite.error;
         return result;
     }

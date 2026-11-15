@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "CliArguments.h"
 
 #include "text_to_text.h"
@@ -75,7 +76,7 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 				AddParseError(result, "cli.argument.missing_value", "--data-dir requires a path.");
 				return result;
 			}
-			result.options.dataDirectory = filesystem::path(arguments[index]);
+			result.options.dataDirectory = NativeFs::path(arguments[index]);
 			continue;
 		}
 		if (argument == L"--log-level") {
@@ -130,7 +131,7 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 				AddParseError(result, "cli.argument.missing_value", "--backup requires an archive file.");
 				return result;
 			}
-			result.options.backupPath = filesystem::path(arguments[index]);
+			result.options.backupPath = NativeFs::path(arguments[index]);
 			continue;
 		}
 		if (argument == L"--mode") {
@@ -151,7 +152,7 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 				AddParseError(result, "cli.argument.missing_value", "--file requires a manifest path.");
 				return result;
 			}
-			result.options.filePath = filesystem::path(arguments[index]);
+			result.options.filePath = NativeFs::path(arguments[index]);
 			continue;
 		}
 		if (argument == L"--output") {
@@ -159,7 +160,7 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 				AddParseError(result, "cli.argument.missing_value", "--output requires a path.");
 				return result;
 			}
-			result.options.outputPath = filesystem::path(arguments[index]);
+			result.options.outputPath = NativeFs::path(arguments[index]);
 			continue;
 		}
 		if (!argument.empty() && argument.front() == L'-') {

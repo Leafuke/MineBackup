@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProfileConfigCatalog.h"
 #include "ConfigIniCodec.h"
 #include "ProfileTransaction.h"
@@ -22,14 +23,14 @@ const Config* ProfileConfigCatalog::FindConfig(const wstring& configId) const {
 }
 
 ProfileCatalogLoadResult ProfileConfigCatalogLoader::Load(
-	const filesystem::path& configFile) {
+	const NativeFs::path& configFile) {
 	ProfileCatalogLoadResult result;
     if (!ProfileTransaction::Inspect(configFile, result.diagnostics)) {
         result.status = ProfileCatalogStatus::Invalid;
         return result;
     }
 
-	ifstream input(configFile, ios::binary);
+	NativeFs::ifstream input(configFile, ios::binary);
 	if (!input.is_open()) {
 		result.status = ProfileCatalogStatus::Missing;
 		result.diagnostics.push_back({"profile.config.missing", DiagnosticSeverity::Error, wstring_to_utf8(configFile.wstring())});

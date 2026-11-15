@@ -93,6 +93,7 @@ struct AppSettingsState {
 	bool safeDelete = true;
 	bool checkForUpdates = true;
 	bool receiveNotices = true;
+    bool desktopTaskNotifications = true;
 	bool stopAutoBackupOnExit = false;
 	bool runOnStartup = false;
 	bool silentStartupToTray = false;

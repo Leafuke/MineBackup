@@ -103,7 +103,7 @@ public:
 	DesktopPathResult SelectFolder() override {
 		return {capabilities.fileDialogs, selectedPath.parent_path(), false};
 	}
-	DesktopPathResult SelectSaveFile(const std::wstring&, const std::wstring&) override {
+	DesktopPathResult SelectSaveFile(const SaveFileOptions&) override {
 		return {capabilities.fileDialogs, selectedPath, false};
 	}
 	CapabilityStatus OpenUri(const std::wstring&) override { return capabilities.openUri; }

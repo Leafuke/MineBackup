@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "AppearanceRuntime.h"
 
 #include "AppPaths.h"
@@ -40,20 +41,20 @@ wstring GetDefaultUIFontPath() {
 		const wchar_t* cn_names[] = { L"msyh.ttc", L"msyh.ttf", L"msjh.ttc", L"msjh.ttf", L"SegoeUI.ttf", nullptr };
 		for (const wchar_t** fn = cn_names; *fn; ++fn) {
 			wstring p = fontsDir + *fn;
-			if (filesystem::exists(p)) return p;
+			if (NativeFs::exists(p)) return p;
 			if (!userFontsDir.empty()) {
 				p = userFontsDir + *fn;
-				if (filesystem::exists(p)) return p;
+				if (NativeFs::exists(p)) return p;
 			}
 		}
 	}
 	const wchar_t* en_names[] = { L"SegoeUI.ttf", L"segoeui.ttf", L"arial.ttf", nullptr };
 	for (const wchar_t** fn = en_names; *fn; ++fn) {
 		wstring p = fontsDir + *fn;
-		if (filesystem::exists(p)) return p;
+		if (NativeFs::exists(p)) return p;
 		if (!userFontsDir.empty()) {
 			p = userFontsDir + *fn;
-			if (filesystem::exists(p)) return p;
+			if (NativeFs::exists(p)) return p;
 		}
 	}
 	return L"";
@@ -86,7 +87,7 @@ wstring GetDefaultUIFontPath() {
 		};
 		for (const char** fn = cnFontNames; *fn; ++fn) {
 			wstring p = findFontPath(*fn);
-			if (!p.empty() && filesystem::exists(p)) return p;
+			if (!p.empty() && NativeFs::exists(p)) return p;
 		}
 	}
 	// 英文/默认字体
@@ -98,7 +99,7 @@ wstring GetDefaultUIFontPath() {
 	};
 	for (const char** fn = enFontNames; *fn; ++fn) {
 		wstring p = findFontPath(*fn);
-		if (!p.empty() && filesystem::exists(p)) return p;
+		if (!p.empty() && NativeFs::exists(p)) return p;
 	}
 	// 回退到硬编码路径
 	const wstring fallbacks[] = {
@@ -109,7 +110,7 @@ wstring GetDefaultUIFontPath() {
 		L"/Library/Fonts/Arial.ttf"
 	};
 	for (const auto& cand : fallbacks) {
-		if (filesystem::exists(cand)) return cand;
+		if (NativeFs::exists(cand)) return cand;
 	}
 
 	return L"";
@@ -126,7 +127,7 @@ wstring GetDefaultUIFontPath() {
 		if (result.status != ProcessStatus::Succeeded) return L"";
 		string output = result.standardOutput;
 		if (!output.empty() && output.back() == '\n') output.pop_back();
-		if (!output.empty() && filesystem::exists(output))
+		if (!output.empty() && NativeFs::exists(output))
 			return utf8_to_wstring(output);
 		return L"";
 	};
@@ -165,7 +166,7 @@ wstring GetDefaultUIFontPath() {
 		L"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 	};
 	for (const auto& cand : fallbacks) {
-		if (filesystem::exists(cand)) return cand;
+		if (NativeFs::exists(cand)) return cand;
 	}
 	return L"";
 #endif

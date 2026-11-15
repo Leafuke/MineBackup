@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "FileUse.h"
 #include "Platform_macos.h"
 #include "text_to_text.h"
@@ -19,7 +20,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 
 using namespace std;
-namespace fs = std::filesystem;
+namespace fs = NativeFs;
 
 void MessageBoxWin(const std::string& title, const std::string& message, int iconType) {
     MacShowAlert(title, message, iconType);
@@ -34,7 +35,7 @@ std::wstring SelectFolderDialog() {
 }
 
 std::wstring SelectSaveFileDialog(const std::wstring& defaultFileName, const std::wstring& filter) {
-    return MacSelectSaveFile(defaultFileName, filter).path.wstring();
+    return MacSelectSaveFile({defaultFileName,{},L""}).path.wstring();
 }
 
 std::wstring GetDocumentsPath() {
@@ -199,5 +200,5 @@ bool ConfirmMessageBox(const std::string& title, const std::string& message) {
 }
 
 bool IsFileLocked(const std::wstring& path) {
-    return !ProbeFileUse(std::filesystem::path(path)).IsFree();
+    return !ProbeFileUse(NativeFs::path(path)).IsFree();
 }

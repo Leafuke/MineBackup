@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "WizardSession.h"
 
 #include "ConfigFactory.h"
@@ -77,7 +78,7 @@ bool SetWizardInstanceSelected(
 
 void SetWizardDefaultBackupRoot(
 	WizardSession& session,
-	filesystem::path defaultBackupRoot) {
+	NativeFs::path defaultBackupRoot) {
 	defaultBackupRoot = defaultBackupRoot.lexically_normal();
 	if (session.defaultBackupRoot == defaultBackupRoot) return;
 	session.defaultBackupRoot = std::move(defaultBackupRoot);

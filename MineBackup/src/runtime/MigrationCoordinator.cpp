@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "MigrationCoordinator.h"
 
 #include "AtomicFileWriter.h"
@@ -32,7 +33,7 @@ MigrationUnitResult NotNeededUnit(const wstring& unitId) {
     return unit;
 }
 
-void PersistReport(const MigrationReport& report, const filesystem::path& path) {
+void PersistReport(const MigrationReport& report, const NativeFs::path& path) {
     if (path.empty()) return;
     nlohmann::json root;
     root["Version"] = "1.15-to-1.16";
@@ -61,10 +62,10 @@ bool TryMigrationStatus(int value, MigrationStatus& status) {
     return true;
 }
 
-MigrationReport LoadReport(const filesystem::path& path) {
+MigrationReport LoadReport(const NativeFs::path& path) {
     MigrationReport report;
     if (path.empty()) return report;
-    ifstream input(path, ios::binary);
+    NativeFs::ifstream input(path, ios::binary);
     if (!input.is_open()) return report;
     const auto root = nlohmann::json::parse(input, nullptr, false);
     if (root.is_discarded() || !root.is_object()
@@ -203,7 +204,7 @@ bool RetryMigration(const wstring& unitId) {
 
 void RecordUnit(const MigrationUnitResult& unit) {
     MigrationReport report;
-    filesystem::path reportPath;
+    NativeFs::path reportPath;
     {
         lock_guard<mutex> lock(g_mutex);
         MigrationUnitResult mergedUnit = unit;

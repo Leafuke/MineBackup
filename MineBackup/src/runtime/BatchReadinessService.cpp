@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "BatchReadinessService.h"
 
 #include "FolderRewindFormat.h"
@@ -20,7 +21,7 @@ void AddIssue(
 	ReadinessReport& report,
 	string code,
 	ReadinessSeverity severity,
-	filesystem::path path = {},
+	NativeFs::path path = {},
 	wstring detail = {}) {
 	report.issues.push_back({
 		std::move(code), severity, std::move(path), std::move(detail)});
@@ -32,7 +33,7 @@ bool HasBlocking(const ReadinessReport& report) {
 	});
 }
 
-bool IsSafeRelativeWorldPath(const filesystem::path& path) {
+bool IsSafeRelativeWorldPath(const NativeFs::path& path) {
 	if (path.empty() || path.is_absolute()) return false;
 	for (const auto& component : path) {
 		if (component == L".." || component == L".") return false;
@@ -46,22 +47,22 @@ wstring ErrorDetail(error_code error) {
 
 class BackupProbeCleanup {
 public:
-	filesystem::path probeFile;
-	vector<filesystem::path> createdDirectories;
+	NativeFs::path probeFile;
+	vector<NativeFs::path> createdDirectories;
 
 	~BackupProbeCleanup() {
 		error_code ignored;
-		if (!probeFile.empty()) filesystem::remove(probeFile, ignored);
+		if (!probeFile.empty()) NativeFs::remove(probeFile, ignored);
 		// 从目标向上逐级移除；remove 只会删除空目录，绝不触碰预先存在目录。
 		for (const auto& directory : createdDirectories) {
 			ignored.clear();
-			filesystem::remove(directory, ignored);
+			NativeFs::remove(directory, ignored);
 		}
 	}
 };
 
 BackupWriteProbeResult ProbeBackupDirectory(
-	const filesystem::path& requested,
+	const NativeFs::path& requested,
 	stop_token stopToken) {
 	BackupWriteProbeResult result;
 	if (stopToken.stop_requested()) {
@@ -70,8 +71,8 @@ BackupWriteProbeResult ProbeBackupDirectory(
 	}
 	BackupProbeCleanup cleanup;
 	error_code error;
-	filesystem::path cursor = requested;
-	while (!cursor.empty() && !filesystem::exists(cursor, error)) {
+	NativeFs::path cursor = requested;
+	while (!cursor.empty() && !NativeFs::exists(cursor, error)) {
 		if (error) {
 			result.detail = ErrorDetail(error);
 			return result;
@@ -85,13 +86,13 @@ BackupWriteProbeResult ProbeBackupDirectory(
 		result.detail = ErrorDetail(error);
 		return result;
 	}
-	if (filesystem::exists(requested, error)
-		&& (!filesystem::is_directory(requested, error) || error)) {
+	if (NativeFs::exists(requested, error)
+		&& (!NativeFs::is_directory(requested, error) || error)) {
 		result.detail = error ? ErrorDetail(error) : L"The backup target is not a directory.";
 		return result;
 	}
-	filesystem::create_directories(requested, error);
-	if (error || !filesystem::is_directory(requested, error)) {
+	NativeFs::create_directories(requested, error);
+	if (error || !NativeFs::is_directory(requested, error)) {
 		result.detail = error ? ErrorDetail(error) : L"The backup directory could not be created.";
 		return result;
 	}
@@ -103,7 +104,7 @@ BackupWriteProbeResult ProbeBackupDirectory(
 	cleanup.probeFile = requested
 		/ (L".minebackup-readiness-" + FolderRewindFormat::GenerateGuidString());
 	{
-		ofstream output(cleanup.probeFile, ios::binary | ios::trunc);
+		NativeFs::ofstream output(cleanup.probeFile, ios::binary | ios::trunc);
 		if (!output) {
 			result.detail = L"The backup directory rejected a write probe.";
 			return result;
@@ -120,7 +121,7 @@ BackupWriteProbeResult ProbeBackupDirectory(
 			return result;
 		}
 	}
-	filesystem::remove(cleanup.probeFile, error);
+	NativeFs::remove(cleanup.probeFile, error);
 	if (error) {
 		result.detail = L"The backup write probe could not be removed: " + ErrorDetail(error);
 		return result;
@@ -179,19 +180,19 @@ BatchReadinessResult BatchReadinessService::CheckBatch(
 		result.resolvedSevenZip = tool.executable;
 	}
 
-	set<wstring> existingSaveRoots;
-	set<wstring> existingBackupPaths;
+	vector<NativeFs::path> existingSaveRoots;
+	vector<NativeFs::path> existingBackupPaths;
 	for (const auto& [index, config] : existingConfigs) {
 		(void)index;
 		if (!config.saveRoot.empty()) {
-			existingSaveRoots.insert(PathIdentity::BuildPathIdentityKey(config.saveRoot));
+			existingSaveRoots.emplace_back(config.saveRoot);
 		}
 		if (!config.backupPath.empty()) {
-			existingBackupPaths.insert(PathIdentity::BuildPathIdentityKey(config.backupPath));
+			existingBackupPaths.emplace_back(config.backupPath);
 		}
 	}
-	set<wstring> batchSaveRoots;
-	set<wstring> batchBackupPaths;
+	vector<NativeFs::path> batchSaveRoots;
+	vector<NativeFs::path> batchBackupPaths;
 	map<int, Config> combinedConfigs = existingConfigs;
 	set<wstring> newConfigIds;
 	int syntheticIndex = -1;
@@ -202,36 +203,41 @@ BatchReadinessResult BatchReadinessService::CheckBatch(
 			return result;
 		}
 		const ConfigDraft& draft = drafts[draftIndex];
-		const filesystem::path saveRoot =
+		const NativeFs::path saveRoot =
 			PathIdentity::NormalizeExistingOrProspectivePath(draft.saveRoot);
 		error_code error;
-		if (draft.saveRoot.empty() || !filesystem::exists(saveRoot, error)) {
+		if (draft.saveRoot.empty() || !NativeFs::exists(saveRoot, error)) {
 			AddIssue(result.report, "source_missing", ReadinessSeverity::Blocking,
 				draft.saveRoot, ErrorDetail(error));
 		}
-		else if (!filesystem::is_directory(saveRoot, error) || error) {
+		else if (!NativeFs::is_directory(saveRoot, error) || error) {
 			AddIssue(result.report, "source_not_directory", ReadinessSeverity::Blocking,
 				draft.saveRoot, ErrorDetail(error));
 		}
 
-		const wstring saveKey = PathIdentity::BuildPathIdentityKey(saveRoot);
-		if (existingSaveRoots.contains(saveKey)) {
+		auto collides = [](const auto& paths,const NativeFs::path& candidate) {
+            return any_of(paths.begin(),paths.end(),[&](const auto& path) {
+                return PathIdentity::Compare(path,candidate,true).relation!=PathIdentity::Relation::Different;
+            });
+        };
+		if (collides(existingSaveRoots,saveRoot)) {
 			AddIssue(result.report, "source_already_configured", ReadinessSeverity::Blocking,
 				draft.saveRoot);
 		}
-		if (!batchSaveRoots.insert(saveKey).second) {
+		if (collides(batchSaveRoots,saveRoot)) {
 			AddIssue(result.report, "source_duplicate_in_batch", ReadinessSeverity::Blocking,
 				draft.saveRoot);
 		}
+        batchSaveRoots.push_back(saveRoot);
 
 		if (draft.worlds.empty()) {
 			AddIssue(result.report, "source_no_worlds", ReadinessSeverity::Blocking,
 				draft.saveRoot);
 		}
-		vector<filesystem::path> absoluteWorlds;
+		vector<NativeFs::path> absoluteWorlds;
 		for (const auto& [relativeValue, description] : draft.worlds) {
 			(void)description;
-			const filesystem::path relative(relativeValue);
+			const NativeFs::path relative(relativeValue);
 			if (!IsSafeRelativeWorldPath(relative)) {
 				AddIssue(result.report, "world_relative_path_unsafe", ReadinessSeverity::Blocking,
 					relative);
@@ -245,14 +251,14 @@ BatchReadinessResult BatchReadinessService::CheckBatch(
 				continue;
 			}
 			error.clear();
-			if (!filesystem::is_directory(world, error) || error) {
+			if (!NativeFs::is_directory(world, error) || error) {
 				AddIssue(result.report, "world_missing", ReadinessSeverity::Blocking,
 					world, ErrorDetail(error));
 				continue;
 			}
 			// 高级自定义文件夹不冒充 Minecraft 世界；仍执行目录、路径、写入和工具检查。
 			if (draft.edition != MinecraftEdition::Unknown
-				&& (!filesystem::is_regular_file(world / L"level.dat", error) || error)) {
+				&& (!NativeFs::is_regular_file(world / L"level.dat", error) || error)) {
 				AddIssue(result.report,
 					draft.edition == MinecraftEdition::Bedrock
 						? "bedrock_world_invalid" : "java_world_invalid",
@@ -260,7 +266,7 @@ BatchReadinessResult BatchReadinessService::CheckBatch(
 			}
 		}
 
-		const filesystem::path backupPath =
+		const NativeFs::path backupPath =
 			PathIdentity::NormalizeExistingOrProspectivePath(draft.backupPath);
 		if (draft.backupPath.empty() || !draft.backupPath.is_absolute()) {
 			AddIssue(result.report, "backup_path_not_absolute", ReadinessSeverity::Blocking,
@@ -268,17 +274,18 @@ BatchReadinessResult BatchReadinessService::CheckBatch(
 		}
 		else {
 			bool backupPathSafe = true;
-			const wstring backupKey = PathIdentity::BuildPathIdentityKey(backupPath);
-			if (existingBackupPaths.contains(backupKey)) {
+
+			if (collides(existingBackupPaths,backupPath)) {
 				AddIssue(result.report, "backup_path_existing_collision",
 					ReadinessSeverity::Blocking, backupPath);
 				backupPathSafe = false;
 			}
-			if (!batchBackupPaths.insert(backupKey).second) {
+			if (collides(batchBackupPaths,backupPath)) {
 				AddIssue(result.report, "backup_path_batch_collision",
 					ReadinessSeverity::Blocking, backupPath);
 				backupPathSafe = false;
 			}
+			batchBackupPaths.push_back(backupPath);
 			if (PathIdentity::IsEqualOrDescendant(backupPath, saveRoot)) {
 				AddIssue(result.report, "backup_inside_source", ReadinessSeverity::Blocking,
 					backupPath);

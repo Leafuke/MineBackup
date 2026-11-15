@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "GameSessionManager.h"
 #include "WorldListModel.h"
 
@@ -32,6 +33,6 @@ bool IsNarrowWorldListLayout(float availableWidth, float em) {
 std::pair<std::wstring, std::wstring> DisplayWorldTaskKey(const DisplayWorld& world) {
     MyFolder folder;
     folder.config = world.effectiveConfig;
-    folder.path = (std::filesystem::path(folder.config.saveRoot) / world.name).wstring();
+    folder.path = (NativeFs::path(folder.config.saveRoot) / world.name).wstring();
     return GameSessionWorldKey(folder);
 }

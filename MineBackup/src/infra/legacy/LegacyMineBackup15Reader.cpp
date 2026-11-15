@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "LegacyMineBackup15Reader.h"
 
 #include "FolderRewindHistoryStore.h"
@@ -24,12 +25,12 @@ void ReadStringArray(const nlohmann::json& root, const char* key, vector<wstring
 
 } // namespace
 
-bool IsLegacyHistoryFile(const filesystem::path& path) {
+bool IsLegacyHistoryFile(const NativeFs::path& path) {
 #if !MINEBACKUP_ENABLE_V15_MIGRATION
 	(void)path;
 	return false;
 #else
-	ifstream in(path, ios::binary);
+	NativeFs::ifstream in(path, ios::binary);
 	if (!in.is_open()) return false;
 	auto root = nlohmann::json::parse(in, nullptr, false);
 	if (!root.is_array()) return false;
@@ -40,12 +41,12 @@ bool IsLegacyHistoryFile(const filesystem::path& path) {
 #endif
 }
 
-bool ReadHistory(const filesystem::path& path, const map<int, Config>& configs, HistoryReadResult& result) {
+bool ReadHistory(const NativeFs::path& path, const map<int, Config>& configs, HistoryReadResult& result) {
 #if !MINEBACKUP_ENABLE_V15_MIGRATION
 	(void)path; (void)configs; (void)result;
 	return false;
 #else
-	ifstream in(path, ios::binary);
+	NativeFs::ifstream in(path, ios::binary);
 	if (!in.is_open()) return false;
 	auto root = nlohmann::json::parse(in, nullptr, false);
 	if (!root.is_array()) return false;
@@ -86,12 +87,12 @@ bool ReadHistory(const filesystem::path& path, const map<int, Config>& configs, 
 #endif
 }
 
-bool ReadMetadataSummary(const filesystem::path& metadataDir, MetadataSummary& summary, wstring& error) {
+bool ReadMetadataSummary(const NativeFs::path& metadataDir, MetadataSummary& summary, wstring& error) {
 #if !MINEBACKUP_ENABLE_V15_MIGRATION
 	(void)metadataDir; (void)summary; error = L"1.15 migration support is disabled.";
 	return false;
 #else
-	ifstream in(metadataDir / L"metadata.json", ios::binary);
+	NativeFs::ifstream in(metadataDir / L"metadata.json", ios::binary);
 	if (!in.is_open()) { error = L"metadata.json is unavailable."; return false; }
 	auto root = nlohmann::json::parse(in, nullptr, false);
 	if (!root.is_object()) { error = L"metadata.json is malformed."; return false; }
@@ -130,12 +131,12 @@ bool ReadMetadataSummary(const filesystem::path& metadataDir, MetadataSummary& s
 #endif
 }
 
-bool ReadChangeRecord(const filesystem::path& metadataDir, const wstring& archiveFileName, FolderRewindFormat::ChangeRecord& record, wstring& error) {
+bool ReadChangeRecord(const NativeFs::path& metadataDir, const wstring& archiveFileName, FolderRewindFormat::ChangeRecord& record, wstring& error) {
 #if !MINEBACKUP_ENABLE_V15_MIGRATION
 	(void)metadataDir; (void)archiveFileName; (void)record; error = L"1.15 migration support is disabled.";
 	return false;
 #else
-	ifstream in(metadataDir / (archiveFileName + L".json"), ios::binary);
+	NativeFs::ifstream in(metadataDir / (archiveFileName + L".json"), ios::binary);
 	if (!in.is_open()) { error = L"Legacy change record is unavailable."; return false; }
 	auto root = nlohmann::json::parse(in, nullptr, false);
 	if (!root.is_object()) { error = L"Legacy change record is malformed."; return false; }

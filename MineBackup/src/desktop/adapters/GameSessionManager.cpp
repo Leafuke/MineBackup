@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "RuntimeFileLock.h"
 #include "Broadcast.h"
 #include "KnotLinkService.h"
@@ -26,16 +27,16 @@ using namespace std;
 
 namespace {
 	optional<wstring> ResolveLatestManagedBackup(const MyFolder& world) {
-		const filesystem::path backupDirectory = JoinPath(world.config.backupPath, world.name);
+		const NativeFs::path backupDirectory = JoinPath(world.config.backupPath, world.name);
 		error_code ec;
-		if (!filesystem::is_directory(backupDirectory, ec) || ec) return nullopt;
+		if (!NativeFs::is_directory(backupDirectory, ec) || ec) return nullopt;
 
-		filesystem::path latest;
-		filesystem::file_time_type latestTime{};
-		for (filesystem::directory_iterator it(
-			backupDirectory, filesystem::directory_options::skip_permission_denied, ec), end;
+		NativeFs::path latest;
+		NativeFs::file_time_type latestTime{};
+		for (NativeFs::directory_iterator it(
+			backupDirectory, NativeFs::directory_options::skip_permission_denied, ec), end;
 			it != end && !ec; it.increment(ec)) {
-			const filesystem::path candidate = it->path();
+			const NativeFs::path candidate = it->path();
 			if (!it->is_regular_file(ec) || ec) continue;
 			const wstring fileName = candidate.filename().wstring();
 			if (!FolderRewindFormat::IsSmartBackupType(fileName)
@@ -56,7 +57,7 @@ namespace {
 	}
 }
 
-bool IsWorldOccupied(const filesystem::path& worldPath) {
+bool IsWorldOccupied(const NativeFs::path& worldPath) {
     return !ProbeRuntimeWorldUse(worldPath).IsFree();
 }
 
@@ -64,7 +65,7 @@ SessionWorldKey GameSessionWorldKey(const MyFolder& world) {
     return {world.config.configId, PathIdentity::BuildPathIdentityKey(world.path)};
 }
 vector<MyFolder> EnumerateOccupiedWorlds(const map<int, Config>& configs,
-    const function<bool(const filesystem::path&)>& occupied) {
+    const function<bool(const NativeFs::path&)>& occupied) {
     vector<MyFolder> result;
     for (const auto& [configIndex, config] : configs) {
         if (config.saveRoot.empty() || config.pendingLocalBinding) continue;

@@ -131,6 +131,14 @@ jobs:
           build/cross-restore/7zz a -y -t7z -m0=zstd \
             build/cross-restore/linux-zstd.7z build/cross-restore/linux.txt
 
+      - name: Create product-level portable chains
+        run: |
+          cp build/linux-x64/minebackup_restore_fixture_driver build/cross-restore/restore-driver
+          cp build/release/MineBackup-CLI-*-linux-x64.tar.gz build/cross-restore/cli-package.tar.gz
+          for method in LZMA2 zstd; do
+            build/cross-restore/restore-driver produce "build/cross-restore/product-$method" build/cross-restore/7zz "$method"
+          done
+
       - name: Upload Linux release candidates
         uses: actions/upload-artifact@v4
         with:

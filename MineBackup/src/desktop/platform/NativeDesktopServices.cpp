@@ -1,3 +1,7 @@
+#include "NativePath.h"
+#include "DesktopFeatures.h"
+#include "text_to_text.h"
+#include "i18n.h"
 #include "NativeDesktopServices.h"
 
 #include "DesktopPlatform.h"
@@ -15,6 +19,8 @@
 #ifdef _WIN32
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
+#include <shellapi.h>
+#include <shlobj.h>
 #endif
 
 #include <cstdlib>
@@ -25,7 +31,7 @@
 #include <vector>
 
 using namespace std;
-namespace fs = std::filesystem;
+namespace fs = NativeFs;
 
 namespace {
 
@@ -239,8 +245,8 @@ public:
             result.globalHotkeys = CapabilityStatus::Unavailable(
                 L"Global hotkeys are unavailable on the selected GLFW backend.");
         }
-        result.autostart =
-            CapabilityStatus::Unavailable(L"Desktop autostart integration is not implemented on Linux yet.");
+        result.autostart = context_.autostartAllowed && !LinuxAutostart::EntryPath().empty()
+            ? linuxAutostartStatus_ : CapabilityStatus::Unavailable(L"Login startup requires a default or portable Profile and an absolute XDG directory.");
 #endif
         result.windowActivation =
             context_.appWindow
@@ -552,16 +558,29 @@ public:
         return ReportSelection(SelectLinuxPathDialog(LinuxPathDialog::Folder));
 #endif
     }
-    DesktopPathResult SelectSaveFile(const wstring& name, const wstring& filter) override {
+    DesktopPathResult SelectSaveFile(const SaveFileOptions& requested) override {
+        auto options=requested;
+        for(;;) {
+            DesktopPathResult selected;
 #ifdef _WIN32
-        return ReportSelection(SelectWindowsPathDialog(
-            WindowsPathDialog::Save, name,
-            context_.appWindow ? glfwGetWin32Window(static_cast<GLFWwindow*>(context_.appWindow)) : nullptr));
+            selected=SelectWindowsPathDialog(WindowsPathDialog::Save,options.defaultName,
+                static_cast<HWND>(context_.messageWindow),&options);
 #elif defined(__APPLE__)
-        return ReportSelection(MacSelectSaveFile(name, filter));
+            selected=MacSelectSaveFile(options);
 #else
-        return ReportSelection(SelectLinuxPathDialog(LinuxPathDialog::Save, name));
+            selected=SelectLinuxPathDialog(LinuxPathDialog::Save,options.defaultName,&options);
 #endif
+            if(selected.cancelled || !selected.status.IsAvailable()) return ReportSelection(selected);
+            auto finalPath=selected.path;wstring error;
+            if(!ValidateSavePath(options,finalPath,error)) {
+                options.defaultName=selected.path.filename().wstring();
+                if(ConfirmMessageBox("MineBackup",wstring_to_utf8(error)+"\n"+L("SAVE_RETRY"))) continue;
+                return {CapabilityStatus::Ready(),{},true};
+            }
+            if(finalPath!=selected.path && NativeFs::exists(finalPath)
+                && !ConfirmMessageBox("MineBackup",L("SAVE_OVERWRITE"))) return {CapabilityStatus::Ready(),{},true};
+            selected.path=finalPath;return selected;
+        }
     }
 
     CapabilityStatus OpenUri(const wstring& uri) override {
@@ -573,8 +592,8 @@ public:
 #elif defined(__APPLE__)
         return MacOpenUri(uri);
 #else
-        ::OpenLinkInBrowser(uri);
-        return status;
+        return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",uri.c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32
+            ?status:CapabilityStatus::Failed(L"Windows could not open the requested URI.");
 #endif
     }
 
@@ -587,8 +606,8 @@ public:
 #elif defined(__APPLE__)
         return MacOpenFolder(folder);
 #else
-        ::OpenFolder(folder.wstring());
-        return status;
+        return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr,L"open",NativePath::Logical(folder).c_str(),nullptr,nullptr,SW_SHOWNORMAL))>32
+            ?status:CapabilityStatus::Failed(L"The shell could not open this folder. File I/O and shell path support may differ.");
 #endif
     }
 
@@ -599,8 +618,12 @@ public:
 #if defined(__linux__)
         return CapabilityStatus::Failed(L"Use the asynchronous desktop request interface.");
 #elif defined(_WIN32)
-        const wstring focus = item.empty() ? wstring() : L"/select,\"" + item.wstring() + L"\"";
-        ::OpenFolderWithFocus(folder.wstring(), focus);
+        PIDLIST_ABSOLUTE id=nullptr;
+        const auto selected=item.empty()?folder:item;
+        HRESULT result=SHParseDisplayName(NativePath::Logical(selected).c_str(),nullptr,&id,0,nullptr);
+        if(SUCCEEDED(result))result=SHOpenFolderAndSelectItems(id,0,nullptr,0);
+        if(id)CoTaskMemFree(id);
+        return SUCCEEDED(result)?status:CapabilityStatus::Failed(L"The shell could not reveal this path.");
 #elif defined(__APPLE__)
         return MacRevealInFolder(folder, item);
 #else
@@ -714,16 +737,25 @@ public:
         return MacSetAutostart(enabled);
 #else
         const auto status = Capabilities().autostart;
-        if (!status.IsAvailable()) return status;
+        if (status.state==CapabilityState::Unavailable) return status;
 #ifdef _WIN32
         return ConfigureWindowsAutostart(context_.executablePath, enabled);
 #else
-        (void)enabled;
-        return status;
+        auto result=LinuxAutostart::Update(LinuxAutostart::EntryPath(),LinuxAutostart::Executable(context_.executablePath),enabled,true);
+        linuxAutostartStatus_=result;cached_.autostart=result;return result;
 #endif
 #endif
     }
 
+    CapabilityStatus ReconcileAutostart(bool enabled) override {
+#ifdef __linux__
+        if(!context_.autostartAllowed) return Capabilities().autostart;
+        auto result=LinuxAutostart::Update(LinuxAutostart::EntryPath(),LinuxAutostart::Executable(context_.executablePath),enabled,false);
+        linuxAutostartStatus_=result;cached_.autostart=result;return result;
+#else
+        return SetAutostart(enabled);
+#endif
+    }
     CapabilityStatus OpenAutostartSettings() override {
 #ifdef __APPLE__
         return MacOpenAutostartSettings();
@@ -764,6 +796,7 @@ public:
     }
 
   private:
+    CapabilityStatus linuxAutostartStatus_=CapabilityStatus::Ready();
     NativeDesktopContext context_;
     DesktopIntegrationState policy_;
     PlatformCapabilities cached_;

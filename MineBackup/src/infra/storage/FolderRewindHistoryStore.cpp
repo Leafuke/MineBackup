@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "FolderRewindHistoryStore.h"
 
 #include "AtomicFileWriter.h"
@@ -138,7 +139,7 @@ int ResolveConfigIndexByConfigId(const map<int, Config>& configs, const wstring&
     return fallbackConfigIndex;
 }
 
-bool LoadHistoryFile(const filesystem::path& path, const map<int, Config>& configs, map<int, vector<HistoryEntry>>& outHistory) {
+bool LoadHistoryFile(const NativeFs::path& path, const map<int, Config>& configs, map<int, vector<HistoryEntry>>& outHistory) {
     HistoryByConfigId byConfigId;
     if (!LoadHistoryFileByConfigId(path, configs, byConfigId)) return false;
 
@@ -153,8 +154,8 @@ bool LoadHistoryFile(const filesystem::path& path, const map<int, Config>& confi
     return true;
 }
 
-bool LoadHistoryFileByConfigId(const filesystem::path& path, const map<int, Config>& configs, HistoryByConfigId& outHistory) {
-    ifstream in(path, ios::binary);
+bool LoadHistoryFileByConfigId(const NativeFs::path& path, const map<int, Config>& configs, HistoryByConfigId& outHistory) {
+    NativeFs::ifstream in(path, ios::binary);
     if (!in.is_open()) return false;
 
     const nlohmann::json root = nlohmann::json::parse(in, nullptr, false);
@@ -214,7 +215,7 @@ bool LoadHistoryFileByConfigId(const filesystem::path& path, const map<int, Conf
     return true;
 }
 
-bool SaveHistoryFile(const filesystem::path& path, const map<int, Config>& configs, const map<int, vector<HistoryEntry>>& history) {
+bool SaveHistoryFile(const NativeFs::path& path, const map<int, Config>& configs, const map<int, vector<HistoryEntry>>& history) {
     HistoryByConfigId byConfigId;
     for (const auto& historyPair : history) {
         const auto configIt = configs.find(historyPair.first);
@@ -247,7 +248,7 @@ string SerializeHistoryFileByConfigId(const map<int, Config>& configs, const His
 	return root.dump(2);
 }
 
-bool SaveHistoryFileByConfigId(const filesystem::path& path, const map<int, Config>& configs, const HistoryByConfigId& history) {
+bool SaveHistoryFileByConfigId(const NativeFs::path& path, const map<int, Config>& configs, const HistoryByConfigId& history) {
     return AtomicFileWriter::WriteText(path, SerializeHistoryFileByConfigId(configs, history)).success;
 }
 

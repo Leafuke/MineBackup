@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "FolderRewindMetadataStore.h"
 
 #include "AtomicFileWriter.h"
@@ -43,9 +44,9 @@ SaveResult FromAtomicWrite(AtomicFileWriter::WriteResult write) {
 }
 
 bool RestoreAtomicBackup(
-    const filesystem::path& target,
-    const filesystem::path& backup) {
-    ifstream input(backup, ios::binary);
+    const NativeFs::path& target,
+    const NativeFs::path& backup) {
+    NativeFs::ifstream input(backup, ios::binary);
     if (!input.is_open()) return false;
 
     AtomicFileWriter::WriteOptions options;
@@ -83,7 +84,7 @@ bool TryNormalizeRelativeEntry(const wstring& value, wstring& outValue) {
     outValue.clear();
     if (value.empty() || !HasSafeRawRelativeSegments(value)) return false;
 
-    filesystem::path raw(value);
+    NativeFs::path raw(value);
     if (raw.empty() || raw.is_absolute() || raw.has_root_name() || raw.has_root_directory()) return false;
 
     for (const auto& part : raw) {
@@ -94,7 +95,7 @@ bool TryNormalizeRelativeEntry(const wstring& value, wstring& outValue) {
     const wstring normalized = FolderRewindFormat::NormalizeRelativePath(raw);
     if (normalized.empty() || normalized == L"." || normalized == L"..") return false;
 
-    filesystem::path normalizedPath(normalized);
+    NativeFs::path normalizedPath(normalized);
     if (normalizedPath.is_absolute() || normalizedPath.has_root_name() || normalizedPath.has_root_directory()) return false;
 
     for (const auto& part : normalizedPath) {
@@ -518,30 +519,30 @@ private:
 
 } // namespace
 
-filesystem::path GetStatePath(const filesystem::path& metadataDir) {
+NativeFs::path GetStatePath(const NativeFs::path& metadataDir) {
     return metadataDir / FolderRewindFormat::kMetadataStateFileName;
 }
 
-filesystem::path GetRecordsDir(const filesystem::path& metadataDir) {
+NativeFs::path GetRecordsDir(const NativeFs::path& metadataDir) {
     return metadataDir / FolderRewindFormat::kMetadataRecordsDirName;
 }
 
-optional<filesystem::path> TryGetRecordPath(const filesystem::path& metadataDir, const wstring& archiveFileName) {
+optional<NativeFs::path> TryGetRecordPath(const NativeFs::path& metadataDir, const wstring& archiveFileName) {
     if (metadataDir.empty() || !FolderRewindFormat::IsSafeSinglePathSegment(archiveFileName)) return nullopt;
     return GetRecordsDir(metadataDir) / (archiveFileName + L".json");
 }
 
 bool ListRecordArchiveFileNames(
-    const filesystem::path& metadataDir,
+    const NativeFs::path& metadataDir,
     vector<wstring>& outArchiveFileNames) {
     outArchiveFileNames.clear();
     try {
-        const filesystem::path recordsDir = GetRecordsDir(metadataDir);
+        const NativeFs::path recordsDir = GetRecordsDir(metadataDir);
         if (recordsDir.empty()) return false;
 
         error_code error;
-        if (!filesystem::is_directory(recordsDir, error) || error) return false;
-        for (filesystem::directory_iterator iterator(recordsDir, error), end;
+        if (!NativeFs::is_directory(recordsDir, error) || error) return false;
+        for (NativeFs::directory_iterator iterator(recordsDir, error), end;
             !error && iterator != end; iterator.increment(error)) {
             const bool regularFile = iterator->is_regular_file(error);
             if (error) return false;
@@ -561,12 +562,12 @@ bool ListRecordArchiveFileNames(
     }
 }
 
-bool LoadState(const filesystem::path& metadataDir, FolderRewindFormat::MetadataState& outState) {
+bool LoadState(const NativeFs::path& metadataDir, FolderRewindFormat::MetadataState& outState) {
     try {
-        const filesystem::path statePath = GetStatePath(metadataDir);
-        if (statePath.empty() || !filesystem::exists(statePath)) return false;
+        const NativeFs::path statePath = GetStatePath(metadataDir);
+        if (statePath.empty() || !NativeFs::exists(statePath)) return false;
 
-        ifstream in(statePath, ios::binary);
+        NativeFs::ifstream in(statePath, ios::binary);
         if (!in.is_open()) return false;
 
         StateSaxHandler handler;
@@ -577,12 +578,12 @@ bool LoadState(const filesystem::path& metadataDir, FolderRewindFormat::Metadata
     }
 }
 
-bool LoadRecord(const filesystem::path& metadataDir, const wstring& archiveFileName, FolderRewindFormat::ChangeRecord& outRecord) {
+bool LoadRecord(const NativeFs::path& metadataDir, const wstring& archiveFileName, FolderRewindFormat::ChangeRecord& outRecord) {
     try {
         const auto recordPath = TryGetRecordPath(metadataDir, archiveFileName);
-        if (!recordPath || !filesystem::exists(*recordPath)) return false;
+        if (!recordPath || !NativeFs::exists(*recordPath)) return false;
 
-        ifstream in(*recordPath, ios::binary);
+        NativeFs::ifstream in(*recordPath, ios::binary);
         if (!in.is_open()) return false;
 
         RecordSaxHandler handler(archiveFileName);
@@ -593,12 +594,12 @@ bool LoadRecord(const filesystem::path& metadataDir, const wstring& archiveFileN
     }
 }
 
-LoadResult Load(const filesystem::path& metadataDir, const vector<wstring>& requestedArchiveFileNames) {
+LoadResult Load(const NativeFs::path& metadataDir, const vector<wstring>& requestedArchiveFileNames) {
     LoadResult result;
 
     try {
         error_code ec;
-        result.metadataExists = filesystem::exists(metadataDir, ec);
+        result.metadataExists = NativeFs::exists(metadataDir, ec);
         if (ec) {
             result.metadataExists = false;
             result.stateLoadFailed = true;
@@ -608,9 +609,9 @@ LoadResult Load(const filesystem::path& metadataDir, const vector<wstring>& requ
             return result;
         }
 
-        const filesystem::path statePath = GetStatePath(metadataDir);
+        const NativeFs::path statePath = GetStatePath(metadataDir);
         if (!statePath.empty()) {
-            result.stateFileExists = filesystem::exists(statePath, ec);
+            result.stateFileExists = NativeFs::exists(statePath, ec);
             if (ec) {
                 result.stateFileExists = false;
                 result.stateLoadFailed = true;
@@ -632,9 +633,9 @@ LoadResult Load(const filesystem::path& metadataDir, const vector<wstring>& requ
             result.stateMalformed = !result.stateLoaded;
         }
 
-        const filesystem::path recordsDir = GetRecordsDir(metadataDir);
+        const NativeFs::path recordsDir = GetRecordsDir(metadataDir);
         if (!recordsDir.empty()) {
-            result.recordsDirExists = filesystem::exists(recordsDir, ec);
+            result.recordsDirExists = NativeFs::exists(recordsDir, ec);
             if (ec) {
                 result.recordsDirExists = false;
                 result.recordLoadFailed = true;
@@ -661,7 +662,7 @@ LoadResult Load(const filesystem::path& metadataDir, const vector<wstring>& requ
         }
 
         if (requestedArchiveFileNames.empty() && result.recordsDirExists) {
-            for (const auto& entry : filesystem::directory_iterator(recordsDir, ec)) {
+            for (const auto& entry : NativeFs::directory_iterator(recordsDir, ec)) {
                 if (ec) break;
 
                 const bool isRegularFile = entry.is_regular_file(ec);
@@ -701,7 +702,7 @@ LoadResult Load(const filesystem::path& metadataDir, const vector<wstring>& requ
                 continue;
             }
 
-            const bool recordFileExists = filesystem::exists(*recordPath, ec);
+            const bool recordFileExists = NativeFs::exists(*recordPath, ec);
             if (ec) {
                 result.recordLoadFailed = true;
                 if (!requestedArchiveFileNames.empty()) {
@@ -739,11 +740,11 @@ LoadResult Load(const filesystem::path& metadataDir, const vector<wstring>& requ
 }
 
 SaveResult SaveStateDetailed(
-    const filesystem::path& metadataDir,
+    const NativeFs::path& metadataDir,
     const FolderRewindFormat::MetadataState& state) {
     try {
         error_code error;
-        filesystem::create_directories(metadataDir, error);
+        NativeFs::create_directories(metadataDir, error);
         if (error) return Failure(SystemErrorText(L"Could not create metadata directory", error));
 
         if (!IsSafeArchiveReference(state.lastBackupFileName, true)
@@ -751,7 +752,7 @@ SaveResult SaveStateDetailed(
             return Failure(L"Could not serialize metadata state: unsafe archive reference.");
         }
 
-        const filesystem::path statePath = GetStatePath(metadataDir);
+        const NativeFs::path statePath = GetStatePath(metadataDir);
         if (statePath.empty()) return Failure(L"Could not resolve metadata state path.");
 
         const auto write = AtomicFileWriter::WriteStreamed(statePath, [&](const AtomicFileWriter::ChunkSink& sink) {
@@ -768,7 +769,7 @@ SaveResult SaveStateDetailed(
 }
 
 SaveResult SaveRecordDetailed(
-    const filesystem::path& metadataDir,
+    const NativeFs::path& metadataDir,
     const FolderRewindFormat::ChangeRecord& record) {
     try {
         const auto recordPath = TryGetRecordPath(metadataDir, record.archiveFileName);
@@ -782,10 +783,10 @@ SaveResult SaveRecordDetailed(
             return Failure(L"Could not serialize change record: unsafe metadata value.");
         }
 
-        const filesystem::path recordsDirectory = GetRecordsDir(metadataDir);
+        const NativeFs::path recordsDirectory = GetRecordsDir(metadataDir);
         if (recordsDirectory.empty()) return Failure(L"Could not resolve metadata records directory.");
         error_code error;
-        filesystem::create_directories(recordsDirectory, error);
+        NativeFs::create_directories(recordsDirectory, error);
         if (error) return Failure(SystemErrorText(L"Could not create metadata records directory", error));
 
         const auto write = AtomicFileWriter::WriteStreamed(*recordPath, [&](const AtomicFileWriter::ChunkSink& sink) {
@@ -801,16 +802,16 @@ SaveResult SaveRecordDetailed(
     }
 }
 
-bool SaveState(const filesystem::path& metadataDir, const FolderRewindFormat::MetadataState& state) {
+bool SaveState(const NativeFs::path& metadataDir, const FolderRewindFormat::MetadataState& state) {
     return SaveStateDetailed(metadataDir, state).WasCommitted();
 }
 
-bool SaveRecord(const filesystem::path& metadataDir, const FolderRewindFormat::ChangeRecord& record) {
+bool SaveRecord(const NativeFs::path& metadataDir, const FolderRewindFormat::ChangeRecord& record) {
     return SaveRecordDetailed(metadataDir, record).WasCommitted();
 }
 
 SaveTransactionResult SaveDetailed(
-    const filesystem::path& metadataDir,
+    const NativeFs::path& metadataDir,
     const FolderRewindFormat::MetadataState& state,
     const FolderRewindFormat::ChangeRecord& record) {
     SaveTransactionResult result;
@@ -822,7 +823,7 @@ SaveTransactionResult SaveDetailed(
         }
 
         error_code error;
-        const bool recordExisted = filesystem::exists(*recordPath, error);
+        const bool recordExisted = NativeFs::exists(*recordPath, error);
         if (error) {
             result.error = SystemErrorText(L"Could not inspect the metadata record", error);
             return result;
@@ -843,12 +844,12 @@ SaveTransactionResult SaveDetailed(
             }
             else {
                 error.clear();
-                const bool removed = filesystem::remove(*recordPath, error);
+                const bool removed = NativeFs::remove(*recordPath, error);
                 if (!error && removed) {
                     rolledBack = true;
                 }
                 else if (!error) {
-                    const bool stillExists = filesystem::exists(*recordPath, error);
+                    const bool stillExists = NativeFs::exists(*recordPath, error);
                     rolledBack = !error && !stillExists;
                 }
             }
@@ -880,17 +881,17 @@ SaveTransactionResult SaveDetailed(
     }
 }
 
-bool Save(const filesystem::path& metadataDir, const FolderRewindFormat::MetadataState& state, const FolderRewindFormat::ChangeRecord& record) {
+bool Save(const NativeFs::path& metadataDir, const FolderRewindFormat::MetadataState& state, const FolderRewindFormat::ChangeRecord& record) {
     return SaveDetailed(metadataDir, state, record).IsCommitted();
 }
 
-bool DeleteRecord(const filesystem::path& metadataDir, const wstring& archiveFileName) {
+bool DeleteRecord(const NativeFs::path& metadataDir, const wstring& archiveFileName) {
     try {
         const auto recordPath = TryGetRecordPath(metadataDir, archiveFileName);
         if (!recordPath) return false;
 
         error_code ec;
-        filesystem::remove(*recordPath, ec);
+        NativeFs::remove(*recordPath, ec);
         return !ec;
     }
     catch (...) {
@@ -898,7 +899,7 @@ bool DeleteRecord(const filesystem::path& metadataDir, const wstring& archiveFil
     }
 }
 
-bool RewriteRecordArchiveName(const filesystem::path& metadataDir, const wstring& oldArchiveFileName, const wstring& newArchiveFileName) {
+bool RewriteRecordArchiveName(const NativeFs::path& metadataDir, const wstring& oldArchiveFileName, const wstring& newArchiveFileName) {
     try {
         if (!FolderRewindFormat::IsSafeSinglePathSegment(oldArchiveFileName)
             || !FolderRewindFormat::IsSafeSinglePathSegment(newArchiveFileName)) {
@@ -911,7 +912,7 @@ bool RewriteRecordArchiveName(const filesystem::path& metadataDir, const wstring
         if (!newRecordPath) return false;
 
         error_code ec;
-        if (filesystem::exists(*newRecordPath, ec) || ec) return false;
+        if (NativeFs::exists(*newRecordPath, ec) || ec) return false;
 
         FolderRewindFormat::ChangeRecord record;
         if (!LoadRecord(metadataDir, oldArchiveFileName, record)) return false;

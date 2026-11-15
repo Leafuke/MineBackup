@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "NeteaseMinecraftDiscoveryProvider.h"
 
 #include "LauncherDiscoveryUtils.h"
@@ -16,7 +17,7 @@ namespace {
 
 #ifdef _WIN32
 // 从 Windows 注册表读取网易启动器的 DownloadPath
-std::optional<std::filesystem::path> ReadNeteaseDownloadPath(
+std::optional<NativeFs::path> ReadNeteaseDownloadPath(
 	const MinecraftDiscoveryContext& context,
 	const std::string& providerId) {
 	HKEY hKey = nullptr;
@@ -137,7 +138,7 @@ std::optional<std::filesystem::path> ReadNeteaseDownloadPath(
 		rawStr = *expanded;
 	}
 
-	std::filesystem::path pathVal(rawStr);
+	NativeFs::path pathVal(rawStr);
 	if (pathVal.empty() || !pathVal.is_absolute()) {
 		context.reportDiagnostic({
 			"netease_download_path_invalid",
@@ -182,7 +183,7 @@ std::vector<DiscoveryLocation> NeteaseMinecraftDiscoveryProvider::DiscoverLocati
 		if (downloadPath.has_value() && !stopToken.stop_requested()) {
 			const auto javaRoot = *downloadPath / "Game" / ".minecraft";
 			std::error_code javaError;
-			const bool exists = std::filesystem::exists(javaRoot, javaError);
+			const bool exists = NativeFs::exists(javaRoot, javaError);
 			if (javaError) {
 				context.reportDiagnostic({
 					"netease_java_root_unreadable", Id(), javaRoot, javaError});
@@ -214,7 +215,7 @@ std::vector<DiscoveryLocation> NeteaseMinecraftDiscoveryProvider::DiscoverLocati
 	if (auto appdata = readEnv("APPDATA"); appdata.has_value()) {
 		const auto bedrockRoot = *appdata / "MinecraftPE_Netease" / "minecraftWorlds";
 		std::error_code bedrockError;
-		const bool exists = std::filesystem::exists(bedrockRoot, bedrockError);
+		const bool exists = NativeFs::exists(bedrockRoot, bedrockError);
 		if (bedrockError) {
 			context.reportDiagnostic({
 				"netease_bedrock_root_unreadable", Id(), bedrockRoot, bedrockError});

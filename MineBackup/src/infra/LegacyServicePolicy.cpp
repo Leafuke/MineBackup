@@ -1,9 +1,10 @@
+#include "NativePath.h"
 #include "LegacyServicePolicy.h"
 
 #include <cwctype>
 
 using namespace std;
-namespace fs = std::filesystem;
+namespace fs = NativeFs;
 
 namespace {
 

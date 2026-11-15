@@ -72,6 +72,9 @@ public:
         const std::filesystem::path& path,
         const std::map<int, Config>& configs,
         bool persist);
+    HistoryMutationResult ReplaceAllChecked(FolderRewindHistoryStore::HistoryByConfigId history,
+        std::uint64_t expectedRevision, const std::filesystem::path& path,
+        const std::map<int, Config>& configs);
     bool Save(
         const std::filesystem::path& path,
         const std::map<int, Config>& configs) const;

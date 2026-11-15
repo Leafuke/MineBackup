@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ArchiveRunner.h"
 
 #include "Logging.h"
@@ -14,7 +15,7 @@
 using namespace std;
 
 ArchiveRunner ArchiveRunner::Resolve(
-	const filesystem::path& configuredExecutable,
+	const NativeFs::path& configuredExecutable,
 	const AppPaths& paths,
 	stop_token stopToken,
 	ProcessExecutor executor) {
@@ -43,7 +44,7 @@ const ExternalToolResolution& ArchiveRunner::Resolution() const {
 
 ProcessResult ArchiveRunner::Execute(
 	vector<wstring> arguments,
-	const filesystem::path& workingDirectory,
+	const NativeFs::path& workingDirectory,
 	bool useLowPriority,
 	size_t maximumCapturedBytes,
 	chrono::milliseconds timeout) const {
@@ -171,7 +172,7 @@ bool ArchiveRunner::ValidateMemberListing(const string& listing, string& error) 
     return inventory.IsValid();
 }
 
-ArchiveInventory ArchiveRunner::InspectMembers(const filesystem::path& archive, bool lowPriority) const {
+ArchiveInventory ArchiveRunner::InspectMembers(const NativeFs::path& archive, bool lowPriority) const {
     const auto listed = Execute({L"l", L"-slt", L"-sccUTF-8", archive.wstring()}, {}, lowPriority,
         64u * 1024u * 1024u, chrono::seconds(60));
     if (listed.status != ProcessStatus::Succeeded || listed.outputTruncated)
@@ -180,7 +181,7 @@ ArchiveInventory ArchiveRunner::InspectMembers(const filesystem::path& archive, 
     return ParseMemberListing(listed.standardOutput);
 }
 
-bool ArchiveRunner::ValidateMembers(const filesystem::path& archive, string& error, bool lowPriority) const {
+bool ArchiveRunner::ValidateMembers(const NativeFs::path& archive, string& error, bool lowPriority) const {
     const auto inventory = InspectMembers(archive, lowPriority);
     error = inventory.error;
     return inventory.IsValid();
@@ -188,7 +189,7 @@ bool ArchiveRunner::ValidateMembers(const filesystem::path& archive, string& err
 
 bool ArchiveRunner::ExecuteLogged(
 	vector<wstring> arguments,
-	const filesystem::path& workingDirectory,
+	const NativeFs::path& workingDirectory,
 	bool useLowPriority) const {
 	minebackup::logging::ScopedLogContext context{{
 		"executable", wstring_to_utf8(resolution_.executable.filename().wstring())},
@@ -231,7 +232,7 @@ bool ArchiveRunner::ExecuteLogged(
 vector<wstring> ArchiveRunner::BuildCreateArguments(
 	const Config& config,
 	int compressionLevel,
-	const filesystem::path& archive) {
+	const NativeFs::path& archive) {
 	return {
 		L"a",
 		L"-t" + config.zipFormat,

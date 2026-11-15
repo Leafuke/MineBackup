@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "CompressionPolicy.h"
 #include "ChainSafeRetention.h"
 #include "HistoryRepository.h"
@@ -38,8 +39,8 @@ bool IsCancelled(const Request& request) {
 }
 
 struct MetadataBackup {
-	filesystem::path source;
-	filesystem::path copy;
+	NativeFs::path source;
+	NativeFs::path copy;
 	bool existed = false;
 };
 
@@ -119,32 +120,32 @@ string SaveFailureDetail(
 	return detail;
 }
 
-bool BackupMetadata(const filesystem::path& source, const filesystem::path& copy, MetadataBackup& backup) {
+bool BackupMetadata(const NativeFs::path& source, const NativeFs::path& copy, MetadataBackup& backup) {
 	error_code error;
 	backup.source = source;
 	backup.copy = copy;
-	backup.existed = filesystem::exists(source, error);
+	backup.existed = NativeFs::exists(source, error);
 	if (error) return false;
 	if (!backup.existed) return true;
-	filesystem::copy(source, copy,
-		filesystem::copy_options::recursive | filesystem::copy_options::overwrite_existing,
+	NativeFs::copy(source, copy,
+		NativeFs::copy_options::recursive | NativeFs::copy_options::overwrite_existing,
 		error);
 	return !error;
 }
 
 bool RestoreMetadata(const MetadataBackup& backup) {
 	error_code error;
-	filesystem::remove_all(backup.source, error);
+	NativeFs::remove_all(backup.source, error);
 	if (error) return false;
 	if (!backup.existed) return true;
-	filesystem::copy(backup.copy, backup.source,
-		filesystem::copy_options::recursive | filesystem::copy_options::overwrite_existing,
+	NativeFs::copy(backup.copy, backup.source,
+		NativeFs::copy_options::recursive | NativeFs::copy_options::overwrite_existing,
 		error);
 	return !error;
 }
 
 bool RepairMetadata(
-	const filesystem::path& metadataDirectory,
+	const NativeFs::path& metadataDirectory,
 	const wstring& deletedFile,
 	const wstring& mergedOldFile,
 	const wstring& mergedFinalFile,
@@ -298,16 +299,16 @@ Result DirectRemove(Request& request) {
 		result.detail = "history commit callback is unavailable";
 		return result;
 	}
-	const filesystem::path archive = request.backupDirectory / request.entry.backupFile;
+	const NativeFs::path archive = request.backupDirectory / request.entry.backupFile;
 	error_code error;
-	if (!filesystem::is_regular_file(archive, error) || error) {
+	if (!NativeFs::is_regular_file(archive, error) || error) {
 		result.warning = true;
 		result.detail = "archive is missing";
 		return result;
 	}
-	const filesystem::path tempRoot = request.paths.runtimeRoot
+	const NativeFs::path tempRoot = request.paths.runtimeRoot
 		/ (L"MineBackup_Retention_" + FolderRewindFormat::GenerateGuidString());
-	const filesystem::path archiveBackup = tempRoot / archive.filename();
+	const NativeFs::path archiveBackup = tempRoot / archive.filename();
 	const MetadataBackup metadataBackup{
 		request.metadataDirectory,
 		tempRoot / L"metadata",
@@ -321,14 +322,14 @@ Result DirectRemove(Request& request) {
 			result.detail = "retention was cancelled before archive removal";
 			return result;
 		}
-		filesystem::create_directories(tempRoot);
-		filesystem::copy_file(archive, archiveBackup,
-			filesystem::copy_options::overwrite_existing);
+		NativeFs::create_directories(tempRoot);
+		NativeFs::copy_file(archive, archiveBackup,
+			NativeFs::copy_options::overwrite_existing);
 		if (!BackupMetadata(metadataBackup.source, metadataBackup.copy, savedMetadata)) {
 			throw runtime_error("failed to snapshot retention metadata");
 		}
 		error.clear();
-		if (!filesystem::remove(archive, error) || error) {
+		if (!NativeFs::remove(archive, error) || error) {
 			throw runtime_error("failed to remove retained archive");
 		}
 		archiveRemoved = true;
@@ -346,19 +347,19 @@ Result DirectRemove(Request& request) {
 	catch (const exception& exception) {
   error_code restoreError; bool recovered = true;
   if (archiveRemoved) {
-   filesystem::copy_file(archiveBackup, archive, filesystem::copy_options::overwrite_existing, restoreError);
+   NativeFs::copy_file(archiveBackup, archive, NativeFs::copy_options::overwrite_existing, restoreError);
    recovered = !restoreError;
   }
   if (metadataMutated && !RestoreMetadata(savedMetadata)) recovered = false;
   result.detail = exception.what(); result.warning = true;
   if (!recovered) { result.recoveryPath = tempRoot; result.detail += "; recovery retained at: " + tempRoot.string(); }
-  else filesystem::remove_all(tempRoot, restoreError);
+  else NativeFs::remove_all(tempRoot, restoreError);
   return result;
  }
 
 	result.changed = true;
 	error_code cleanupError;
-	filesystem::remove_all(tempRoot, cleanupError);
+	NativeFs::remove_all(tempRoot, cleanupError);
 	return result;
 }
 
@@ -471,11 +472,11 @@ Result Remove(Request request) {
 		result.detail = "archive tool is unavailable for chain merge";
 		return result;
 	}
-	const filesystem::path archiveToDelete = request.backupDirectory / request.entry.backupFile;
-	const filesystem::path mergeTarget = request.backupDirectory / next->backupFile;
+	const NativeFs::path archiveToDelete = request.backupDirectory / request.entry.backupFile;
+	const NativeFs::path mergeTarget = request.backupDirectory / next->backupFile;
 	error_code inspectError;
-	if (!filesystem::is_regular_file(archiveToDelete, inspectError)
-		|| !filesystem::is_regular_file(mergeTarget, inspectError) || inspectError) {
+	if (!NativeFs::is_regular_file(archiveToDelete, inspectError)
+		|| !NativeFs::is_regular_file(mergeTarget, inspectError) || inspectError) {
 		result.warning = true;
 		result.detail = "chain archive is missing";
 		return result;
@@ -502,15 +503,15 @@ Result Remove(Request request) {
 		return result;
 	}
 	if (!deletingFullCheckpoint) ReleaseFullFileList(deletedRecord);
-	const filesystem::path tempRoot = request.backupDirectory.parent_path()
+	const NativeFs::path tempRoot = request.backupDirectory.parent_path()
 		/ (L"MineBackup_Merge_" + FolderRewindFormat::GenerateGuidString());
-	const filesystem::path workspace = tempRoot / L"merge_workspace";
-	const filesystem::path rebuilt = tempRoot / (L"rebuilt." + request.config.zipFormat);
-	const filesystem::path originalTarget = tempRoot / (L"target_backup." + request.config.zipFormat);
-	const filesystem::path deletedBackup = tempRoot / (L"deleted_backup." + request.config.zipFormat);
+	const NativeFs::path workspace = tempRoot / L"merge_workspace";
+	const NativeFs::path rebuilt = tempRoot / (L"rebuilt." + request.config.zipFormat);
+	const NativeFs::path originalTarget = tempRoot / (L"target_backup." + request.config.zipFormat);
+	const NativeFs::path deletedBackup = tempRoot / (L"deleted_backup." + request.config.zipFormat);
 	MetadataBackup metadataBackup;
-	filesystem::file_time_type originalTime{};
-	filesystem::path finalArchive = mergeTarget;
+	NativeFs::file_time_type originalTime{};
+	NativeFs::path finalArchive = mergeTarget;
 	wstring finalName = next->backupFile;
 	wstring finalType = next->backupType;
 	bool targetReplaced = false;
@@ -522,12 +523,12 @@ Result Remove(Request request) {
 			result.detail = "retention was cancelled before chain merge";
 			return result;
 		}
-		filesystem::create_directories(workspace);
-		filesystem::copy_file(mergeTarget, originalTarget,
-			filesystem::copy_options::overwrite_existing);
-		filesystem::copy_file(archiveToDelete, deletedBackup,
-			filesystem::copy_options::overwrite_existing);
-		originalTime = filesystem::last_write_time(mergeTarget);
+		NativeFs::create_directories(workspace);
+		NativeFs::copy_file(mergeTarget, originalTarget,
+			NativeFs::copy_options::overwrite_existing);
+		NativeFs::copy_file(archiveToDelete, deletedBackup,
+			NativeFs::copy_options::overwrite_existing);
+		originalTime = NativeFs::last_write_time(mergeTarget);
 		if (!BackupMetadata(request.metadataDirectory,
 						tempRoot / L"metadata", metadataBackup)) {
 			throw runtime_error("failed to snapshot retention metadata");
@@ -544,11 +545,11 @@ Result Remove(Request request) {
 			throw runtime_error("failed to extract next smart archive");
 		}
 		error_code error;
-		filesystem::remove_all(
+		NativeFs::remove_all(
 			workspace / FolderRewindFormat::kInternalRestoreMarkerDirectoryName, error);
 		for (const auto& deletedPath : mergedRecord.deletedFiles) {
 			error.clear();
-			filesystem::remove(workspace / filesystem::path(deletedPath), error);
+			NativeFs::remove(workspace / NativeFs::path(deletedPath), error);
 			if (error) throw runtime_error("failed to remove deleted content from merged smart archive");
 		}
 		auto createArguments = ArchiveRunner::BuildCreateArguments(
@@ -575,17 +576,17 @@ Result Remove(Request request) {
 			finalName = next->backupFile;
 			const size_t smartMarker = finalName.find(L"[Smart]");
 			if (smartMarker != wstring::npos) finalName.replace(smartMarker, 7, L"[Full]");
-			const filesystem::path renamed = request.backupDirectory / finalName;
+			const NativeFs::path renamed = request.backupDirectory / finalName;
 			if (renamed != mergeTarget) {
-				if (filesystem::exists(renamed)) {
+				if (NativeFs::exists(renamed)) {
 					throw runtime_error("merged archive destination already exists");
 				}
-				filesystem::rename(mergeTarget, renamed);
+				NativeFs::rename(mergeTarget, renamed);
 				finalArchive = renamed;
 			}
 		}
 		error.clear();
-		filesystem::last_write_time(finalArchive, originalTime, error);
+		NativeFs::last_write_time(finalArchive, originalTime, error);
 		metadataMutated = true;
 		if (request.beforeMetadataCommit) request.beforeMetadataCommit();
 		if (!RepairMetadata(request.metadataDirectory, request.entry.backupFile,
@@ -594,7 +595,7 @@ Result Remove(Request request) {
 			throw runtime_error(result.detail);
 		}
 		error.clear();
-		if (!filesystem::remove(archiveToDelete, error) || error) {
+		if (!NativeFs::remove(archiveToDelete, error) || error) {
 			throw runtime_error("failed to remove deleted chain archive");
 		}
 		deletedArchiveRemoved = true;
@@ -604,7 +605,7 @@ Result Remove(Request request) {
         if (!request.commitHistory(changes)) {
 			throw runtime_error("failed to persist history after chain merge");
 		}
-		filesystem::remove_all(tempRoot, error);
+		NativeFs::remove_all(tempRoot, error);
 		result.changed = true;
 		return result;
 	}
@@ -612,24 +613,24 @@ Result Remove(Request request) {
   error_code restoreError; bool recovered = true;
   if (targetReplaced) {
    const auto pending = tempRoot / (L"rollback." + request.config.zipFormat);
-   filesystem::copy_file(originalTarget, pending, filesystem::copy_options::overwrite_existing, restoreError);
+   NativeFs::copy_file(originalTarget, pending, NativeFs::copy_options::overwrite_existing, restoreError);
    if (restoreError) recovered = false;
    else {
     const auto restored = request.replacePrepared ? request.replacePrepared(pending, mergeTarget)
      : AtomicFileWriter::ReplacePreparedFile(pending, mergeTarget);
     recovered = restored.WasReplaced();
    }
-   if (recovered && finalArchive != mergeTarget) { filesystem::remove(finalArchive, restoreError); if (restoreError) recovered = false; }
-   if (recovered) filesystem::last_write_time(mergeTarget, originalTime, restoreError);
+   if (recovered && finalArchive != mergeTarget) { NativeFs::remove(finalArchive, restoreError); if (restoreError) recovered = false; }
+   if (recovered) NativeFs::last_write_time(mergeTarget, originalTime, restoreError);
   }
   if (deletedArchiveRemoved) {
-   restoreError.clear(); filesystem::copy_file(deletedBackup, archiveToDelete, filesystem::copy_options::overwrite_existing, restoreError);
+   restoreError.clear(); NativeFs::copy_file(deletedBackup, archiveToDelete, NativeFs::copy_options::overwrite_existing, restoreError);
    if (restoreError) recovered = false;
   }
   if (metadataMutated && !RestoreMetadata(metadataBackup)) recovered = false;
   result.detail = exception.what(); result.warning = true;
   if (!recovered) { result.recoveryPath = tempRoot; result.detail += "; rollback incomplete; recovery files retained at: " + tempRoot.string(); }
-  else filesystem::remove_all(tempRoot, restoreError);
+  else NativeFs::remove_all(tempRoot, restoreError);
   return result;
  }
 

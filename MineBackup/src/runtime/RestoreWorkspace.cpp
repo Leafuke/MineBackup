@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "RestoreWorkspace.h"
 
 #include "BackupManagerInternal.h"
@@ -17,21 +18,21 @@ using namespace std;
 namespace RestoreWorkspace {
 namespace {
 
-bool EnsureDirectory(const filesystem::path& path, string& errorText) {
+bool EnsureDirectory(const NativeFs::path& path, string& errorText) {
 	error_code error;
-	if (filesystem::exists(path, error)) {
+	if (NativeFs::exists(path, error)) {
 		if (error) {
 			errorText = "failed to inspect preserved directory: " + error.message();
 			return false;
 		}
-		if (!filesystem::is_directory(path, error) || error) {
+		if (!NativeFs::is_directory(path, error) || error) {
 			errorText = "preserved directory conflicts with a non-directory: "
 				+ path.string();
 			return false;
 		}
 		return true;
 	}
-	filesystem::create_directories(path, error);
+	NativeFs::create_directories(path, error);
 	if (error) {
 		errorText = "failed to create preserved directory: " + error.message();
 		return false;
@@ -40,8 +41,8 @@ bool EnsureDirectory(const filesystem::path& path, string& errorText) {
 }
 
 bool CopyPreserved(
-	const filesystem::path& source,
-	const filesystem::path& target,
+	const NativeFs::path& source,
+	const NativeFs::path& target,
 	vector<wstring> rules,
 	string& errorText,
 	stop_token stopToken) {
@@ -53,17 +54,17 @@ bool CopyPreserved(
 		rules.push_back(L"session.lock");
 	}
 	error_code error;
-	if (!filesystem::exists(source, error)) {
+	if (!NativeFs::exists(source, error)) {
 		if (error) errorText = "failed to inspect restore snapshot: " + error.message();
 		return !error;
 	}
 	const PathRuleSet matcher(rules);
-	filesystem::recursive_directory_iterator iterator(source, {}, error);
+	NativeFs::recursive_directory_iterator iterator(source, {}, error);
 	if (error) {
 		errorText = "failed to enumerate restore snapshot: " + error.message();
 		return false;
 	}
-	for (const filesystem::recursive_directory_iterator end; iterator != end;
+	for (const NativeFs::recursive_directory_iterator end; iterator != end;
 		iterator.increment(error)) {
 		if (error) {
 			errorText = "failed to enumerate preserved entries: " + error.message();
@@ -82,7 +83,7 @@ bool CopyPreserved(
 			continue;
 		}
 		if (!matcher.MatchesSelfOrAncestor(iterator->path(), source)) continue;
-		const auto relative = filesystem::relative(iterator->path(), source, error);
+		const auto relative = NativeFs::relative(iterator->path(), source, error);
 		if (error) {
 			errorText = "failed to resolve preserved directory: " + error.message();
 			return false;
@@ -91,12 +92,12 @@ bool CopyPreserved(
 	}
 
 	error.clear();
-	iterator = filesystem::recursive_directory_iterator(source, {}, error);
+	iterator = NativeFs::recursive_directory_iterator(source, {}, error);
 	if (error) {
 		errorText = "failed to enumerate restore snapshot: " + error.message();
 		return false;
 	}
-	for (const filesystem::recursive_directory_iterator end; iterator != end;
+	for (const NativeFs::recursive_directory_iterator end; iterator != end;
 		iterator.increment(error)) {
 		if (error) {
 			errorText = "failed to enumerate preserved files: " + error.message();
@@ -115,27 +116,27 @@ bool CopyPreserved(
 			continue;
 		}
 		if (!matcher.MatchesSelfOrAncestor(iterator->path(), source)) continue;
-		const auto relative = filesystem::relative(iterator->path(), source, error);
+		const auto relative = NativeFs::relative(iterator->path(), source, error);
 		if (error) {
 			errorText = "failed to resolve preserved file: " + error.message();
 			return false;
 		}
 		const auto destination = target / relative;
 		if (!EnsureDirectory(destination.parent_path(), errorText)) return false;
-		if (filesystem::exists(destination, error)) {
+		if (NativeFs::exists(destination, error)) {
 			if (error) {
 				errorText = "failed to inspect preserved destination: " + error.message();
 				return false;
 			}
-			if (filesystem::is_directory(destination, error) || error) {
+			if (NativeFs::is_directory(destination, error) || error) {
 				errorText = "preserved file conflicts with a directory: "
 					+ destination.string();
 				return false;
 			}
 		}
 		error.clear();
-		filesystem::copy_file(iterator->path(), destination,
-			filesystem::copy_options::overwrite_existing, error);
+		NativeFs::copy_file(iterator->path(), destination,
+			NativeFs::copy_options::overwrite_existing, error);
 		if (error) {
 			errorText = "failed to copy preserved file: " + error.message();
 			return false;
@@ -146,12 +147,12 @@ bool CopyPreserved(
 
 } // namespace
 
-bool ValidateSafeTree(const filesystem::path& root, string& error, stop_token token) {
+bool ValidateSafeTree(const NativeFs::path& root, string& error, stop_token token) {
     RestoreTree::Inventory inventory;
     return RestoreTree::Capture(root, inventory, error, token);
 }
 
-bool CopyLegacyPreservedToStaging(const filesystem::path& source, const filesystem::path& staging,
+bool CopyLegacyPreservedToStaging(const NativeFs::path& source, const NativeFs::path& staging,
     const vector<wstring>& rules, string& error, stop_token token) {
     return CopyPreserved(source, staging, rules, error, token);
 }
@@ -166,7 +167,7 @@ bool Cleanup(State& state, string& errorText) {
     if (state.stage.empty() || state.retainStage) return true;
     try {
         BackupManagerInternal::ClearReadonlyAttributesRecursively(state.stage);
-        filesystem::remove_all(state.stage);
+        NativeFs::remove_all(state.stage);
         state.stage.clear();
         return true;
     } catch (const exception& exception) {
@@ -175,7 +176,7 @@ bool Cleanup(State& state, string& errorText) {
     }
 }
 
-bool Prepare(const filesystem::path& target, State& state, string& errorText, Mode mode, stop_token token) {
+bool Prepare(const NativeFs::path& target, State& state, string& errorText, Mode mode, stop_token token) {
     errorText.clear();
     if (state.phase != Phase::Empty) { errorText = "Restore workspace is already initialized."; return false; }
     state.target = target;
@@ -185,7 +186,7 @@ bool Prepare(const filesystem::path& target, State& state, string& errorText, Mo
             throw runtime_error("A filesystem root cannot be replaced by restore.");
         RestoreTree::Inventory current;
         if (!RestoreTree::Capture(target, current, errorText, token)) return false;
-        state.targetOriginallyExisted = filesystem::exists(target);
+        state.targetOriginallyExisted = NativeFs::exists(target);
         if (state.targetOriginallyExisted) {
             state.targetIdentity = RestoreTree::Identity(target);
             if (!state.targetIdentity) throw runtime_error("Could not establish the restore target identity.");
@@ -194,11 +195,11 @@ bool Prepare(const filesystem::path& target, State& state, string& errorText, Mo
             if ((*parentIdentity)[0] != (*state.targetIdentity)[0])
                 throw runtime_error("A mounted filesystem root cannot be replaced by restore.");
         }
-        filesystem::create_directories(target.parent_path());
+        NativeFs::create_directories(target.parent_path());
         const auto identity = FolderRewindFormat::GenerateGuidString();
         state.stage = target.parent_path() / (L".minebackup-restore-stage-" + identity);
         state.snapshot = target.parent_path() / (target.filename().wstring() + L"-MineBackup-Restore-Snapshot-" + identity);
-        if (!filesystem::create_directory(state.stage)) {
+        if (!NativeFs::create_directory(state.stage)) {
             state.stage.clear();
             throw runtime_error("Could not exclusively create the restore staging directory.");
         }
@@ -210,12 +211,12 @@ bool Prepare(const filesystem::path& target, State& state, string& errorText, Mo
         if (mode == Mode::Overlay) {
             for (const auto& [relative, entry] : current) {
                 if (token.stop_requested()) throw runtime_error("Restore cancelled.");
-                const auto source = target / filesystem::path(relative);
-                const auto destination = state.stage / filesystem::path(relative);
+                const auto source = target / NativeFs::path(relative);
+                const auto destination = state.stage / NativeFs::path(relative);
                 if (entry.directory) {
-                    filesystem::create_directory(destination);
+                    NativeFs::create_directory(destination);
                     if (!RestoreTree::CopyDirectoryProperties(source, destination, errorText)) return false;
-                } else filesystem::copy_file(source, destination, filesystem::copy_options::overwrite_existing);
+                } else NativeFs::copy_file(source, destination, NativeFs::copy_options::overwrite_existing);
             }
         }
         return true;
@@ -223,11 +224,11 @@ bool Prepare(const filesystem::path& target, State& state, string& errorText, Mo
 }
 
 namespace {
-void Rename(State& state, const filesystem::path& source, const filesystem::path& target, error_code& error) {
+void Rename(State& state, const NativeFs::path& source, const NativeFs::path& target, error_code& error) {
     error.clear();
     try {
         if (state.rename) state.rename(source, target, error);
-        else filesystem::rename(source, target, error);
+        else NativeFs::rename(source, target, error);
     } catch (const system_error& exception) { error = exception.code(); }
     catch (...) { error = make_error_code(errc::io_error); }
 }
@@ -238,7 +239,7 @@ bool Rollback(State& state, string& errorText) {
     if (!state.CanRollback()) return state.phase != Phase::RecoveryRequired;
     state.rollbackAttempted = true;
     error_code error;
-    if (filesystem::exists(state.target, error) || error) {
+    if (NativeFs::exists(state.target, error) || error) {
         state.phase = Phase::RecoveryRequired;
         errorText = "Rollback refused to overwrite an unexpected target; retained old world: " + state.snapshot.string();
         return false;
@@ -267,7 +268,7 @@ CommitResult Commit(State& state, const vector<wstring>& preserve, string& error
         if (!ValidateSafeTree(state.stage, errorText, options.stopToken)) return {CommitStatus::NotCommitted, {}, errorText};
         if (options.stopToken.stop_requested()) { errorText = "Restore cancelled before commit."; return {CommitStatus::NotCommitted, {}, errorText}; }
         const auto actualIdentity = RestoreTree::Identity(state.target);
-        if (actualIdentity != state.targetIdentity || filesystem::exists(state.target) != state.targetOriginallyExisted) {
+        if (actualIdentity != state.targetIdentity || NativeFs::exists(state.target) != state.targetOriginallyExisted) {
             errorText = "Restore target changed while preparing the result.";
             return {CommitStatus::NotCommitted, {}, errorText};
         }
@@ -279,7 +280,7 @@ CommitResult Commit(State& state, const vector<wstring>& preserve, string& error
             wstring_to_utf8(state.stage.wstring()), wstring_to_utf8(state.snapshot.wstring()));
         error_code error;
         if (state.targetOriginallyExisted) {
-            if (filesystem::exists(state.snapshot)) {
+            if (NativeFs::exists(state.snapshot)) {
                 errorText = "Restore snapshot path already exists.";
                 return {CommitStatus::NotCommitted, {}, errorText};
             }
@@ -308,7 +309,7 @@ CommitResult Commit(State& state, const vector<wstring>& preserve, string& error
         if (state.targetOriginallyExisted) {
             BackupManagerInternal::ClearReadonlyAttributesRecursively(state.snapshot);
             if (options.removeSnapshot) options.removeSnapshot(state.snapshot, error);
-            else filesystem::remove_all(state.snapshot, error);
+            else NativeFs::remove_all(state.snapshot, error);
             if (error) {
                 errorText = "Restore committed; snapshot cleanup failed: " + error.message();
                 return {CommitStatus::CleanupWarning, state.snapshot, errorText};

@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "AppPaths.h"
 
 #include "FolderRewindFormat.h"
@@ -30,7 +31,7 @@ mutex g_pathsMutex;
 AppPaths g_paths;
 bool g_pathsConfigured = false;
 
-filesystem::path EnvironmentPath(const char* name) {
+NativeFs::path EnvironmentPath(const char* name) {
 #ifdef _WIN32
     const wstring wideName(name, name + char_traits<char>::length(name));
     const size_t required = GetEnvironmentVariableW(wideName.c_str(), nullptr, 0);
@@ -38,14 +39,14 @@ filesystem::path EnvironmentPath(const char* name) {
     wstring value(required, L'\0');
     if (GetEnvironmentVariableW(wideName.c_str(), value.data(), static_cast<DWORD>(value.size())) == 0) return {};
     value.resize(required - 1);
-    return filesystem::path(value);
+    return NativeFs::path(value);
 #else
     const char* value = getenv(name);
-    return value && *value ? filesystem::path(value) : filesystem::path{};
+    return value && *value ? NativeFs::path(value) : NativeFs::path{};
 #endif
 }
 
-filesystem::path HomeDirectory() {
+NativeFs::path HomeDirectory() {
 #ifdef _WIN32
     auto home = EnvironmentPath("USERPROFILE");
 #else
@@ -54,10 +55,10 @@ filesystem::path HomeDirectory() {
     return home;
 }
 
-filesystem::path NormalizeAbsolute(const filesystem::path& path, error_code& error) {
-    auto absolute = filesystem::absolute(path, error);
+NativeFs::path NormalizeAbsolute(const NativeFs::path& path, error_code& error) {
+    auto absolute = NativeFs::absolute(path, error);
     if (error) return {};
-    auto normalized = filesystem::weakly_canonical(absolute, error);
+    auto normalized = NativeFs::weakly_canonical(absolute, error);
     if (error) {
         error.clear();
         normalized = absolute.lexically_normal();
@@ -65,23 +66,23 @@ filesystem::path NormalizeAbsolute(const filesystem::path& path, error_code& err
     return normalized;
 }
 
-bool IsLinkOrReparsePoint(const filesystem::path& path) {
+bool IsLinkOrReparsePoint(const NativeFs::path& path) {
     error_code error;
-    if (!filesystem::exists(path, error) || error) return false;
+    if (!NativeFs::exists(path, error) || error) return false;
 #ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(path.c_str());
+    const DWORD attributes = GetFileAttributesW(NativePath::Io(path).c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 #else
-    return filesystem::is_symlink(filesystem::symlink_status(path, error));
+    return NativeFs::is_symlink(NativeFs::symlink_status(path, error));
 #endif
 }
 
-bool HasLinkedExistingAncestor(const filesystem::path& path) {
-    filesystem::path cursor;
+bool HasLinkedExistingAncestor(const NativeFs::path& path) {
+    NativeFs::path cursor;
     for (const auto& component : path) {
         cursor /= component;
         error_code error;
-        if (!filesystem::exists(cursor, error)) {
+        if (!NativeFs::exists(cursor, error)) {
             if (error) return true;
             continue;
         }
@@ -90,15 +91,15 @@ bool HasLinkedExistingAncestor(const filesystem::path& path) {
     return false;
 }
 
-bool EnsureWritableDirectory(const filesystem::path& requested, bool privateDirectory, wstring& error) {
+bool EnsureWritableDirectory(const NativeFs::path& requested, bool privateDirectory, wstring& error) {
     error_code fileError;
     const auto path = NormalizeAbsolute(requested, fileError);
     if (fileError || path.empty() || HasLinkedExistingAncestor(path)) {
         error = L"Application data path is invalid or passes through a symbolic link: " + requested.wstring();
         return false;
     }
-    filesystem::create_directories(path, fileError);
-    if (fileError || !filesystem::is_directory(path, fileError)) {
+    NativeFs::create_directories(path, fileError);
+    if (fileError || !NativeFs::is_directory(path, fileError)) {
         error = L"Could not create application data directory: " + path.wstring();
         return false;
     }
@@ -112,7 +113,7 @@ bool EnsureWritableDirectory(const filesystem::path& requested, bool privateDire
 #endif
     const auto probe = path / (L".minebackup-write-probe-" + FolderRewindFormat::GenerateGuidString());
     {
-        ofstream output(probe, ios::binary | ios::trunc);
+        NativeFs::ofstream output(probe, ios::binary | ios::trunc);
         if (!output.is_open()) {
             error = L"Application data directory is not writable: " + path.wstring();
             return false;
@@ -123,11 +124,11 @@ bool EnsureWritableDirectory(const filesystem::path& requested, bool privateDire
             return false;
         }
     }
-    filesystem::remove(probe, fileError);
+    NativeFs::remove(probe, fileError);
     return true;
 }
 
-bool IsSecureRuntimeBase(const filesystem::path& path) {
+bool IsSecureRuntimeBase(const NativeFs::path& path) {
 #ifdef _WIN32
     (void)path;
     return false;
@@ -139,7 +140,7 @@ bool IsSecureRuntimeBase(const filesystem::path& path) {
 #endif
 }
 
-filesystem::path ResourcesRootFor(const filesystem::path& executablePath) {
+NativeFs::path ResourcesRootFor(const NativeFs::path& executablePath) {
     const auto executableDirectory = executablePath.parent_path();
 #ifdef __APPLE__
     if (executableDirectory.filename() == "MacOS"
@@ -152,13 +153,13 @@ filesystem::path ResourcesRootFor(const filesystem::path& executablePath) {
              executableDirectory / "Resources",
              executableDirectory.parent_path() / "share" / "MineBackup",
              executableDirectory.parent_path() / "share" / "minebackup"}) {
-        if (filesystem::is_directory(candidate, error)) return candidate;
+        if (NativeFs::is_directory(candidate, error)) return candidate;
         error.clear();
     }
     return executableDirectory;
 }
 
-void SetProfileLayout(const filesystem::path& root, AppPaths& paths) {
+void SetProfileLayout(const NativeFs::path& root, AppPaths& paths) {
     paths.configRoot = root / "config";
     paths.dataRoot = root / "data";
     paths.stateRoot = root / "state";
@@ -186,13 +187,13 @@ bool EnsureRoots(AppPaths& paths, wstring& error) {
 
 } // namespace
 
-filesystem::path GetExecutablePath() {
+NativeFs::path GetExecutablePath() {
 #ifdef _WIN32
     wstring buffer(32768, L'\0');
     const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
     if (length == 0 || length >= buffer.size()) return {};
     buffer.resize(length);
-    return filesystem::path(buffer);
+    return NativeFs::path(buffer);
 #elif defined(__APPLE__)
     uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
@@ -200,21 +201,21 @@ filesystem::path GetExecutablePath() {
     if (_NSGetExecutablePath(buffer.data(), &size) != 0) return {};
     buffer.resize(char_traits<char>::length(buffer.c_str()));
     error_code error;
-    const auto path = filesystem::path(buffer);
-    const auto canonical = filesystem::weakly_canonical(path, error);
+    const auto path = NativeFs::path(buffer);
+    const auto canonical = NativeFs::weakly_canonical(path, error);
     return error ? path : canonical;
 #else
     array<char, 4096> buffer{};
     const ssize_t length = readlink("/proc/self/exe", buffer.data(), buffer.size() - 1);
     if (length <= 0) return {};
-    const auto path = filesystem::path(string(buffer.data(), static_cast<size_t>(length)));
+    const auto path = NativeFs::path(string(buffer.data(), static_cast<size_t>(length)));
     error_code error;
-    const auto canonical = filesystem::weakly_canonical(path, error);
+    const auto canonical = NativeFs::weakly_canonical(path, error);
     return error ? path : canonical;
 #endif
 }
 
-bool ResolveAppPaths(const AppPathRequest& request, const filesystem::path& requestedExecutablePath,
+bool ResolveAppPaths(const AppPathRequest& request, const NativeFs::path& requestedExecutablePath,
     AppPaths& paths, wstring& error, bool ensureDirectories) {
     paths = {};
     error.clear();
@@ -240,7 +241,7 @@ bool ResolveAppPaths(const AppPathRequest& request, const filesystem::path& requ
         paths.mode = AppPathMode::Explicit;
     }
     else {
-        filesystem::path portableBase = executablePath.parent_path();
+        NativeFs::path portableBase = executablePath.parent_path();
         bool portableAllowed = false;
 #ifdef _WIN32
         portableAllowed = true;
@@ -251,7 +252,7 @@ bool ResolveAppPaths(const AppPathRequest& request, const filesystem::path& requ
             portableBase = appImage.parent_path();
         }
 #endif
-        if (portableAllowed && filesystem::is_regular_file(portableBase / "portable.flag", fileError)) {
+        if (portableAllowed && NativeFs::is_regular_file(portableBase / "portable.flag", fileError)) {
             SetProfileLayout(portableBase / "MineBackupData", paths);
             paths.mode = AppPathMode::Portable;
         }

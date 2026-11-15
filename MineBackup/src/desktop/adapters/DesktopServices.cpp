@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "DesktopServices.h"
 
 #include <mutex>
@@ -20,10 +21,10 @@ class UnavailableDesktopServices final : public DesktopServices {
 
     DesktopPathResult SelectFile() override { return UnavailablePath(); }
     DesktopPathResult SelectFolder() override { return UnavailablePath(); }
-    DesktopPathResult SelectSaveFile(const wstring&, const wstring&) override { return UnavailablePath(); }
+    DesktopPathResult SelectSaveFile(const SaveFileOptions&) override { return UnavailablePath(); }
     CapabilityStatus OpenUri(const wstring&) override { return Unavailable(); }
-    CapabilityStatus OpenFolder(const filesystem::path&) override { return Unavailable(); }
-    CapabilityStatus RevealInFolder(const filesystem::path&, const filesystem::path&) override {
+    CapabilityStatus OpenFolder(const NativeFs::path&) override { return Unavailable(); }
+    CapabilityStatus RevealInFolder(const NativeFs::path&, const NativeFs::path&) override {
         return Unavailable();
     }
     CapabilityStatus Notify(const wstring&, const wstring&) override { return Unavailable(); }
@@ -123,13 +124,13 @@ DesktopRequestId DesktopServices::BeginOpenUri(const wstring& uri) {
     CompleteRequest(id, OpenUri(uri));
     return id;
 }
-DesktopRequestId DesktopServices::BeginOpenFolder(const filesystem::path& path) {
+DesktopRequestId DesktopServices::BeginOpenFolder(const NativeFs::path& path) {
     auto id = NewRequest(DesktopOperationKind::OpenFolder);
     CompleteRequest(id, OpenFolder(path));
     return id;
 }
-DesktopRequestId DesktopServices::BeginRevealInFolder(const filesystem::path& folder,
-                                                      const filesystem::path& item) {
+DesktopRequestId DesktopServices::BeginRevealInFolder(const NativeFs::path& folder,
+                                                      const NativeFs::path& item) {
     auto id = NewRequest(DesktopOperationKind::Reveal);
     CompleteRequest(id, RevealInFolder(folder, item));
     return id;

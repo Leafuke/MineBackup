@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "RcloneClient.h"
 
 #include "Logging.h"
@@ -114,7 +115,7 @@ RcloneExecutionResult RcloneClient::Execute(const vector<wstring>& arguments) co
 }
 
 ProcessSpec RcloneClient::BuildCopyToCommand(
-	const filesystem::path& executable,
+	const NativeFs::path& executable,
 	const wstring& sourcePath,
 	const wstring& destinationPath) {
 	ProcessSpec spec;
@@ -124,7 +125,7 @@ ProcessSpec RcloneClient::BuildCopyToCommand(
 }
 
 ProcessSpec RcloneClient::BuildCopyCommand(
-	const filesystem::path& executable,
+	const NativeFs::path& executable,
 	const wstring& sourcePath,
 	const wstring& destinationPath) {
 	ProcessSpec spec;

@@ -199,6 +199,14 @@ if(APPLE
     target_link_options(minebackup_data_core PUBLIC -fexperimental-library)
 endif()
 
+if(MSVC)
+    foreach(app_target MineBackup minebackup-cli)
+        if(TARGET ${app_target})
+            target_link_options(${app_target} PRIVATE "/MANIFESTINPUT:${MINEBACKUP_SOURCE_DIR}/Assets/MineBackup.manifest")
+        endif()
+    endforeach()
+endif()
+
 if(WIN32)
     target_link_libraries(minebackup_data_core PUBLIC ole32 advapi32 shell32 ws2_32)
     target_link_libraries(minebackup_runtime PUBLIC ws2_32)
@@ -299,7 +307,7 @@ if(APPLE AND MINEBACKUP_BUILD_GUI)
         "-framework Cocoa" "-framework Carbon" "-framework IOKit" "-framework CoreVideo"
         "-framework CoreText" "-framework CoreFoundation"
         "-framework Foundation" "-framework ServiceManagement"
-        "-framework UserNotifications"
+        "-framework UserNotifications" "-framework UniformTypeIdentifiers"
     )
 endif()
 
@@ -421,6 +429,31 @@ if(BUILD_TESTING)
     if(MINEBACKUP_TEST_7ZZ)
         add_test(NAME minebackup.player_preservation_real_gzip
             COMMAND minebackup_player_preservation_tests ${MINEBACKUP_TEST_7ZZ})
+    endif()
+
+    add_executable(minebackup_restore_fixture_driver tests/CrossPlatformRestoreDriver.cpp)
+    target_link_libraries(minebackup_restore_fixture_driver PRIVATE minebackup_runtime)
+    target_include_directories(minebackup_restore_fixture_driver PRIVATE ${MINEBACKUP_TEST_INCLUDE_DIRS})
+    target_compile_options(minebackup_restore_fixture_driver PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    if(MINEBACKUP_BUILD_CLI AND MINEBACKUP_TEST_7ZZ)
+        add_test(NAME minebackup.product_restore COMMAND ${CMAKE_COMMAND}
+            -DDRIVER=$<TARGET_FILE:minebackup_restore_fixture_driver> -DCLI=$<TARGET_FILE:minebackup-cli>
+            -DTOOL=${MINEBACKUP_TEST_7ZZ} -DROOT=${CMAKE_CURRENT_BINARY_DIR}/test-work
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/RunProductRestore.cmake)
+        set_tests_properties(minebackup.product_restore PROPERTIES TIMEOUT 240)
+    endif()
+    add_executable(minebackup_phase_three_core_tests tests/PhaseThreeCoreTests.cpp)
+    target_link_libraries(minebackup_phase_three_core_tests PRIVATE minebackup_runtime)
+    target_compile_options(minebackup_phase_three_core_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    add_test(NAME minebackup.phase_three.core COMMAND minebackup_phase_three_core_tests)
+    if(MINEBACKUP_BUILD_GUI)
+        add_executable(minebackup_desktop_features_tests tests/DesktopFeaturesTests.cpp)
+        target_link_libraries(minebackup_desktop_features_tests PRIVATE minebackup_desktop)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_include_directories(minebackup_desktop_features_tests PRIVATE ${GIO2_INCLUDE_DIRS})
+        endif()
+        target_compile_options(minebackup_desktop_features_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+        add_test(NAME minebackup.phase_three.desktop COMMAND minebackup_desktop_features_tests)
     endif()
 
     add_executable(minebackup_runtime_archive_tests tests/RuntimeArchiveIntegrationTest.cpp)

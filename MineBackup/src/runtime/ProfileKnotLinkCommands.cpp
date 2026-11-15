@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProfileKnotLinkCommands.h"
 
 #include "FolderRewindFormat.h"
@@ -29,7 +30,7 @@ namespace {
 struct ResolvedTarget {
 	Config config;
 	wstring world;
-	filesystem::path fullPath;
+	NativeFs::path fullPath;
 };
 
 string LowerAscii(string value) {
@@ -103,7 +104,7 @@ optional<ResolvedTarget> ResolveTarget(
 			(void)index;
 			for (const auto& [world, description] : config.worlds) {
 				(void)description;
-				const filesystem::path path = filesystem::path(config.saveRoot) / world;
+				const NativeFs::path path = NativeFs::path(config.saveRoot) / world;
 				const auto use = ProbeRuntimeWorldUse(path);
 				if (use.state == FileUseState::Unknown) {
 					error = "Could not determine whether a configured world is active.";
@@ -138,14 +139,14 @@ optional<ResolvedTarget> ResolveTarget(
 	if (TryParseIndex(selector, index) && index < config->worlds.size()) {
 		const auto& world = config->worlds[index].first;
 		return ResolvedTarget{*config, world,
-			filesystem::path(config->saveRoot) / world};
+			NativeFs::path(config->saveRoot) / world};
 	}
 	const wstring wide = utf8_to_wstring(selector);
 	for (const auto& [world, description] : config->worlds) {
 		(void)description;
-		const filesystem::path full = filesystem::path(config->saveRoot) / world;
+		const NativeFs::path full = NativeFs::path(config->saveRoot) / world;
 		if (world == wide
-			|| full.lexically_normal() == filesystem::path(wide).lexically_normal()) {
+			|| full.lexically_normal() == NativeFs::path(wide).lexically_normal()) {
 			return ResolvedTarget{*config, world, full};
 		}
 	}
@@ -222,7 +223,7 @@ optional<BackupRequest> ResolveBackupRequest(
 	return request;
 }
 
-filesystem::path LocalArchive(
+NativeFs::path LocalArchive(
 	const ResolvedTarget& target,
 	const wstring& backupFile) {
 	FolderRewindFormat::StoragePaths paths;
@@ -239,7 +240,7 @@ optional<wstring> LatestLocalBackup(
 	for (auto current = entries.rbegin(); current != entries.rend(); ++current) {
 		if (!WorldIdentity::Matches(target.config, target.world, *current)) continue;
 		error_code error;
-		if (filesystem::is_regular_file(
+		if (NativeFs::is_regular_file(
 				LocalArchive(target, current->backupFile), error) && !error) {
 			return current->backupFile;
 		}
@@ -448,7 +449,7 @@ struct ProfileKnotLinkCommands::Implementation {
 				if (!WorldIdentity::Matches(
 						target->config, target->world, entry)) continue;
 				error_code fileError;
-				if (filesystem::is_regular_file(
+				if (NativeFs::is_regular_file(
 						LocalArchive(*target, entry.backupFile), fileError) && !fileError) {
 					backups.push_back(wstring_to_utf8(entry.backupFile));
 				}
@@ -502,7 +503,7 @@ struct ProfileKnotLinkCommands::Implementation {
 			for (const auto& [world, description] : config->worlds) {
 				(void)description;
 				const ResolvedTarget target{*config, world,
-					filesystem::path(config->saveRoot) / world};
+					NativeFs::path(config->saveRoot) / world};
 				string backupError;
 				auto backup = ResolveBackupRequest(runtime, target, request, backupError);
 				if (!backup) return error(backupError);

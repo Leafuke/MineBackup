@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "WorldIdentity.h"
 
 #include "FolderRewindFormat.h"
@@ -14,14 +15,11 @@ using namespace std;
 namespace WorldIdentity {
 namespace {
 
-wstring StorageKey(wstring value) {
-#ifdef _WIN32
-	transform(value.begin(), value.end(), value.begin(), ::towlower);
-#endif
-	return value;
+bool SameStorage(const NativeFs::path& root, const wstring& left, const wstring& right) {
+    return PathIdentity::PathsEqual(root / left, root / right);
 }
 
-bool SamePath(const filesystem::path& left, const filesystem::path& right) {
+bool SamePath(const NativeFs::path& left, const NativeFs::path& right) {
 	return PathIdentity::PathsEqual(left, right);
 }
 
@@ -41,11 +39,11 @@ bool TryBuildNormalized(
 			+ Describe(config.configId, normalized);
 		return false;
 	}
-	const filesystem::path sourceRoot =
+	const NativeFs::path sourceRoot =
 		PathIdentity::NormalizeExistingOrProspectivePath(config.saveRoot);
-	const filesystem::path sourcePath =
+	const NativeFs::path sourcePath =
 		PathIdentity::NormalizeExistingOrProspectivePath(sourceRoot / normalized);
-	const filesystem::path backupRoot =
+	const NativeFs::path backupRoot =
 		PathIdentity::NormalizeExistingOrProspectivePath(config.backupPath);
 	FolderRewindFormat::StoragePaths storage;
 	if (!FolderRewindFormat::TryResolveStoragePaths(
@@ -82,7 +80,7 @@ bool TryBuildFromHistory(
 	const auto identities = ConfigWorldIdentities(config);
 	if (!entry.worldPath.empty()) {
 		const auto found = find_if(identities.begin(), identities.end(), [&](const Value& candidate) {
-			return SamePath(filesystem::path(entry.worldPath), candidate.sourcePath);
+			return SamePath(NativeFs::path(entry.worldPath), candidate.sourcePath);
 		});
 		if (found != identities.end()
 			&& count_if(identities.begin(), identities.end(), [&](const Value& candidate) {
@@ -96,14 +94,12 @@ bool TryBuildFromHistory(
 		return false;
 	}
 	const auto found = find_if(identities.begin(), identities.end(), [&](const Value& candidate) {
-		return StorageKey(candidate.storageFolderName) == StorageKey(entry.worldName);
+		return SameStorage(candidate.backupRoot, candidate.storageFolderName, entry.worldName);
 	});
 	if (found != identities.end()
 		&& count_if(identities.begin(), identities.end(), [&](const Value& candidate) {
-			return PathIdentity::BuildPathIdentityKey(candidate.backupRoot)
-				== PathIdentity::BuildPathIdentityKey(found->backupRoot)
-				&& StorageKey(candidate.storageFolderName)
-					== StorageKey(found->storageFolderName);
+			return PathIdentity::PathsEqual(candidate.backupRoot, found->backupRoot)
+				&& SameStorage(candidate.backupRoot, candidate.storageFolderName, found->storageFolderName);
 		}) == 1) {
 		value = *found;
 		value.backupFile = entry.backupFile;
@@ -143,14 +139,12 @@ bool TryBuild(
 	if (TryBuildNormalized(config, normalized, value, errorText)) return true;
 	const auto identities = ConfigWorldIdentities(config);
 	const auto found = find_if(identities.begin(), identities.end(), [&](const Value& candidate) {
-		return StorageKey(candidate.storageFolderName) == StorageKey(normalized);
+		return SameStorage(candidate.backupRoot, candidate.storageFolderName, normalized);
 	});
 	if (found != identities.end()
 		&& count_if(identities.begin(), identities.end(), [&](const Value& candidate) {
-			return PathIdentity::BuildPathIdentityKey(candidate.backupRoot)
-				== PathIdentity::BuildPathIdentityKey(found->backupRoot)
-				&& StorageKey(candidate.storageFolderName)
-					== StorageKey(found->storageFolderName);
+			return PathIdentity::PathsEqual(candidate.backupRoot, found->backupRoot)
+				&& SameStorage(candidate.backupRoot, candidate.storageFolderName, found->storageFolderName);
 		}) == 1) {
 		value = *found;
 		if (errorText) errorText->clear();
@@ -163,7 +157,7 @@ bool TryResolveHistory(const Config& config, const HistoryEntry& entry, Value& v
  if (!TryBuildFromHistory(config, entry, value)) return false;
  const auto conflicts = FindStorageConflicts({{0, config}});
  return none_of(conflicts.begin(), conflicts.end(), [&](const auto& conflict) {
-  return StorageKey(conflict.storageFolderName) == StorageKey(value.storageFolderName);
+  return SameStorage(value.backupRoot, conflict.storageFolderName, value.storageFolderName);
  });
 }
 
@@ -177,9 +171,9 @@ bool Matches(
 	Value target;
 	if (!TryBuild(config, requestedWorldPath, target, nullptr)) return false;
 	if (!entry.worldPath.empty()
-		&& SamePath(filesystem::path(entry.worldPath), target.sourcePath)) return true;
+		&& SamePath(NativeFs::path(entry.worldPath), target.sourcePath)) return true;
 	if (!entry.worldPath.empty()) return false;
-	if (StorageKey(entry.worldName) == StorageKey(target.storageFolderName)) {
+	if (SameStorage(target.backupRoot, entry.worldName, target.storageFolderName)) {
 		Value resolved;
 		return TryBuildFromHistory(config, entry, resolved)
 			&& SamePath(resolved.sourcePath, target.sourcePath);
@@ -187,10 +181,8 @@ bool Matches(
 	const auto identities = ConfigWorldIdentities(config);
 	const auto sameStorageCount = count_if(identities.begin(), identities.end(),
 		[&](const Value& candidate) {
-			return PathIdentity::BuildPathIdentityKey(candidate.backupRoot)
-				== PathIdentity::BuildPathIdentityKey(target.backupRoot)
-				&& StorageKey(candidate.storageFolderName)
-					== StorageKey(target.storageFolderName);
+			return PathIdentity::PathsEqual(candidate.backupRoot, target.backupRoot)
+				&& SameStorage(candidate.backupRoot, candidate.storageFolderName, target.storageFolderName);
 		});
 	// 仅兼容没有 worldPath 的旧历史，而且必须保证 storage key 唯一。
 	return sameStorageCount == 1 && entry.worldName == target.relativeWorldPath;
@@ -211,7 +203,7 @@ bool SameHistoryEntry(
 	const auto identities = ConfigWorldIdentities(config);
 	const auto storageMatches = count_if(identities.begin(), identities.end(),
 		[&](const Value& candidate) {
-			return StorageKey(candidate.storageFolderName) == StorageKey(left.worldName);
+			return SameStorage(candidate.backupRoot, candidate.storageFolderName, left.worldName);
 		});
 	const auto relativeMatches = count_if(identities.begin(), identities.end(),
 		[&](const Value& candidate) {
@@ -225,24 +217,28 @@ vector<StorageConflict> FindStorageConflicts(const map<int, Config>& configs) {
 	struct Occupant {
 		wstring configId;
 		wstring worldPath;
-		filesystem::path backupRoot;
+		NativeFs::path backupRoot;
 		wstring storageFolderName;
 	};
-	map<wstring, Occupant> occupied;
+	vector<Occupant> occupied;
 	vector<StorageConflict> conflicts;
 	for (const auto& [index, config] : configs) {
 		(void)index;
 		for (const auto& value : ConfigWorldIdentities(config)) {
-			const wstring key = PathIdentity::BuildPathIdentityKey(value.backupRoot) + L"\n"
-				+ StorageKey(value.storageFolderName);
 			const Occupant current{
-				value.configId, value.relativeWorldPath, value.backupRoot,
-				value.storageFolderName};
-			const auto [it, inserted] = occupied.emplace(key, current);
-			if (inserted) continue;
+                value.configId, value.relativeWorldPath, value.backupRoot,
+                value.storageFolderName};
+            const auto it = find_if(occupied.begin(), occupied.end(), [&](const auto& previous) {
+                const auto comparison = PathIdentity::Compare(
+                    previous.backupRoot / previous.storageFolderName,
+                    current.backupRoot / current.storageFolderName, true);
+                // Unknown names cannot safely share an archive store.
+                return comparison.relation != PathIdentity::Relation::Different;
+            });
+            if (it == occupied.end()) { occupied.push_back(current); continue; }
 			conflicts.push_back({
-				it->second.backupRoot.wstring(), it->second.storageFolderName,
-				it->second.configId, it->second.worldPath,
+				it->backupRoot.wstring(), it->storageFolderName,
+				it->configId, it->worldPath,
 				current.configId, current.worldPath});
 		}
 	}

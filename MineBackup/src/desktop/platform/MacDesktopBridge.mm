@@ -7,6 +7,7 @@
 #include "text_to_text.h"
 
 #import <AppKit/AppKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <ServiceManagement/ServiceManagement.h>
 #import <UserNotifications/UserNotifications.h>
@@ -349,13 +350,19 @@ DesktopPathResult MacSelectFolder() {
     return OpenPanel(true);
 }
 
-DesktopPathResult MacSelectSaveFile(const wstring& defaultFileName, const wstring& filter) {
-    (void)filter;
-    return OnMainThread([&defaultFileName]() {
+DesktopPathResult MacSelectSaveFile(const SaveFileOptions& options) {
+    const auto& defaultFileName=options.defaultName;
+    return OnMainThread([&]() {
         @autoreleasepool {
             [NSApplication sharedApplication];
             NSSavePanel* panel = [NSSavePanel savePanel];
             panel.canCreateDirectories = YES;
+            NSMutableArray<UTType*>* types=[NSMutableArray array];
+            for(const auto& type:options.types)for(const auto& extension:type.extensions) {
+                UTType* item=[UTType typeWithFilenameExtension:NativeString(extension)];if(item)[types addObject:item];
+            }
+            if(types.count) panel.allowedContentTypes=types;
+            panel.allowsOtherFileTypes=NO;
             panel.title = NativeString(L("DIALOG_SAVE_FILE_TITLE"));
             panel.message = NativeString(L("DIALOG_SAVE_FILE_MESSAGE"));
             panel.prompt = NativeString(L("BUTTON_SAVE"));

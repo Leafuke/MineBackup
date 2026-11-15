@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "FileUse.h"
 #include "Platform_linux.h"
 #include "DesktopPlatform.h"
@@ -49,7 +50,7 @@ static bool EnsureGtkInitialized() {
 #include <cstring>
 
 using namespace std;
-namespace fs = std::filesystem;
+namespace fs = NativeFs;
 
 #ifdef MB_HAVE_APPINDICATOR
 static AppIndicator* g_indicator = nullptr;
@@ -132,7 +133,7 @@ void MessageBoxWin(const std::string& title, const std::string& message, int ico
     std::cerr << "[" << title << "] " << message << std::endl;
 }
 
-DesktopPathResult SelectLinuxPathDialog(LinuxPathDialog kind,const std::wstring& name) {
+DesktopPathResult SelectLinuxPathDialog(LinuxPathDialog kind,const std::wstring& name,const SaveFileOptions* options) {
 #ifdef MB_HAVE_GTK
     if (!EnsureGtkInitialized()) return {CapabilityStatus::Failed(L"GTK could not connect to a graphical session."),{},false};
     auto action=kind==LinuxPathDialog::Folder?GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER:
@@ -141,10 +142,18 @@ DesktopPathResult SelectLinuxPathDialog(LinuxPathDialog kind,const std::wstring&
         kind==LinuxPathDialog::Folder?L("DIALOG_SELECT_FOLDER_TITLE"):L("DIALOG_SELECT_FILE_TITLE"),nullptr,action,L("BUTTON_SELECT"),L("BUTTON_CANCEL"));
     if(!dialog)return {CapabilityStatus::Failed(L"The native file chooser could not be created."),{},false};
     if(!name.empty())gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog),wstring_to_utf8(name).c_str());
+    if(kind==LinuxPathDialog::Save) {
+        gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dialog),TRUE);
+        if(options) for(const auto& type:options->types) {
+            auto* filter=gtk_file_filter_new();gtk_file_filter_set_name(filter,wstring_to_utf8(type.label).c_str());
+            for(const auto& ext:type.extensions)gtk_file_filter_add_pattern(filter,("*."+wstring_to_utf8(ext)).c_str());
+            gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog),filter);
+        }
+    }
     int response=gtk_native_dialog_run(GTK_NATIVE_DIALOG(dialog));
     DesktopPathResult result{CapabilityStatus::Ready(),{},false};
     if(response==GTK_RESPONSE_ACCEPT){char* selected=gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
-        if(selected){result.path=std::filesystem::path(selected);g_free(selected);}
+        if(selected){result.path=NativeFs::path(selected);g_free(selected);}
         else result.status=CapabilityStatus::Failed(L"The file chooser returned no local path.");
     }else if(response==GTK_RESPONSE_CANCEL || response==GTK_RESPONSE_DELETE_EVENT || response==GTK_RESPONSE_CLOSE)result.cancelled=true;
     else result.status=CapabilityStatus::Failed(L"The native file chooser failed.");
@@ -493,5 +502,5 @@ bool ConfirmMessageBox(const std::string& title, const std::string& message) {
 }
 
 bool IsFileLocked(const std::wstring& path) {
-    return !ProbeFileUse(std::filesystem::path(path)).IsFree();
+    return !ProbeFileUse(NativeFs::path(path)).IsFree();
 }

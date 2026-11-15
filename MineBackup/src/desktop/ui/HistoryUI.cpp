@@ -1,3 +1,4 @@
+#include "NativePath.h"
 
 // HistoryUI.cpp — 历史记录窗口
 // 从 MineBackup.cpp 拆分出，包含 ShowHistoryWindow() 函数
@@ -463,7 +464,7 @@ void ShowHistoryWindow(int requestedConfigIndex,
 		else {
 			const HistoryEntryView* selectedView =
 				FindHistoryEntryView(frameViews, entries, selectedKey);
-			const filesystem::path backupPath = filesystem::path(config.backupPath)
+			const NativeFs::path backupPath = NativeFs::path(config.backupPath)
 				/ selectedEntry->worldName / selectedEntry->backupFile;
 			const bool localFile = selectedView
 				&& (selectedView->status == HistoryFileStatus::Normal

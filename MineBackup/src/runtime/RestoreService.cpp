@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProfileTransaction.h"
 #include "RestoreService.h"
 
@@ -30,7 +31,7 @@ using namespace BackupManagerInternal;
 namespace {
 
 struct SmartRestoreArchiveGroup {
-	filesystem::path archive;
+	NativeFs::path archive;
 	vector<wstring> files;
 };
 
@@ -44,16 +45,16 @@ Diagnostic Failure(string eventId, string detail = {}) {
 
 
 
-FileUseResult WorldUse(const filesystem::path& root, const RestoreServiceDependencies& dependencies) {
+FileUseResult WorldUse(const NativeFs::path& root, const RestoreServiceDependencies& dependencies) {
     if (dependencies.probeWorldUse) return dependencies.probeWorldUse(root);
     if (!dependencies.isWorldOccupied) return ProbeRuntimeWorldUse(root);
     // Compatibility for existing injected probes; production uses the result-valued probe.
     try {
         if (dependencies.isWorldOccupied(root)) return {FileUseState::Occupied, root, 0, "World is occupied."};
-        if (!filesystem::exists(root)) return {};
+        if (!NativeFs::exists(root)) return {};
         string error;
         if (!RestoreWorkspace::ValidateSafeTree(root, error)) return {FileUseState::Unknown, root, 0, error};
-        for (const auto& entry : filesystem::recursive_directory_iterator(root)) {
+        for (const auto& entry : NativeFs::recursive_directory_iterator(root)) {
             if ((entry.path().filename() == "level.dat" || entry.path().filename() == "session.lock")
                 && dependencies.isWorldOccupied(entry.path().parent_path()))
                 return {FileUseState::Occupied, entry.path().parent_path(), 0, "Nested world is occupied."};
@@ -66,31 +67,31 @@ Diagnostic UseFailure(const FileUseResult& use) {
         use.detail + "; path=" + wstring_to_utf8(use.path.wstring()) + "; native=" + to_string(use.nativeError));
 }
 
-void CleanupMarkers(const filesystem::path& target, RestoreTree::Inventory* expected = nullptr, stop_token token = {}) {
+void CleanupMarkers(const NativeFs::path& target, RestoreTree::Inventory* expected = nullptr, stop_token token = {}) {
 	for (const wchar_t* marker : {
 		FolderRewindFormat::kInternalRestoreMarkerDirectoryName,
 		L"__MineBackup_Internal"}) {
 		error_code error;
-		const filesystem::path path = target / marker;
-		if (!filesystem::exists(path, error)) {
+		const NativeFs::path path = target / marker;
+		if (!NativeFs::exists(path, error)) {
             if (error) throw system_error(error, "Could not inspect restore marker");
             continue;
         }
         if (expected) {
-            vector<filesystem::path> removed{path.lexically_relative(target)};
-            if (filesystem::is_directory(path)) for (const auto& item : filesystem::recursive_directory_iterator(path))
+            vector<NativeFs::path> removed{path.lexically_relative(target)};
+            if (NativeFs::is_directory(path)) for (const auto& item : NativeFs::recursive_directory_iterator(path))
                 removed.push_back(item.path().lexically_relative(target));
             string detail;
             if (!RestoreTree::ApplyChanges(*expected, target, removed, {}, detail, token)) throw runtime_error(detail);
         }
 		ClearReadonlyAttributesRecursively(path);
-		filesystem::remove_all(path, error);
+		NativeFs::remove_all(path, error);
         if (error) throw system_error(error, "Could not remove restore marker");
 	}
 }
 
-void PlanLegacyPreservation(RestoreTree::Inventory& expected, const filesystem::path& current,
-    const filesystem::path& staging, vector<wstring> rules, stop_token token) {
+void PlanLegacyPreservation(RestoreTree::Inventory& expected, const NativeFs::path& current,
+    const NativeFs::path& staging, vector<wstring> rules, stop_token token) {
     rules.push_back(L"session.lock");
     const PathRuleSet matcher(rules);
     RestoreTree::Inventory source;
@@ -98,15 +99,15 @@ void PlanLegacyPreservation(RestoreTree::Inventory& expected, const filesystem::
     if (!RestoreTree::Capture(current, source, error, token)) throw runtime_error(error);
     vector<ArchiveMember> selected;
     for (const auto& [name, member] : source)
-        if (matcher.MatchesSelfOrAncestor(current / filesystem::path(name), current)) selected.push_back(member);
+        if (matcher.MatchesSelfOrAncestor(current / NativeFs::path(name), current)) selected.push_back(member);
     if (!selected.empty() && !RestoreTree::Merge(expected, selected, error, staging, token)) throw runtime_error(error);
 }
 
 bool BuildMetadataChain(
-	const filesystem::path& metadata,
-	const filesystem::path& backupRoot,
-	const filesystem::path& selected,
-	vector<filesystem::path>& chain,
+	const NativeFs::path& metadata,
+	const NativeFs::path& backupRoot,
+	const NativeFs::path& selected,
+	vector<NativeFs::path>& chain,
 	string& eventId) {
 	set<wstring> visited;
 	wstring current = selected.filename().wstring();
@@ -123,8 +124,8 @@ bool BuildMetadataChain(
 			eventId = "restore.metadata.missing";
 			return false;
 		}
-		const filesystem::path archive = backupRoot / current;
-		if (!filesystem::is_regular_file(archive)) {
+		const NativeFs::path archive = backupRoot / current;
+		if (!NativeFs::is_regular_file(archive)) {
 			eventId = "restore.chain.archive_missing";
 			return false;
 		}
@@ -146,14 +147,14 @@ bool BuildMetadataChain(
 	return true;
 }
 
-static vector<filesystem::path> BuildLegacyForwardRestoreChain(const filesystem::path& backupDir, const filesystem::path& targetBackupPath) {
-	vector<filesystem::path> backupsToApply;
-	const auto targetTime = filesystem::last_write_time(targetBackupPath);
+static vector<NativeFs::path> BuildLegacyForwardRestoreChain(const NativeFs::path& backupDir, const NativeFs::path& targetBackupPath) {
+	vector<NativeFs::path> backupsToApply;
+	const auto targetTime = NativeFs::last_write_time(targetBackupPath);
 
 	if (FolderRewindFormat::IsSmartBackupType(targetBackupPath.filename().wstring())) {
-		filesystem::path baseFullBackup;
-		auto baseFullTime = filesystem::file_time_type{};
-		for (const auto& entry : filesystem::directory_iterator(backupDir)) {
+		NativeFs::path baseFullBackup;
+		auto baseFullTime = NativeFs::file_time_type{};
+		for (const auto& entry : NativeFs::directory_iterator(backupDir)) {
 			if (!entry.is_regular_file()) continue;
 			if (!FolderRewindFormat::IsFullLikeBackupType(entry.path().filename().wstring())) continue;
 			auto entryTime = entry.last_write_time();
@@ -166,7 +167,7 @@ static vector<filesystem::path> BuildLegacyForwardRestoreChain(const filesystem:
 			return {};
 		}
 		backupsToApply.push_back(baseFullBackup);
-		for (const auto& entry : filesystem::directory_iterator(backupDir)) {
+		for (const auto& entry : NativeFs::directory_iterator(backupDir)) {
 			if (!entry.is_regular_file()) continue;
 			if (!FolderRewindFormat::IsSmartBackupType(entry.path().filename().wstring())) continue;
 			auto entryTime = entry.last_write_time();
@@ -175,7 +176,7 @@ static vector<filesystem::path> BuildLegacyForwardRestoreChain(const filesystem:
 			}
 		}
 		sort(backupsToApply.begin(), backupsToApply.end(), [](const auto& a, const auto& b) {
-			const auto left = filesystem::last_write_time(a), right = filesystem::last_write_time(b);
+			const auto left = NativeFs::last_write_time(a), right = NativeFs::last_write_time(b);
             return left != right ? left < right : a.filename() < b.filename();
 		});
 		return backupsToApply;
@@ -185,10 +186,10 @@ static vector<filesystem::path> BuildLegacyForwardRestoreChain(const filesystem:
 	return backupsToApply;
 }
 
-static vector<filesystem::path> BuildReverseRestoreChain(const filesystem::path& backupDir, const filesystem::path& targetBackupPath) {
-	vector<filesystem::path> backupsToApply;
-	const auto targetTime = filesystem::last_write_time(targetBackupPath);
-	for (const auto& entry : filesystem::directory_iterator(backupDir)) {
+static vector<NativeFs::path> BuildReverseRestoreChain(const NativeFs::path& backupDir, const NativeFs::path& targetBackupPath) {
+	vector<NativeFs::path> backupsToApply;
+	const auto targetTime = NativeFs::last_write_time(targetBackupPath);
+	for (const auto& entry : NativeFs::directory_iterator(backupDir)) {
 		if (!entry.is_regular_file()) continue;
 		if (entry.path().extension() != targetBackupPath.extension()
             || (!FolderRewindFormat::IsFullLikeBackupType(entry.path().filename().wstring())
@@ -198,7 +199,7 @@ static vector<filesystem::path> BuildReverseRestoreChain(const filesystem::path&
 		}
 	}
 	sort(backupsToApply.begin(), backupsToApply.end(), [](const auto& a, const auto& b) {
-		const auto left = filesystem::last_write_time(a), right = filesystem::last_write_time(b);
+		const auto left = NativeFs::last_write_time(a), right = NativeFs::last_write_time(b);
         return left != right ? left > right : a.filename() > b.filename();
 	});
 	return backupsToApply;
@@ -206,8 +207,8 @@ static vector<filesystem::path> BuildReverseRestoreChain(const filesystem::path&
 
 
 bool BuildSmartFilePlan(
-	const filesystem::path& metadata,
-	const vector<filesystem::path>& chain,
+	const NativeFs::path& metadata,
+	const vector<NativeFs::path>& chain,
 	SmartFilePlan& plan) {
 	if (chain.empty()) return false;
 	FolderRewindFormat::ChangeRecord base;
@@ -234,7 +235,7 @@ bool BuildSmartFilePlan(
 			}
 		}
 	}
-	map<wstring, filesystem::path> archives;
+	map<wstring, NativeFs::path> archives;
 	map<wstring, size_t> order;
 	for (size_t index = 0; index < chain.size(); ++index) {
 		archives[chain[index].filename().wstring()] = chain[index];
@@ -296,51 +297,51 @@ bool Selectors(const vector<wstring>& input, vector<wstring>& output, string& er
     return true;
 }
 
-void PrepareDirectoryLayout(const RestorePlan& plan, const filesystem::path& staging, stop_token token) {
+void PrepareDirectoryLayout(const RestorePlan& plan, const NativeFs::path& staging, stop_token token) {
     for (const auto& [name, member] : plan.expectedTree) {
         if (token.stop_requested()) throw runtime_error("Restore cancelled.");
         if (!member.directory) continue;
-        const auto destination = staging / filesystem::path(name);
-        filesystem::create_directory(destination);
-        const auto original = plan.targetWorld / filesystem::path(name);
+        const auto destination = staging / NativeFs::path(name);
+        NativeFs::create_directory(destination);
+        const auto original = plan.targetWorld / NativeFs::path(name);
         string error;
-        if (filesystem::is_directory(original) && !RestoreTree::CopyDirectoryProperties(original, destination, error))
+        if (NativeFs::is_directory(original) && !RestoreTree::CopyDirectoryProperties(original, destination, error))
             throw runtime_error(error);
     }
 }
 
-void PreserveDirectoryProperties(const filesystem::path& original, const filesystem::path& staging, stop_token token) {
+void PreserveDirectoryProperties(const NativeFs::path& original, const NativeFs::path& staging, stop_token token) {
     string error;
     RestoreTree::Inventory actual;
     if (!RestoreTree::Capture(staging, actual, error, token)) throw runtime_error(error);
     if (!RestoreTree::CopyDirectoryProperties(original, staging, error)) throw runtime_error(error);
     for (const auto& [name, member] : actual) {
         if (token.stop_requested()) throw runtime_error("Restore cancelled.");
-        if (member.directory && filesystem::is_directory(original / filesystem::path(name))
-            && !RestoreTree::CopyDirectoryProperties(original / filesystem::path(name), staging / filesystem::path(name), error))
+        if (member.directory && NativeFs::is_directory(original / NativeFs::path(name))
+            && !RestoreTree::CopyDirectoryProperties(original / NativeFs::path(name), staging / NativeFs::path(name), error))
             throw runtime_error(error);
     }
 }
 
-bool ExtractChain(const RestorePlan& plan, const filesystem::path&,
-    const filesystem::path& target, const ArchiveRunner& runner,
+bool ExtractChain(const RestorePlan& plan, const NativeFs::path&,
+    const NativeFs::path& target, const ArchiveRunner& runner,
     const AppPaths& paths, bool lowPriority) {
     for (size_t index = 0; index < plan.extractionGroups.size(); ++index) {
         const auto& group = plan.extractionGroups[index];
         auto unchanged = [&] {
             return RestoreTree::Identity(group.archive) == group.archiveIdentity
-                && filesystem::file_size(group.archive) == group.archiveSize
-                && filesystem::last_write_time(group.archive) == group.archiveModified;
+                && NativeFs::file_size(group.archive) == group.archiveSize
+                && NativeFs::last_write_time(group.archive) == group.archiveModified;
         };
         if (!unchanged()) return false;
         if (group.members.empty()) continue;
         vector<wstring> arguments{L"x", group.archive.wstring(), L"-o" + target.wstring(), L"-y", L"-spd", L"-scsUTF-8"};
-        filesystem::path list;
+        NativeFs::path list;
         if (group.selectedOnly) list = paths.runtimeRoot / (L"restore-" + FolderRewindFormat::GenerateGuidString() + L".txt");
         ScopedRuntimeArtifact cleanup(list);
         if (group.selectedOnly) {
-            filesystem::create_directories(paths.runtimeRoot);
-            ofstream output(list, ios::binary | ios::trunc);
+            NativeFs::create_directories(paths.runtimeRoot);
+            NativeFs::ofstream output(list, ios::binary | ios::trunc);
             for (const auto& member : group.members) output << wstring_to_utf8(member.path) << '\n';
             output.close();
             if (!output) return false;
@@ -357,7 +358,7 @@ RestoreService::RestoreService(RestoreServiceDependencies dependencies)
 	: dependencies_(std::move(dependencies)) {
 	if (!dependencies_.archiveRunnerFactory) {
 		dependencies_.archiveRunnerFactory = [](
-			const filesystem::path& executable,
+			const NativeFs::path& executable,
 			const AppPaths& paths,
 			stop_token stopToken) {
 			return ArchiveRunner::Resolve(executable, paths, stopToken);
@@ -373,7 +374,7 @@ RestorePlan RestoreService::BuildAndVerify(
 	RestorePlan plan;
     try {
 	plan.mode = request.mode;
-	plan.targetWorld = filesystem::path(request.config.saveRoot) / request.world.relativePath;
+	plan.targetWorld = NativeFs::path(request.config.saveRoot) / request.world.relativePath;
 	if (request.config.pendingLocalBinding) {
 		plan.diagnostics.push_back(Failure("restore.profile.binding_required"));
 		return plan;
@@ -408,14 +409,14 @@ RestorePlan RestoreService::BuildAndVerify(
 		plan.diagnostics.push_back(Failure("restore.storage.invalid", wstring_to_utf8(normalized)));
 		return plan;
 	}
-	const filesystem::path backupRoot = storagePaths.backupSubDir;
+	const NativeFs::path backupRoot = storagePaths.backupSubDir;
 	plan.selectedArchive = request.archive.is_absolute()
 		? request.archive.lexically_normal()
 		: (backupRoot / request.archive).lexically_normal();
 	if (!request.standaloneArchive && (!PathIdentity::IsEqualOrDescendant(plan.selectedArchive, backupRoot) || !PathIdentity::PathsEqual(plan.selectedArchive.parent_path(), backupRoot))) {
         plan.diagnostics.push_back(Failure("restore.backup.outside_storage")); return plan;
     }
-    if (!filesystem::is_regular_file(plan.selectedArchive)) {
+    if (!NativeFs::is_regular_file(plan.selectedArchive)) {
 		plan.diagnostics.push_back(Failure("restore.backup.not_found",
 			wstring_to_utf8(plan.selectedArchive.wstring())));
 		return plan;
@@ -464,8 +465,8 @@ RestorePlan RestoreService::BuildAndVerify(
         }
         for (const auto& group : pinned->extractionGroups) {
             if (RestoreTree::Identity(group.archive) != group.archiveIdentity
-                || filesystem::file_size(group.archive) != group.archiveSize
-                || filesystem::last_write_time(group.archive) != group.archiveModified) {
+                || NativeFs::file_size(group.archive) != group.archiveSize
+                || NativeFs::last_write_time(group.archive) != group.archiveModified) {
                 plan.diagnostics.push_back(Failure("restore.archive.changed")); return plan;
             }
         }
@@ -504,8 +505,8 @@ RestorePlan RestoreService::BuildAndVerify(
         RestoreExtractionGroup group;
         group.archive = archive;
         group.archiveIdentity = RestoreTree::Identity(archive);
-        group.archiveSize = filesystem::file_size(archive);
-        group.archiveModified = filesystem::last_write_time(archive);
+        group.archiveSize = NativeFs::file_size(archive);
+        group.archiveModified = NativeFs::last_write_time(archive);
         if (!group.archiveIdentity) { plan.diagnostics.push_back(Failure("restore.archive.unreadable")); return plan; }
         const auto tested = runner.Execute({L"t", archive.wstring(), L"-y"}, {}, request.config.useLowPriority);
         if (tested.status != ProcessStatus::Succeeded) {
@@ -517,8 +518,8 @@ RestorePlan RestoreService::BuildAndVerify(
             plan.code = inventory.status == ProcessStatus::Cancelled ? OperationCode::Cancelled : OperationCode::VerificationFailed;
             plan.diagnostics.push_back(Failure("restore.archive.paths_unsupported", inventory.error)); return plan;
         }
-        if (RestoreTree::Identity(archive) != group.archiveIdentity || filesystem::file_size(archive) != group.archiveSize
-            || filesystem::last_write_time(archive) != group.archiveModified) {
+        if (RestoreTree::Identity(archive) != group.archiveIdentity || NativeFs::file_size(archive) != group.archiveSize
+            || NativeFs::last_write_time(archive) != group.archiveModified) {
             plan.diagnostics.push_back(Failure("restore.archive.changed")); return plan;
         }
         group.selectedOnly = plan.usesExactSmartPlan || !selectors.empty();
@@ -584,7 +585,7 @@ RestorePlan RestoreService::VerifyAndRepair(const RestoreRequest& request, bool 
         if (plan.code == OperationCode::RestoreFailed) {
             const auto runner = dependencies_.archiveRunnerFactory(request.config.zipPath, dependencies_.paths, stopToken);
             auto available = plan.archiveChain;
-            if (filesystem::is_regular_file(plan.selectedArchive)) available.push_back(plan.selectedArchive);
+            if (NativeFs::is_regular_file(plan.selectedArchive)) available.push_back(plan.selectedArchive);
             for (const auto& archive : available) {
                 string error;
                 if (!runner.ValidateMembers(archive, error, request.config.useLowPriority)) {
@@ -779,7 +780,7 @@ const char* ToString(RestoreMode mode) noexcept {
 }
 
 bool RestoreService::StageVerifiedSnapshot(const RestoreRequest& request,
-    const filesystem::path& staging, string& error, stop_token stopToken) const {
+    const NativeFs::path& staging, string& error, stop_token stopToken) const {
     try {
     if (FolderRewindFormat::IsPartialBackupType(request.archive.filename().wstring())) {
         error = "A partial archive is not a complete source snapshot."; return false;
@@ -797,10 +798,10 @@ bool RestoreService::StageVerifiedSnapshot(const RestoreRequest& request,
         error = "Snapshot staging must be isolated from the live world."; return false;
     }
     error_code ec;
-    if (filesystem::exists(staging, ec) || ec) {
+    if (NativeFs::exists(staging, ec) || ec) {
         error = "Snapshot staging directory must not already exist."; return false;
     }
-    filesystem::create_directories(staging, ec);
+    NativeFs::create_directories(staging, ec);
     if (ec) { error = ec.message(); return false; }
     if (!RestoreTree::CopyDirectoryProperties(plan.targetWorld, staging, error)) return false;
     PrepareDirectoryLayout(plan, staging, stopToken);
@@ -811,7 +812,7 @@ bool RestoreService::StageVerifiedSnapshot(const RestoreRequest& request,
         error = "Could not materialize the verified archive chain."; return false;
     }
     if (!RestoreTree::ValidateOutput(plan.expectedTree, staging, error, stopToken)) return false;
-    filesystem::remove_all(staging / FolderRewindFormat::kInternalRestoreMarkerDirectoryName, ec);
+    NativeFs::remove_all(staging / FolderRewindFormat::kInternalRestoreMarkerDirectoryName, ec);
     if (ec) { error = ec.message(); return false; }
     return !stopToken.stop_requested();
     } catch (const exception& exception) { error = exception.what(); return false; }

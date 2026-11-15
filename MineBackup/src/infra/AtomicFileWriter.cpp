@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "AtomicFileWriter.h"
 
 #include <algorithm>
@@ -48,23 +49,23 @@ wstring ErrorText(
     return text;
 }
 
-bool IsLinkOrReparsePoint(const filesystem::path& path) {
+bool IsLinkOrReparsePoint(const NativeFs::path& path) {
     error_code error;
-    if (!filesystem::exists(path, error) || error) return false;
+    if (!NativeFs::exists(path, error) || error) return false;
 #ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(path.c_str());
+    const DWORD attributes = GetFileAttributesW(NativePath::Io(path).c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 #else
-    return filesystem::is_symlink(filesystem::symlink_status(path, error));
+    return NativeFs::is_symlink(NativeFs::symlink_status(path, error));
 #endif
 }
 
-bool HasLinkOrReparsePointInExistingPath(const filesystem::path& path) {
-    filesystem::path cursor;
+bool HasLinkOrReparsePointInExistingPath(const NativeFs::path& path) {
+    NativeFs::path cursor;
     for (const auto& component : path) {
         cursor /= component;
         error_code error;
-        if (!filesystem::exists(cursor, error)) {
+        if (!NativeFs::exists(cursor, error)) {
             if (error) return true;
             continue;
         }
@@ -73,9 +74,9 @@ bool HasLinkOrReparsePointInExistingPath(const filesystem::path& path) {
     return false;
 }
 
-bool SyncFile(const filesystem::path& path) {
+bool SyncFile(const NativeFs::path& path) {
 #ifdef _WIN32
-    HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    HANDLE handle = CreateFileW(NativePath::Io(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return false;
     const bool success = FlushFileBuffers(handle) != FALSE;
@@ -90,7 +91,7 @@ bool SyncFile(const filesystem::path& path) {
 #endif
 }
 
-bool SyncDirectory(const filesystem::path& path) {
+bool SyncDirectory(const NativeFs::path& path) {
 #ifdef _WIN32
     (void)path;
     return true;
@@ -114,9 +115,9 @@ bool IsSharingViolation(DWORD error) {
     return error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION;
 }
 
-bool TargetHasIncompatibleDeleteSharing(const filesystem::path& target) {
+bool TargetHasIncompatibleDeleteSharing(const NativeFs::path& target) {
     HANDLE probe = CreateFileW(
-        target.c_str(),
+        NativePath::Io(target).c_str(),
         DELETE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
@@ -130,7 +131,7 @@ bool TargetHasIncompatibleDeleteSharing(const filesystem::path& target) {
     return IsSharingViolation(GetLastError());
 }
 
-bool IsTransientReplaceError(DWORD error, const filesystem::path& target) {
+bool IsTransientReplaceError(DWORD error, const NativeFs::path& target) {
     if (IsSharingViolation(error)) return true;
     // MoveFileExW reports ERROR_ACCESS_DENIED for some handles that do not
     // share DELETE. Confirm that specific sharing condition before retrying;
@@ -140,15 +141,15 @@ bool IsTransientReplaceError(DWORD error, const filesystem::path& target) {
 #endif
 
 ReplaceResult Replace(
-    const filesystem::path& source,
-    const filesystem::path& target,
+    const NativeFs::path& source,
+    const NativeFs::path& target,
     const function<void(const error_code&, size_t)>& failureObserver = {}) {
     ReplaceResult result;
 #ifdef _WIN32
     constexpr array<DWORD, 6> retryDelaysMs{5, 10, 20, 40, 80, 160};
     for (size_t attempt = 0;; ++attempt) {
         result.attempts = attempt + 1;
-        if (MoveFileExW(source.c_str(), target.c_str(),
+        if (MoveFileExW(NativePath::Io(source).c_str(), NativePath::Io(target).c_str(),
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             result.success = true;
             return result;
@@ -165,14 +166,14 @@ ReplaceResult Replace(
     }
 #else
     ++result.attempts;
-    filesystem::rename(source, target, result.error);
+    NativeFs::rename(source, target, result.error);
     if (result.error && failureObserver) failureObserver(result.error, result.attempts);
     result.success = !result.error;
     return result;
 #endif
 }
 
-filesystem::path UniqueSibling(const filesystem::path& target, const wchar_t* suffix) {
+NativeFs::path UniqueSibling(const NativeFs::path& target, const wchar_t* suffix) {
 #ifdef _WIN32
     const auto process = static_cast<unsigned long long>(GetCurrentProcessId());
 #else
@@ -182,12 +183,12 @@ filesystem::path UniqueSibling(const filesystem::path& target, const wchar_t* su
         (target.filename().wstring() + suffix + L"." + to_wstring(process) + L"." + to_wstring(++g_counter));
 }
 
-void RemoveQuietly(const filesystem::path& path);
+void RemoveQuietly(const NativeFs::path& path);
 
 bool WriteExclusiveTemporary(
-    const filesystem::path& target,
+    const NativeFs::path& target,
     const StreamProducer& producer,
-    filesystem::path& temporary,
+    NativeFs::path& temporary,
     string& expectedHash,
     uintmax_t& expectedSize,
     wstring& errorText) {
@@ -196,7 +197,7 @@ bool WriteExclusiveTemporary(
         Sha256 hash;
         expectedSize = 0;
 #ifdef _WIN32
-        HANDLE handle = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+        HANDLE handle = CreateFileW(NativePath::Io(temporary).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_TEMPORARY, nullptr);
         if (handle == INVALID_HANDLE_VALUE) {
             if (GetLastError() == ERROR_FILE_EXISTS || GetLastError() == ERROR_ALREADY_EXISTS) continue;
@@ -279,23 +280,23 @@ bool WriteExclusiveTemporary(
     return false;
 }
 
-bool VerifyFile(const filesystem::path& path, const string& expectedHash, uintmax_t expectedSize) {
+bool VerifyFile(const NativeFs::path& path, const string& expectedHash, uintmax_t expectedSize) {
     error_code error;
-    if (filesystem::file_size(path, error) != expectedSize || error) return false;
+    if (NativeFs::file_size(path, error) != expectedSize || error) return false;
 
     string actualHash;
     wstring hashError;
     return Sha256::FileHex(path, actualHash, hashError) && actualHash == expectedHash;
 }
 
-void RemoveQuietly(const filesystem::path& path) {
+void RemoveQuietly(const NativeFs::path& path) {
     error_code ignored;
-    filesystem::remove(path, ignored);
+    NativeFs::remove(path, ignored);
 }
 
 } // namespace
 
-WriteResult WriteStreamed(const filesystem::path& requestedTarget, const StreamProducer& producer, const WriteOptions& options) {
+WriteResult WriteStreamed(const NativeFs::path& requestedTarget, const StreamProducer& producer, const WriteOptions& options) {
     lock_guard<mutex> writeLock(g_writeMutex);
     WriteResult result;
     if (requestedTarget.empty()) {
@@ -304,19 +305,19 @@ WriteResult WriteStreamed(const filesystem::path& requestedTarget, const StreamP
     }
 
     error_code error;
-    filesystem::path target = filesystem::absolute(requestedTarget, error).lexically_normal();
+    NativeFs::path target = NativeFs::absolute(requestedTarget, error).lexically_normal();
     if (error) {
         result.error = ErrorText(L"Could not resolve the atomic write target", error);
         return result;
     }
 
-    const filesystem::path parent = target.parent_path();
+    const NativeFs::path parent = target.parent_path();
     if (HasLinkOrReparsePointInExistingPath(target)) {
         result.error = L"Atomic writes do not follow a symlink or reparse-point target.";
         return result;
     }
     if (options.createParentDirectories) {
-        filesystem::create_directories(parent, error);
+        NativeFs::create_directories(parent, error);
         if (error) {
             result.error = ErrorText(L"Could not create the atomic write directory", error);
             return result;
@@ -327,7 +328,7 @@ WriteResult WriteStreamed(const filesystem::path& requestedTarget, const StreamP
         return result;
     }
 
-    filesystem::path temporary;
+    NativeFs::path temporary;
     string expectedHash;
     uintmax_t expectedSize = 0;
     if (!WriteExclusiveTemporary(target, producer, temporary, expectedHash, expectedSize, result.error)) {
@@ -340,7 +341,7 @@ WriteResult WriteStreamed(const filesystem::path& requestedTarget, const StreamP
         return result;
     }
 
-    const bool targetExists = filesystem::exists(target, error) && !error;
+    const bool targetExists = NativeFs::exists(target, error) && !error;
     if (error) {
         result.error = ErrorText(L"Could not inspect the atomic write target", error);
         RemoveQuietly(temporary);
@@ -349,8 +350,8 @@ WriteResult WriteStreamed(const filesystem::path& requestedTarget, const StreamP
 
     if (options.keepBackup && targetExists) {
         result.backupPath = target.wstring() + L".bak";
-        const filesystem::path backupTemporary = UniqueSibling(result.backupPath, L".tmp");
-        filesystem::copy_file(target, backupTemporary, filesystem::copy_options::overwrite_existing, error);
+        const NativeFs::path backupTemporary = UniqueSibling(result.backupPath, L".tmp");
+        NativeFs::copy_file(target, backupTemporary, NativeFs::copy_options::overwrite_existing, error);
         if (error || !SyncFile(backupTemporary)) {
             result.error = ErrorText(L"Could not preserve the previous file as a backup", error);
             RemoveQuietly(backupTemporary);
@@ -400,7 +401,7 @@ WriteResult WriteStreamed(const filesystem::path& requestedTarget, const StreamP
     return result;
 }
 
-WriteResult ReplacePreparedFile(const filesystem::path& source, const filesystem::path& target,
+WriteResult ReplacePreparedFile(const NativeFs::path& source, const NativeFs::path& target,
  const WriteOptions& options) {
  WriteResult result;
  if (HasLinkOrReparsePointInExistingPath(source) || HasLinkOrReparsePointInExistingPath(target)
@@ -413,7 +414,7 @@ WriteResult ReplacePreparedFile(const filesystem::path& source, const filesystem
  result.commitState = WriteCommitState::Durable; result.success = true; return result;
 }
 
-WriteResult WriteText(const filesystem::path& requestedTarget, const string& content, const WriteOptions& options) {
+WriteResult WriteText(const NativeFs::path& requestedTarget, const string& content, const WriteOptions& options) {
     return WriteStreamed(requestedTarget, [&](const ChunkSink& sink) {
         return sink(content);
     }, options);

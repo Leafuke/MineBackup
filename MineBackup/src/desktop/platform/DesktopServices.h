@@ -37,6 +37,13 @@ struct DesktopPathResult {
     std::filesystem::path path;
     bool cancelled = false;
 };
+struct SaveFileType { std::wstring label; std::vector<std::wstring> extensions; };
+struct SaveFileOptions {
+    std::wstring defaultName;
+    std::vector<SaveFileType> types;
+    std::wstring defaultExtension;
+};
+bool ValidateSavePath(const SaveFileOptions&, std::filesystem::path&, std::wstring& error);
 
 struct GlobalHotkeyBinding {
     int hotkeyId = 0;
@@ -93,8 +100,7 @@ class DesktopServices {
 
     [[nodiscard]] virtual DesktopPathResult SelectFile() = 0;
     [[nodiscard]] virtual DesktopPathResult SelectFolder() = 0;
-    [[nodiscard]] virtual DesktopPathResult SelectSaveFile(const std::wstring& defaultFileName = {},
-                                                           const std::wstring& filter = {}) = 0;
+    [[nodiscard]] virtual DesktopPathResult SelectSaveFile(const SaveFileOptions& options) = 0;
     [[nodiscard]] virtual CapabilityStatus OpenUri(const std::wstring& uri) = 0;
     [[nodiscard]] virtual CapabilityStatus OpenFolder(const std::filesystem::path& folder) = 0;
     [[nodiscard]] virtual CapabilityStatus RevealInFolder(const std::filesystem::path& folder,
@@ -104,6 +110,7 @@ class DesktopServices {
     [[nodiscard]] virtual CapabilityStatus
     ConfigureGlobalHotkeys(const std::vector<GlobalHotkeyBinding>& bindings) = 0;
     [[nodiscard]] virtual CapabilityStatus SetAutostart(bool enabled) = 0;
+    virtual CapabilityStatus ReconcileAutostart(bool enabled) { return SetAutostart(enabled); }
     [[nodiscard]] virtual CapabilityStatus OpenAutostartSettings() = 0;
     [[nodiscard]] virtual CapabilityStatus ActivateWindow() = 0;
     [[nodiscard]] virtual CapabilityStatus RestartApplication() = 0;

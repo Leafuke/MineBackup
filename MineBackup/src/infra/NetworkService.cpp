@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "NetworkService.h"
 
 #include "Sha256.h"
@@ -40,32 +41,32 @@ bool IsValidRequest(const NetworkRequest& request) {
         && request.maximumRedirects <= 5;
 }
 
-bool IsLinkOrReparsePoint(const filesystem::path& path) {
+bool IsLinkOrReparsePoint(const NativeFs::path& path) {
     error_code error;
-    if (!filesystem::exists(path, error) || error) return false;
-    if (filesystem::is_symlink(filesystem::symlink_status(path, error))) return true;
+    if (!NativeFs::exists(path, error) || error) return false;
+    if (NativeFs::is_symlink(NativeFs::symlink_status(path, error))) return true;
 #ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(path.c_str());
+    const DWORD attributes = GetFileAttributesW(NativePath::Io(path).c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 #else
     return false;
 #endif
 }
 
-bool HasLinkInExistingPath(const filesystem::path& path) {
-    filesystem::path cursor;
+bool HasLinkInExistingPath(const NativeFs::path& path) {
+    NativeFs::path cursor;
     error_code error;
-    const auto absolute = filesystem::absolute(path, error);
+    const auto absolute = NativeFs::absolute(path, error);
     if (error) return true;
     for (const auto& component : absolute) {
         cursor /= component;
-        if (filesystem::exists(cursor, error) && !error && IsLinkOrReparsePoint(cursor)) return true;
+        if (NativeFs::exists(cursor, error) && !error && IsLinkOrReparsePoint(cursor)) return true;
         if (error) return true;
     }
     return false;
 }
 
-filesystem::path UniqueSibling(const filesystem::path& destination) {
+NativeFs::path UniqueSibling(const NativeFs::path& destination) {
 #ifdef _WIN32
     const auto processId = static_cast<unsigned long long>(GetCurrentProcessId());
 #else
@@ -75,14 +76,14 @@ filesystem::path UniqueSibling(const filesystem::path& destination) {
         const auto candidate = destination.parent_path() / (destination.filename().wstring() + L".download."
             + to_wstring(processId) + L"." + to_wstring(++g_downloadCounter));
         error_code error;
-        if (!filesystem::exists(candidate, error) && !error) return candidate;
+        if (!NativeFs::exists(candidate, error) && !error) return candidate;
     }
     return {};
 }
 
-bool SyncFile(const filesystem::path& path) {
+bool SyncFile(const NativeFs::path& path) {
 #ifdef _WIN32
-    HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    HANDLE handle = CreateFileW(NativePath::Io(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return false;
     const bool success = FlushFileBuffers(handle) != FALSE;
@@ -97,7 +98,7 @@ bool SyncFile(const filesystem::path& path) {
 #endif
 }
 
-bool SyncDirectory(const filesystem::path& path) {
+bool SyncDirectory(const NativeFs::path& path) {
 #ifdef _WIN32
     (void)path;
     return true;
@@ -110,16 +111,16 @@ bool SyncDirectory(const filesystem::path& path) {
 #endif
 }
 
-bool ReplaceFile(const filesystem::path& source, const filesystem::path& destination, error_code& error) {
+bool ReplaceFile(const NativeFs::path& source, const NativeFs::path& destination, error_code& error) {
 #ifdef _WIN32
-    if (MoveFileExW(source.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (MoveFileExW(NativePath::Io(source).c_str(), NativePath::Io(destination).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         error.clear();
         return true;
     }
     error = error_code(static_cast<int>(GetLastError()), system_category());
     return false;
 #else
-    filesystem::rename(source, destination, error);
+    NativeFs::rename(source, destination, error);
     return !error;
 #endif
 }
@@ -167,7 +168,7 @@ NetworkTextResult NetworkService::GetText(const NetworkRequest& request, stop_to
 
 NetworkDownloadResult NetworkService::Download(
     const NetworkRequest& request,
-    const filesystem::path& requestedDestination,
+    const NativeFs::path& requestedDestination,
     const string& requestedExpectedSha256,
     stop_token stopToken) const {
     NetworkDownloadResult output;
@@ -182,13 +183,13 @@ NetworkDownloadResult NetworkService::Download(
     }
 
     error_code error;
-    const auto destination = filesystem::absolute(requestedDestination, error).lexically_normal();
+    const auto destination = NativeFs::absolute(requestedDestination, error).lexically_normal();
     if (error || HasLinkInExistingPath(destination)) {
         output.status = NetworkStatus::IoError;
         output.error = L"The download destination is invalid or traverses a link.";
         return output;
     }
-    filesystem::create_directories(destination.parent_path(), error);
+    NativeFs::create_directories(destination.parent_path(), error);
     if (error || HasLinkInExistingPath(destination)) {
         output.status = NetworkStatus::IoError;
         output.error = L"The download destination directory could not be prepared safely.";
@@ -201,7 +202,7 @@ NetworkDownloadResult NetworkService::Download(
         output.error = L"Could not allocate a unique download staging file.";
         return output;
     }
-    ofstream file(staging, ios::binary | ios::trunc);
+    NativeFs::ofstream file(staging, ios::binary | ios::trunc);
     if (!file.is_open()) {
         output.status = NetworkStatus::IoError;
         output.error = L"Could not create the download staging file.";
@@ -265,7 +266,7 @@ NetworkDownloadResult NetworkService::Download(
 
     if (output.status != NetworkStatus::Succeeded) {
         error_code ignored;
-        filesystem::remove(staging, ignored);
+        NativeFs::remove(staging, ignored);
     }
     return output;
 }

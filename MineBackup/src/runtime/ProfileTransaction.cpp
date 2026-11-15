@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProfileTransaction.h"
 #include "json.hpp"
 #include "text_to_text.h"
@@ -13,14 +14,14 @@ constexpr const char* JournalName = ".profile-apply-transaction.json";
 constexpr array<const char*, 3> Names{"config", "jobs", "history"};
 recursive_mutex transactionMutex;
 
-filesystem::path Snapshot(const AppPaths& paths, size_t index) {
+NativeFs::path Snapshot(const AppPaths& paths, size_t index) {
     return paths.configRoot / (string(".profile-apply-") + Names[index] + ".rollback");
 }
-array<filesystem::path, 3> Targets(const AppPaths& paths) {
+array<NativeFs::path, 3> Targets(const AppPaths& paths) {
     return {paths.ConfigFile(), paths.JobsFile(), paths.HistoryFile()};
 }
-string Read(const filesystem::path& path) {
-    ifstream input(path, ios::binary);
+string Read(const NativeFs::path& path) {
+    NativeFs::ifstream input(path, ios::binary);
     if (!input.is_open()) throw runtime_error("Cannot read transaction file: " + path.string());
     string text((istreambuf_iterator<char>(input)), {});
     if (input.bad()) throw runtime_error("Cannot finish reading transaction file: " + path.string());
@@ -34,9 +35,9 @@ Writer EffectiveWriter(Writer writer) {
 void Cleanup(const AppPaths& paths) {
     // Remove the journal first. A crash must never leave prepared + missing snapshots.
     error_code error;
-    filesystem::remove(paths.configRoot / JournalName, error);
+    NativeFs::remove(paths.configRoot / JournalName, error);
     if (error) return;
-    for (size_t i = 0; i < Names.size(); ++i) filesystem::remove(Snapshot(paths, i), error);
+    for (size_t i = 0; i < Names.size(); ++i) NativeFs::remove(Snapshot(paths, i), error);
 }
 nlohmann::json Journal(const AppPaths& paths) {
     auto value = nlohmann::json::parse(Read(paths.configRoot / JournalName));
@@ -53,12 +54,12 @@ nlohmann::json Journal(const AppPaths& paths) {
 }
 }
 
-bool Inspect(const filesystem::path& configFile, vector<Diagnostic>& diagnostics) {
+bool Inspect(const NativeFs::path& configFile, vector<Diagnostic>& diagnostics) {
     lock_guard lock(transactionMutex);
     AppPaths paths;
     paths.configRoot = configFile.parent_path();
     try {
-        if (!filesystem::exists(paths.configRoot / JournalName)) return true;
+        if (!NativeFs::exists(paths.configRoot / JournalName)) return true;
         if (Journal(paths).at("phase") == "committed") return true;
         diagnostics.push_back({"profile.transaction.recovery_required", DiagnosticSeverity::Error,
             "An unfinished configuration transaction requires exclusive recovery."});
@@ -71,13 +72,13 @@ bool Inspect(const filesystem::path& configFile, vector<Diagnostic>& diagnostics
 bool Recover(const AppPaths& paths, vector<Diagnostic>& diagnostics, Writer writer) {
     lock_guard lock(transactionMutex);
     try {
-        if (!filesystem::exists(paths.configRoot / JournalName)) return true;
+        if (!NativeFs::exists(paths.configRoot / JournalName)) return true;
         const auto journal = Journal(paths);
         if (journal.at("phase") == "committed") { Cleanup(paths); return true; }
         auto write = EffectiveWriter(std::move(writer));
         auto targets = Targets(paths);
         if (journal.contains("configName")) {
-            const filesystem::path name = utf8_to_wstring(journal.at("configName").get<string>());
+            const NativeFs::path name = utf8_to_wstring(journal.at("configName").get<string>());
             if (name.empty() || name.has_parent_path() || name == L"." || name == L"..")
                 throw runtime_error("Invalid transaction configuration name");
             targets[0] = paths.configRoot / name;
@@ -94,8 +95,8 @@ bool Recover(const AppPaths& paths, vector<Diagnostic>& diagnostics, Writer writ
                 if (!restored.IsDurable()) throw runtime_error("Transaction rollback could not be persisted");
             } else {
                 error_code error;
-                filesystem::remove(targets[i], error);
-                if (error) throw filesystem::filesystem_error("Transaction rollback removal failed", targets[i], error);
+                NativeFs::remove(targets[i], error);
+                if (error) throw NativeFs::filesystem_error("Transaction rollback removal failed", targets[i], error);
             }
         }
         Cleanup(paths);
@@ -107,7 +108,7 @@ bool Recover(const AppPaths& paths, vector<Diagnostic>& diagnostics, Writer writ
     }
 }
 
-ConfigSaveResult Commit(const AppPaths& paths, const Documents& documents, Writer writer, const filesystem::path& configFile) {
+ConfigSaveResult Commit(const AppPaths& paths, const Documents& documents, Writer writer, const NativeFs::path& configFile) {
     lock_guard lock(transactionMutex);
     vector<Diagnostic> diagnostics;
     auto write = EffectiveWriter(std::move(writer));
@@ -119,8 +120,8 @@ ConfigSaveResult Commit(const AppPaths& paths, const Documents& documents, Write
     try {
         auto targets = Targets(paths);
         if (!configFile.empty()) {
-            if (filesystem::absolute(configFile.parent_path()).lexically_normal()
-                != filesystem::absolute(paths.configRoot).lexically_normal()) throw runtime_error("Configuration must belong to profile root");
+            if (NativeFs::absolute(configFile.parent_path()).lexically_normal()
+                != NativeFs::absolute(paths.configRoot).lexically_normal()) throw runtime_error("Configuration must belong to profile root");
             targets[0] = configFile;
         }
         const array<string, 3> content{documents.config, documents.jobs, documents.history.value_or("")};
@@ -129,7 +130,7 @@ ConfigSaveResult Commit(const AppPaths& paths, const Documents& documents, Write
             {"configName", wstring_to_utf8(targets[0].filename().wstring())},
             {"historyIncluded", documents.history.has_value()}, {"historyExisted", false}};
         for (size_t i = 0; i < count; ++i) {
-            const bool existed = filesystem::exists(targets[i]);
+            const bool existed = NativeFs::exists(targets[i]);
             journal[string(Names[i]) + "Existed"] = existed;
             if (existed && !write(Snapshot(paths, i), Read(targets[i])).IsDurable())
                 throw runtime_error("Cannot persist transaction snapshot");

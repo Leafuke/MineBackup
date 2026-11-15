@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "HistoryViewModel.h"
 
 #include "text_to_text.h"
@@ -121,10 +122,10 @@ HistoryEntryView ScanHistoryEntry(
 	size_t entryIndex) {
 	HistoryEntryView view;
 	view.entryIndex = entryIndex;
-	const filesystem::path path = filesystem::path(config.backupPath)
+	const NativeFs::path path = NativeFs::path(config.backupPath)
 		/ entry.worldName / entry.backupFile;
 	error_code fileError;
-	const bool exists = filesystem::exists(path, fileError);
+	const bool exists = NativeFs::exists(path, fileError);
 	if (fileError) {
 		view.status = HistoryFileStatus::Inaccessible;
 		return view;
@@ -134,7 +135,7 @@ HistoryEntryView ScanHistoryEntry(
 			? HistoryFileStatus::CloudOnly : HistoryFileStatus::Missing;
 		return view;
 	}
-	view.fileSize = filesystem::file_size(path, fileError);
+	view.fileSize = NativeFs::file_size(path, fileError);
 	if (fileError) {
 		view.status = HistoryFileStatus::Inaccessible;
 		return view;

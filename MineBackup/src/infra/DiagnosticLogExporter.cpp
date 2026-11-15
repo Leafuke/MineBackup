@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "DiagnosticLogExporter.h"
 
 #include "Logging.h"
@@ -223,7 +224,7 @@ DiagnosticExportResult ExportDiagnostics(
     DiagnosticExportResult result;
     try {
         std::error_code error;
-        std::filesystem::create_directories(options.logsDirectory, error);
+        NativeFs::create_directories(options.logsDirectory, error);
         if (error) {
             result.error = "Unable to create diagnostics directory: "
                 + error.message();
@@ -262,7 +263,7 @@ DiagnosticExportResult ExportDiagnostics(
         }
 
         const std::string redacted = RedactText(output.str(), options.redactions);
-        std::ofstream file(result.path, std::ios::binary | std::ios::trunc);
+        NativeFs::ofstream file(result.path, std::ios::binary | std::ios::trunc);
         if (!file) {
             result.error = "Unable to create diagnostics file";
             return result;

@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "LegacyLocationDiscovery.h"
 
 #include <algorithm>
@@ -9,16 +10,16 @@ using namespace std;
 
 namespace {
 
-filesystem::path Normalize(const filesystem::path& input) {
+NativeFs::path Normalize(const NativeFs::path& input) {
     error_code error;
-    auto absolute = filesystem::absolute(input, error);
+    auto absolute = NativeFs::absolute(input, error);
     if (error) absolute = input;
-    auto normalized = filesystem::weakly_canonical(absolute, error);
+    auto normalized = NativeFs::weakly_canonical(absolute, error);
     if (error) normalized = absolute.lexically_normal();
     return normalized;
 }
 
-wstring Identity(const filesystem::path& path) {
+wstring Identity(const NativeFs::path& path) {
     wstring value = Normalize(path).wstring();
 #ifdef _WIN32
     transform(value.begin(), value.end(), value.begin(), ::towlower);
@@ -26,16 +27,16 @@ wstring Identity(const filesystem::path& path) {
     return value;
 }
 
-bool IsRegularFile(const filesystem::path& path) {
+bool IsRegularFile(const NativeFs::path& path) {
     error_code error;
-    return filesystem::is_regular_file(path, error) && !error;
+    return NativeFs::is_regular_file(path, error) && !error;
 }
 
 } // namespace
 
 LegacyLocationDiscoveryResult DiscoverLegacyLocations(
-    const filesystem::path& targetConfigFile,
-    const filesystem::path& targetHistoryFile,
+    const NativeFs::path& targetConfigFile,
+    const NativeFs::path& targetHistoryFile,
     const vector<LegacyLocationProbe>& probes) {
     LegacyLocationDiscoveryResult result;
     result.targetInitialized = IsRegularFile(targetConfigFile) || IsRegularFile(targetHistoryFile);

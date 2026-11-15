@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "LinuxDesktopPortal.h"
 #include "text_to_text.h"
 #include <chrono>
@@ -524,7 +525,7 @@ void BeginLinuxPortalUri(DesktopRequestId id, const wstring &uri, LinuxPortalCom
             done(Status(code, error, cancel), cancel || code == 1);
         });
 }
-void BeginLinuxPortalPath(DesktopRequestId id, const filesystem::path &path, bool reveal,
+void BeginLinuxPortalPath(DesktopRequestId id, const NativeFs::path &path, bool reveal,
                           LinuxPortalCompletion done)
 {
     int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);

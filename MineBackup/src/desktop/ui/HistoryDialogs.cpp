@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "HistoryDialogs.h"
 
 #include "AppPaths.h"
@@ -148,7 +149,7 @@ void DrawHistoryDialogs(
 			}
 			SameLineFits(L("BUTTON_SELECT_CUSTOM_FILE"));
 			if (ImGui::Button(L("BUTTON_SELECT_CUSTOM_FILE"))) {
-				const filesystem::path worldPath = identity.sourcePath;
+				const NativeFs::path worldPath = identity.sourcePath;
 				if (IsWorldOccupied(worldPath)) {
 					MessageBoxWin(L("RESTORE_OVER_RUNNING_WORLD_TITLE"),
 						L("RESTORE_EXTERNAL_ACTIVE_BLOCKED"), 1);

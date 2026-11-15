@@ -53,6 +53,7 @@ set(MINEBACKUP_DATA_CORE_SOURCES
 )
 
 set(MINEBACKUP_RUNTIME_SOURCES
+    ${MINEBACKUP_SRC_DIR}/runtime/HistoryImportService.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/BackupSelection.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/BackupManager.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/BatchReadinessService.cpp
@@ -98,6 +99,7 @@ set(MINEBACKUP_V15_DESKTOP_SOURCES
 )
 
 set(MINEBACKUP_APPLICATION_SOURCES
+    ${MINEBACKUP_SRC_DIR}/desktop/platform/DesktopFeatures.cpp
     ${MINEBACKUP_SRC_DIR}/desktop/app/Application.cpp
     ${MINEBACKUP_SRC_DIR}/desktop/app/ApplicationActions.cpp
     ${MINEBACKUP_SRC_DIR}/desktop/app/ApplicationEventRouter.cpp
@@ -189,6 +191,7 @@ set(MINEBACKUP_SPDLOG_SOURCES
 )
 
 set(MINEBACKUP_DATA_CORE_HEADERS
+    ${MINEBACKUP_SRC_DIR}/infra/NativePath.h
     ${MINEBACKUP_SRC_DIR}/domain/CompressionPolicy.h
     ${MINEBACKUP_SRC_DIR}/domain/DataModels.h
     ${MINEBACKUP_SRC_DIR}/domain/JobModels.h
@@ -252,6 +255,7 @@ set(MINEBACKUP_DATA_CORE_INCLUDE_DIRS
 )
 
 set(MINEBACKUP_RUNTIME_HEADERS
+    ${MINEBACKUP_SRC_DIR}/runtime/HistoryImportService.h
     ${MINEBACKUP_SRC_DIR}/runtime/BackupManagerInternal.h
     ${MINEBACKUP_SRC_DIR}/runtime/BackupSelection.h
     ${MINEBACKUP_SRC_DIR}/runtime/BackupService.h
@@ -295,6 +299,7 @@ set(MINEBACKUP_RUNTIME_INCLUDE_DIRS
 )
 
 set(MINEBACKUP_DESKTOP_HEADERS
+    ${MINEBACKUP_SRC_DIR}/desktop/platform/DesktopFeatures.h
     ${MINEBACKUP_SRC_DIR}/desktop/adapters/BackupManager.h
     ${MINEBACKUP_SRC_DIR}/desktop/adapters/Broadcast.h
     ${MINEBACKUP_SRC_DIR}/desktop/adapters/CloudSyncInternal.h

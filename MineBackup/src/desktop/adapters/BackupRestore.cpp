@@ -1,3 +1,5 @@
+#include "NativePath.h"
+#include "DesktopFeatures.h"
 #include "RuntimeFileLock.h"
 #include "RuntimeRetentionService.h"
 #include "BackupManager.h"
@@ -58,7 +60,7 @@ RestoreServiceDependencies DesktopVerificationDependencies() {
         if (request.config.cloudAutoDownloadBeforeRestore && index >= 0 && entry != entries->end())
             EnsureRestoreChainAvailable(request.config, index, *entry);
         if (!token.stop_requested()) MigrationCoordinator::EnsureWorldMigrated(request.config, index,
-            request.world.relativePath, (filesystem::path(request.config.saveRoot) / request.world.relativePath).wstring());
+            request.world.relativePath, (NativeFs::path(request.config.saveRoot) / request.world.relativePath).wstring());
     };
     return dependencies;
 }
@@ -75,6 +77,7 @@ bool RunSharedManagedRestore(
     const RestoreRequest* operationOptions,
     RestoreVerificationMode verificationMode = RestoreVerificationMode::Managed,
     vector<wstring> selectors = {}, bool standalone = false) {
+    DesktopTaskNotice notice(L"restore",worldName);
 	const string operationId = requestId.empty()
 		? wstring_to_utf8(FolderRewindFormat::GenerateGuidString()) : requestId;
 	minebackup::logging::ScopedLogContext operationContext{{
@@ -95,7 +98,7 @@ bool RunSharedManagedRestore(
 		return fail("binding_required");
 	}
 
-	const filesystem::path destination = JoinPath(config.saveRoot, worldName);
+	const NativeFs::path destination = JoinPath(config.saveRoot, worldName);
 	WorldIdentity::Value identity;
 	if (!WorldIdentity::TryBuild(config, worldName, identity) || identity.relativeWorldPath != worldName
 		|| !WorldIdentity::FindStorageConflicts({{0, config}}).empty()) return fail("world_identity_invalid");
@@ -155,6 +158,7 @@ bool RunSharedManagedRestore(
 			RESTORE_INFO("%s: %s", diagnostic.eventId.c_str(), diagnostic.detail.c_str());
 		}
 	}
+	notice.Finish(restored.code);
 	if (!IsSuccessful(restored.code)) return fail(ToString(restored.code));
 
 	RESTORE_INFO(L("LOG_RESTORE_END_HEADER"));
@@ -185,8 +189,8 @@ RestorePlan PreflightDesktopRestore(const Config& config, const wstring& worldNa
 }
 
 bool DoRestore2(const Config& config, const wstring& worldName,
-    const filesystem::path& fullBackupPath, int restoreMethod) {
-    return RunSharedManagedRestore(config, worldName, filesystem::absolute(fullBackupPath).wstring(),
+    const NativeFs::path& fullBackupPath, int restoreMethod) {
+    return RunSharedManagedRestore(config, worldName, NativeFs::absolute(fullBackupPath).wstring(),
         restoreMethod == 0 ? RestoreMode::Clean : RestoreMode::Overwrite,
         nullptr, {}, nullptr, nullptr, nullptr, RestoreVerificationMode::Managed, {}, true);
 }
@@ -226,6 +230,7 @@ bool DoHotRestore(
 	const RestoreSafetyBackup* safetyBackup,
     const RestorePlan* preparedPlan,
     const RestoreRequest* operationOptions) {
+    DesktopTaskNotice notice(L"restore",world.desc.empty()?world.name:world.desc);
 	(void)deleteBackup;
     lock_guard conversation(minebackup::knotlink::KnotLinkService::ModConversationMutex());
 	auto& mod = g_appState.knotLinkMod;
@@ -260,7 +265,7 @@ bool DoHotRestore(
 		lock_guard<mutex> lock(mod.mtx);
 		return mod.rejoinSuccess;
 	};
-	dependencies.isWorldOccupied = [](const filesystem::path& path) {
+	dependencies.isWorldOccupied = [](const NativeFs::path& path) {
 		return IsWorldOccupied(path.wstring());
 	};
 	dependencies.executeRestore = [&, pinnedBackup = backupFile](stop_token) {
@@ -276,7 +281,7 @@ bool DoHotRestore(
 					world.configIndex, world.name);
 				for (auto current = history.rbegin(); current != history.rend(); ++current) {
 					error_code error;
-					if (filesystem::is_regular_file(
+					if (NativeFs::is_regular_file(
 							storage.backupSubDir / current->backupFile, error) && !error) {
 						selected = current->backupFile;
 						break;
@@ -303,5 +308,6 @@ bool DoHotRestore(
 	const auto result = HotRestoreCoordinator(std::move(dependencies)).Run(request);
 	g_appState.hotkeyRestoreState = HotRestoreState::IDLE;
 	g_appState.isRespond = false;
+	notice.Finish(result.code);
 	return IsSuccessful(result.code);
 }

@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "CloudSyncService.h"
 #include "CloudSyncInternal.h"
 
@@ -26,10 +27,10 @@ namespace {
 			: path(BuildTempFilePath(prefix, extension)) {}
 		~TemporaryCloudFile() {
 			error_code ignored;
-			filesystem::remove(path, ignored);
+			NativeFs::remove(path, ignored);
 		}
 
-		filesystem::path path;
+		NativeFs::path path;
 	};
 
 	CloudCommandResult DownloadPortableDocument(
@@ -62,12 +63,12 @@ namespace {
 
 		wstring parseError;
 		error_code sizeError;
-		const auto fileSize = filesystem::file_size(tempFile.path, sizeError);
+		const auto fileSize = NativeFs::file_size(tempFile.path, sizeError);
 		if (sizeError || fileSize > PortableConfigDocument::MaximumBytes) {
 			parseError = L"portable-config.json is unavailable or exceeds the 1 MiB safety limit.";
 		}
 		else {
-			ifstream input(tempFile.path, ios::binary);
+			NativeFs::ifstream input(tempFile.path, ios::binary);
 			const string content(
 				(istreambuf_iterator<char>(input)),
 				istreambuf_iterator<char>());

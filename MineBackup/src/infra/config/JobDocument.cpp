@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "JobDocument.h"
 
 #include "AtomicFileWriter.h"
@@ -218,7 +219,7 @@ bool TryNormalizeWorldPath(const wstring& value, wstring& normalized) {
 	if (value.empty()) return false;
 	wstring separators = value;
 	replace(separators.begin(), separators.end(), L'\\', L'/');
-	filesystem::path path(separators);
+	NativeFs::path path(separators);
 	if (path.is_absolute() || path.has_root_name() || path.has_root_directory()) return false;
 	for (const auto& component : path) {
 		if (component == L"..") return false;
@@ -341,14 +342,14 @@ LoadResult Parse(const string& content) {
 	return result;
 }
 
-LoadResult Load(const filesystem::path& path) {
+LoadResult Load(const NativeFs::path& path) {
 	LoadResult result;
 	error_code error;
-	if (!filesystem::exists(path, error) || error) {
+	if (!NativeFs::exists(path, error) || error) {
 		result.status = LoadStatus::Missing;
 		return result;
 	}
-	ifstream input(path, ios::binary);
+	NativeFs::ifstream input(path, ios::binary);
 	if (!input.is_open()) {
 		result.status = LoadStatus::IoError;
 		result.diagnostics.push_back(Error("job.document.read_failed",
@@ -359,7 +360,7 @@ LoadResult Load(const filesystem::path& path) {
 	return Parse(content);
 }
 
-bool Save(const filesystem::path& path, const JobDocument& document, wstring& error) {
+bool Save(const NativeFs::path& path, const JobDocument& document, wstring& error) {
 	const auto write = AtomicFileWriter::WriteText(path, Serialize(document) + "\n");
 	error = write.error;
 	return write.success;

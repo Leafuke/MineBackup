@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "KnownMinecraftLocationProvider.h"
 
 #include "PathIdentity.h"
@@ -15,39 +16,39 @@ using namespace std;
 
 namespace {
 
-optional<filesystem::path> ReadEnvironmentPath(string_view name) {
+optional<NativeFs::path> ReadEnvironmentPath(string_view name) {
 #ifdef _WIN32
 	// Windows 环境变量原生值是 UTF-16；_wgetenv 全程保持宽字符，
-	// 直接构造 filesystem::path，不经任何窄字符串/代码页转换。
+	// 直接构造 NativeFs::path，不经任何窄字符串/代码页转换。
 	// APPDATA / LOCALAPPDATA / HOME 变量名均为 ASCII，宽字符名无需 locale 逻辑。
 	const wstring wideName(name.begin(), name.end());
 	const wchar_t* value = _wgetenv(wideName.c_str());
 	return value && *value
-		? optional<filesystem::path>(filesystem::path(value))
+		? optional<NativeFs::path>(NativeFs::path(value))
 		: nullopt;
 #else
 	const string variable(name);
 	const char* value = getenv(variable.c_str());
 	return value && *value
-		? optional<filesystem::path>(filesystem::path(value))
+		? optional<NativeFs::path>(NativeFs::path(value))
 		: nullopt;
 #endif
 }
 
-bool IsDirectory(const filesystem::path& path, error_code& error) {
+bool IsDirectory(const NativeFs::path& path, error_code& error) {
 	error.clear();
-	return filesystem::is_directory(path, error) && !error;
+	return NativeFs::is_directory(path, error) && !error;
 }
 
-vector<filesystem::path> ListChildDirectories(
-	const filesystem::path& root,
+vector<NativeFs::path> ListChildDirectories(
+	const NativeFs::path& root,
 	error_code& error) {
-	vector<filesystem::path> children;
+	vector<NativeFs::path> children;
 	error.clear();
-	filesystem::directory_iterator iterator(
-		root, filesystem::directory_options::skip_permission_denied, error);
+	NativeFs::directory_iterator iterator(
+		root, NativeFs::directory_options::skip_permission_denied, error);
 	if (error) return children;
-	const filesystem::directory_iterator end;
+	const NativeFs::directory_iterator end;
 	for (; iterator != end; iterator.increment(error)) {
 		if (error) break;
 		error_code statusError;
@@ -68,7 +69,7 @@ MinecraftHostPlatform CurrentPlatform() noexcept {
 #endif
 }
 
-bool IsNumericDirectoryName(const filesystem::path& path) {
+bool IsNumericDirectoryName(const NativeFs::path& path) {
 	const wstring name = path.filename().wstring();
 	return !name.empty() && all_of(name.begin(), name.end(), [](wchar_t character) {
 		return character >= L'0' && character <= L'9';
@@ -83,7 +84,7 @@ bool IsMissing(error_code error) {
 void Report(
 	const MinecraftDiscoveryContext& context,
 	string code,
-	const filesystem::path& path,
+	const NativeFs::path& path,
 	error_code error = {}) {
 	if (context.reportDiagnostic) {
 		context.reportDiagnostic({std::move(code), "known-locations", path, error});
@@ -116,7 +117,7 @@ vector<DiscoveryLocation> KnownMinecraftLocationProvider::DiscoverLocations(
 	stop_token stopToken) {
 	vector<DiscoveryLocation> locations;
 	set<wstring> seen;
-	const auto add = [&](const filesystem::path& path, DiscoveryLocationKind kind) {
+	const auto add = [&](const NativeFs::path& path, DiscoveryLocationKind kind) {
 		if (stopToken.stop_requested() || path.empty() || !path.is_absolute()) return;
 		error_code error;
 		if (!dependencies_.isDirectory(path, error)) {
@@ -130,10 +131,10 @@ vector<DiscoveryLocation> KnownMinecraftLocationProvider::DiscoverLocations(
 		locations.push_back({path, kind, {{
 			DiscoveryEvidenceKind::KnownLocation, Id(), path}}});
 	};
-	// 依赖注入已直接返回 filesystem::path；这里不再有窄字符串二次转换。
-	const auto environmentPath = [&](string_view name) -> filesystem::path {
+	// 依赖注入已直接返回 NativeFs::path；这里不再有窄字符串二次转换。
+	const auto environmentPath = [&](string_view name) -> NativeFs::path {
 		const auto value = dependencies_.readEnvironmentPath(name);
-		return value ? *value : filesystem::path{};
+		return value ? *value : NativeFs::path{};
 	};
 
 	if (dependencies_.platform == MinecraftHostPlatform::Windows) {

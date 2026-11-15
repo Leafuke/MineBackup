@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProfileTransaction.h"
 #include "BackupManager.h"
 #include "BackupManagerInternal.h"
@@ -32,18 +33,18 @@ using namespace BackupManagerInternal;
 namespace {
 
 bool DeleteLocalArchiveOnly(const Config& config, const HistoryEntry& entry) {
-	const filesystem::path archive =
+	const NativeFs::path archive =
 		JoinPath(config.backupPath, entry.worldName) / entry.backupFile;
 	try {
-		if (!filesystem::exists(archive)) {
+		if (!NativeFs::exists(archive)) {
 			BACKUP_ERROR(L("ERROR_FILE_NO_FOUND"), wstring_to_utf8(entry.backupFile).c_str());
 			return false;
 		}
-		filesystem::remove(archive);
+		NativeFs::remove(archive);
 		BACKUP_INFO("  - %s OK", wstring_to_utf8(archive.filename().wstring()).c_str());
 		return true;
 	}
-	catch (const filesystem::filesystem_error& error) {
+	catch (const NativeFs::filesystem_error& error) {
 		BACKUP_ERROR(
 			L("LOG_ERROR_DELETE_BACKUP"),
 			wstring_to_utf8(archive.filename().wstring()).c_str(),
@@ -115,11 +116,11 @@ void DeleteBackupWithMode(
 
 void DoDeleteBackup(const Config& config, const HistoryEntry& entry, int& configIndex) {
 	BACKUP_INFO(L("LOG_PRE_TO_DELETE"), wstring_to_utf8(entry.backupFile).c_str());
-	const filesystem::path archive =
+	const NativeFs::path archive =
 		JoinPath(config.backupPath, entry.worldName) / entry.backupFile;
 	try {
-		if (filesystem::exists(archive)) {
-			filesystem::remove(archive);
+		if (NativeFs::exists(archive)) {
+			NativeFs::remove(archive);
 			BACKUP_INFO("  - %s OK", wstring_to_utf8(archive.filename().wstring()).c_str());
 		}
 		else {
@@ -128,7 +129,7 @@ void DoDeleteBackup(const Config& config, const HistoryEntry& entry, int& config
 		InvalidateBackupMetadata(config, entry.worldName, archive.filename().wstring());
 		RemoveHistoryEntry(configIndex, entry.worldName, archive.filename().wstring());
 	}
-	catch (const filesystem::filesystem_error& error) {
+	catch (const NativeFs::filesystem_error& error) {
 		BACKUP_ERROR(
 			L("LOG_ERROR_DELETE_BACKUP"),
 			wstring_to_utf8(archive.filename().wstring()).c_str(),

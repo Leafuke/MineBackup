@@ -263,6 +263,11 @@ jobs:
           .\out\cross-restore\windows-zstd.7z .\out\cross-restore\windows.txt
         if ($LASTEXITCODE -ne 0) { throw 'Windows zstd fixture creation failed.' }
         Copy-Item .\MineBackup\Assets\7za.exe .\out\cross-restore\7za.exe
+        Copy-Item .\build\windows-msvc-x64\Release\minebackup_restore_fixture_driver.exe .\out\cross-restore\restore-driver.exe
+        Copy-Item (Get-ChildItem .\out\release\MineBackup-CLI-*-windows-x64.zip | Select-Object -First 1).FullName .\out\cross-restore\cli-package.zip
+        foreach ($method in @('LZMA2', 'zstd')) {
+          & .\out\cross-restore\restore-driver.exe produce ".\out\cross-restore\product-$method" .\MineBackup\Assets\7za.exe $method
+        }
 
     - name: Upload Windows cross-restore fixtures
       uses: actions/upload-artifact@v4

@@ -1,3 +1,4 @@
+#include "NativePath.h"
 
 #include "CloudSyncService.h"
 #include "CloudSyncInternal.h"
@@ -112,7 +113,7 @@ namespace CloudSyncInternal {
 			outResult = MakeConfigErrorResult("CLOUD_RCLONE_NOT_FOUND", rclone.diagnostic);
 			return false;
 		}
-		if (!config.cloudWorkingDirectory.empty() && !filesystem::exists(config.cloudWorkingDirectory)) {
+		if (!config.cloudWorkingDirectory.empty() && !NativeFs::exists(config.cloudWorkingDirectory)) {
 			outResult = MakeConfigErrorResult("CLOUD_WORKDIR_MISSING", config.cloudWorkingDirectory);
 			return false;
 		}
@@ -123,8 +124,8 @@ namespace CloudSyncInternal {
 		FolderRewindFormat::StoragePaths storagePaths;
 		if (!FolderRewindFormat::TryResolveStoragePaths(config.backupPath, folderName, folderPath, storagePaths)) {
 			storagePaths.folderName = FolderRewindFormat::SanitizePathSegment(folderName);
-			storagePaths.backupSubDir = filesystem::path(config.backupPath) / storagePaths.folderName;
-			storagePaths.metadataDir = filesystem::path(config.backupPath) / FolderRewindFormat::kMetadataRootDirName / storagePaths.folderName;
+			storagePaths.backupSubDir = NativeFs::path(config.backupPath) / storagePaths.folderName;
+			storagePaths.metadataDir = NativeFs::path(config.backupPath) / FolderRewindFormat::kMetadataRootDirName / storagePaths.folderName;
 			storagePaths.recordsDir = storagePaths.metadataDir / FolderRewindFormat::kMetadataRecordsDirName;
 			storagePaths.statePath = storagePaths.metadataDir / FolderRewindFormat::kMetadataStateFileName;
 		}
@@ -268,7 +269,7 @@ namespace CloudSyncInternal {
 		return root.empty() || !outEntries.empty();
 	}
 
-	filesystem::path BuildTempFilePath(const wchar_t* prefix, const wchar_t* extension) {
+	NativeFs::path BuildTempFilePath(const wchar_t* prefix, const wchar_t* extension) {
 		wstringstream name;
 		name << prefix << L"_" << chrono::steady_clock::now().time_since_epoch().count() << extension;
 		return GetAppPaths().runtimeRoot / name.str();
@@ -375,12 +376,12 @@ namespace CloudSyncInternal {
 			return configError;
 		}
 
-		const filesystem::path tempHistoryPath = BuildTempFilePath(L"MineBackup_cloud_history", L".json");
-		const filesystem::path tempManifestPath = BuildTempFilePath(L"MineBackup_cloud_manifest", L".json");
+		const NativeFs::path tempHistoryPath = BuildTempFilePath(L"MineBackup_cloud_history", L".json");
+		const NativeFs::path tempManifestPath = BuildTempFilePath(L"MineBackup_cloud_manifest", L".json");
 		const auto cleanupTempFiles = [&]() {
 			error_code ec;
-			filesystem::remove(tempHistoryPath, ec);
-			filesystem::remove(tempManifestPath, ec);
+			NativeFs::remove(tempHistoryPath, ec);
+			NativeFs::remove(tempManifestPath, ec);
 		};
 
 		CloudCommandResult result;
@@ -405,7 +406,7 @@ namespace CloudSyncInternal {
 		vector<HistoryEntry> localEntries = GetHistoryEntriesForConfig(configIndex);
 		mergedEntries.insert(mergedEntries.end(), localEntries.begin(), localEntries.end());
 
-		ofstream historyOut(tempHistoryPath, ios::binary | ios::trunc);
+		NativeFs::ofstream historyOut(tempHistoryPath, ios::binary | ios::trunc);
 		if (!historyOut.is_open()) {
 			cleanupTempFiles();
 			return MakeConfigErrorResult("CLOUD_HISTORY_EXPORT_FAILED");
@@ -417,7 +418,7 @@ namespace CloudSyncInternal {
 		historyOut << historyRoot.dump(2);
 		historyOut.close();
 
-		ofstream manifestOut(tempManifestPath, ios::binary | ios::trunc);
+		NativeFs::ofstream manifestOut(tempManifestPath, ios::binary | ios::trunc);
 		if (!manifestOut.is_open()) {
 			cleanupTempFiles();
 			return MakeConfigErrorResult("CLOUD_HISTORY_EXPORT_FAILED");
@@ -462,7 +463,7 @@ namespace CloudSyncInternal {
 		}
 
 		const HistoryCloudPaths paths = BuildHistoryPaths(config, entry);
-		if (!filesystem::exists(paths.archiveLocalPath)) {
+		if (!NativeFs::exists(paths.archiveLocalPath)) {
 			return MakeConfigErrorResult("CLOUD_LOCAL_ARCHIVE_MISSING", paths.archiveLocalPath.wstring());
 		}
 
@@ -478,9 +479,9 @@ namespace CloudSyncInternal {
 		}
 
 		wstring warningMessage;
-		const filesystem::path cloudMigrationMarker = paths.metadataDir / L".cloud-v15-migrated";
-		const bool needsLegacyMetadataSnapshot = filesystem::exists(paths.metadataDir / L"metadata.json")
-			&& !filesystem::exists(cloudMigrationMarker);
+		const NativeFs::path cloudMigrationMarker = paths.metadataDir / L".cloud-v15-migrated";
+		const bool needsLegacyMetadataSnapshot = NativeFs::exists(paths.metadataDir / L"metadata.json")
+			&& !NativeFs::exists(cloudMigrationMarker);
 		if (needsLegacyMetadataSnapshot) {
 			const wstring stamp = FolderRewindFormat::MakeLocalTimestampString();
 			const wstring snapshotRoot = FolderRewindFormat::AppendRemotePath(config.rcloneRemotePath,
@@ -502,7 +503,7 @@ namespace CloudSyncInternal {
 			}
 		}
 		bool metadataUploadComplete = true;
-		if (filesystem::exists(paths.metadataStateLocalPath)) {
+		if (NativeFs::exists(paths.metadataStateLocalPath)) {
 			CloudCommandResult metadataStateResult = ExecuteCommandWithRetry(
 				config,
 				configIndex,
@@ -515,7 +516,7 @@ namespace CloudSyncInternal {
 			}
 		}
 
-		if (filesystem::exists(paths.metadataRecordLocalPath)) {
+		if (NativeFs::exists(paths.metadataRecordLocalPath)) {
 			CloudCommandResult metadataRecordResult = ExecuteCommandWithRetry(
 				config,
 				configIndex,
@@ -528,7 +529,7 @@ namespace CloudSyncInternal {
 			}
 		}
 		if (needsLegacyMetadataSnapshot && metadataUploadComplete) {
-			ofstream marker(cloudMigrationMarker, ios::binary | ios::trunc);
+			NativeFs::ofstream marker(cloudMigrationMarker, ios::binary | ios::trunc);
 			marker << "FolderRewind v3 metadata uploaded after 1.15 recovery snapshot.";
 		}
 
@@ -569,8 +570,8 @@ namespace CloudSyncInternal {
 		}
 
 		error_code ec;
-		filesystem::create_directories(paths.archiveLocalPath.parent_path(), ec);
-		filesystem::create_directories(paths.metadataDir, ec);
+		NativeFs::create_directories(paths.archiveLocalPath.parent_path(), ec);
+		NativeFs::create_directories(paths.metadataDir, ec);
 
 		CloudCommandResult result = ExecuteCommandWithRetry(
 			config,
@@ -610,21 +611,21 @@ namespace CloudSyncInternal {
 		bool downloadedLegacyState = false;
         bool legacyMigrationFailed = false;
 		try {
-			ifstream stateIn(paths.metadataStateLocalPath, ios::binary);
+			NativeFs::ifstream stateIn(paths.metadataStateLocalPath, ios::binary);
 			nlohmann::json stateRoot = nlohmann::json::parse(stateIn, nullptr, false);
 			downloadedLegacyState = stateRoot.is_object() && stateRoot.contains("fileStates") && !stateRoot.contains("FileStates");
 		}
 		catch (...) {}
 		if (downloadedLegacyState) {
-			const filesystem::path legacySummary = paths.metadataDir / L"metadata.json";
-			const filesystem::path legacyRecord = paths.metadataDir / (entry.backupFile + L".json");
+			const NativeFs::path legacySummary = paths.metadataDir / L"metadata.json";
+			const NativeFs::path legacyRecord = paths.metadataDir / (entry.backupFile + L".json");
 			error_code migrateEc;
-			filesystem::copy_file(paths.metadataStateLocalPath, legacySummary, filesystem::copy_options::overwrite_existing, migrateEc);
+			NativeFs::copy_file(paths.metadataStateLocalPath, legacySummary, NativeFs::copy_options::overwrite_existing, migrateEc);
 			migrateEc.clear();
-			if (filesystem::exists(paths.metadataRecordLocalPath))
-				filesystem::copy_file(paths.metadataRecordLocalPath, legacyRecord, filesystem::copy_options::overwrite_existing, migrateEc);
-			filesystem::remove(paths.metadataStateLocalPath, migrateEc);
-			filesystem::remove(paths.metadataRecordLocalPath, migrateEc);
+			if (NativeFs::exists(paths.metadataRecordLocalPath))
+				NativeFs::copy_file(paths.metadataRecordLocalPath, legacyRecord, NativeFs::copy_options::overwrite_existing, migrateEc);
+			NativeFs::remove(paths.metadataStateLocalPath, migrateEc);
+			NativeFs::remove(paths.metadataRecordLocalPath, migrateEc);
 			const MigrationUnitResult migrated = MigrationCoordinator::EnsureWorldMigrated(config, configIndex, entry.worldName, entry.worldPath);
 			if (migrated.status == MigrationStatus::Failed || migrated.status == MigrationStatus::Degraded) {
                 legacyMigrationFailed = true;
@@ -668,7 +669,7 @@ namespace CloudSyncInternal {
 			outResult.message = cloudGate.message;
 			return entries;
 		}
-		const filesystem::path tempPath = BuildTempFilePath(L"MineBackup_cloud_analysis", L".json");
+		const NativeFs::path tempPath = BuildTempFilePath(L"MineBackup_cloud_analysis", L".json");
 		const wstring remoteHistoryPath = FolderRewindFormat::BuildGlobalHistoryRemotePath(config);
 		outResult = ExecuteCommandWithRetry(
 			config,
@@ -678,12 +679,12 @@ namespace CloudSyncInternal {
 			20);
 		if (!outResult.success) {
 			error_code ec;
-			filesystem::remove(tempPath, ec);
+			NativeFs::remove(tempPath, ec);
 			return entries;
 		}
 
 		try {
-			ifstream in(tempPath, ios::binary);
+			NativeFs::ifstream in(tempPath, ios::binary);
 			nlohmann::json root = nlohmann::json::parse(in, nullptr, false);
 			if (!TryParseCloudHistoryArray(root, entries)) {
 				outResult.success = false;
@@ -717,7 +718,7 @@ namespace CloudSyncInternal {
 							converted.push_back(FolderRewindHistoryStore::SerializeHistoryItem(*owner, entry));
 						}
 						if (outResult.success) {
-							ofstream convertedOut(tempPath, ios::binary | ios::trunc);
+							NativeFs::ofstream convertedOut(tempPath, ios::binary | ios::trunc);
 							convertedOut << converted.dump(2);
 							convertedOut.close();
 							outResult = ExecuteCommandWithRetry(config, configIndex,
@@ -737,13 +738,13 @@ namespace CloudSyncInternal {
 		}
 
 		error_code ec;
-		filesystem::remove(tempPath, ec);
+		NativeFs::remove(tempPath, ec);
 		return entries;
 	}
 
 	ActiveManifestLoadStatus TryLoadActiveManifestNoLock(const Config& config, int configIndex,
 		CloudActiveHistoryManifest& outManifest, CloudCommandResult& outResult) {
-		const filesystem::path tempPath = BuildTempFilePath(L"MineBackup_cloud_active_history", L".json");
+		const NativeFs::path tempPath = BuildTempFilePath(L"MineBackup_cloud_active_history", L".json");
 		CloudCommandResult result = ExecuteCommandWithRetry(
 			config,
 			configIndex,
@@ -753,7 +754,7 @@ namespace CloudSyncInternal {
 		if (!result.success) {
 			if (!IsRemoteObjectMissing(result)) {
 				outResult = result;
-				error_code ec; filesystem::remove(tempPath, ec);
+				error_code ec; NativeFs::remove(tempPath, ec);
 				return ActiveManifestLoadStatus::Failed;
 			}
 			// 1.15 stored the manifest under _minebackup. Read and convert it lazily.
@@ -763,15 +764,15 @@ namespace CloudSyncInternal {
 				BuildRcloneCopyToCommand(config, legacyRemote, tempPath.wstring()), "CLOUD_STATUS_ANALYZING", 30);
 			if (!result.success) {
 				outResult = result;
-				error_code ec; filesystem::remove(tempPath, ec);
+				error_code ec; NativeFs::remove(tempPath, ec);
 				return IsRemoteObjectMissing(result) ? ActiveManifestLoadStatus::NotFound : ActiveManifestLoadStatus::Failed;
 			}
-			ifstream legacyIn(tempPath, ios::binary);
+			NativeFs::ifstream legacyIn(tempPath, ios::binary);
 			nlohmann::json legacy = nlohmann::json::parse(legacyIn, nullptr, false);
 			legacyIn.close();
 			if (!legacy.is_object() || !legacy.contains("entries") || !legacy["entries"].is_array()) {
 				outResult.success = false; outResult.message = L"Legacy active-history manifest is malformed.";
-				error_code ec; filesystem::remove(tempPath, ec); return ActiveManifestLoadStatus::Failed;
+				error_code ec; NativeFs::remove(tempPath, ec); return ActiveManifestLoadStatus::Failed;
 			}
 			CloudActiveHistoryManifest converted;
 			converted.configId = config.configId;
@@ -792,22 +793,22 @@ namespace CloudSyncInternal {
 				{ L"_minebackup", L"migration-backups", L"1.15", stamp, utf8_to_wstring(config.name), L"active-history.json" });
 			CloudCommandResult snapshot = ExecuteCommandWithRetry(config, configIndex,
 				BuildRcloneCopyToCommand(config, legacyRemote, backupRemote), "CLOUD_STATUS_ANALYZING", 31);
-			if (!snapshot.success) { outResult = snapshot; error_code ec; filesystem::remove(tempPath, ec); return ActiveManifestLoadStatus::Failed; }
-			ofstream convertedOut(tempPath, ios::binary | ios::trunc);
+			if (!snapshot.success) { outResult = snapshot; error_code ec; NativeFs::remove(tempPath, ec); return ActiveManifestLoadStatus::Failed; }
+			NativeFs::ofstream convertedOut(tempPath, ios::binary | ios::trunc);
 			convertedOut << SerializeManifest(converted).dump(2);
 			convertedOut.close();
 			CloudCommandResult upload = ExecuteCommandWithRetry(config, configIndex,
 				BuildRcloneCopyToCommand(config, tempPath.wstring(), BuildActiveManifestRemotePath(config)), "CLOUD_STATUS_ANALYZING", 32);
-			if (!upload.success) { outResult = upload; error_code ec; filesystem::remove(tempPath, ec); return ActiveManifestLoadStatus::Failed; }
+			if (!upload.success) { outResult = upload; error_code ec; NativeFs::remove(tempPath, ec); return ActiveManifestLoadStatus::Failed; }
 			outManifest = std::move(converted);
 			outResult.success = true; outResult.exitCode = 0;
-			error_code ec; filesystem::remove(tempPath, ec); return ActiveManifestLoadStatus::Loaded;
+			error_code ec; NativeFs::remove(tempPath, ec); return ActiveManifestLoadStatus::Loaded;
 
 		}
 
 		bool ok = false;
 		try {
-			ifstream in(tempPath, ios::binary);
+			NativeFs::ifstream in(tempPath, ios::binary);
 			nlohmann::json root = nlohmann::json::parse(in, nullptr, false);
 			if (!root.is_discarded()) {
 				ok = TryParseManifest(root, outManifest);
@@ -824,7 +825,7 @@ namespace CloudSyncInternal {
 		}
 
 		error_code ec;
-		filesystem::remove(tempPath, ec);
+		NativeFs::remove(tempPath, ec);
 		if (!ok) {
 			outResult.success = false;
 			outResult.message = L"FolderRewind active-history manifest is malformed.";
@@ -836,11 +837,11 @@ namespace CloudSyncInternal {
 
 	bool HasLocalBackupOrMetadataInternal(const Config& config, const HistoryEntry& entry) {
 		const HistoryCloudPaths paths = BuildHistoryPaths(config, entry);
-		if (!filesystem::exists(paths.archiveLocalPath)) {
+		if (!NativeFs::exists(paths.archiveLocalPath)) {
 			return false;
 		}
 		if (IsIncrementalBackupType(entry.backupType) || IsIncrementalBackupType(entry.backupFile)) {
-			return filesystem::exists(paths.metadataStateLocalPath) && filesystem::exists(paths.metadataRecordLocalPath);
+			return NativeFs::exists(paths.metadataStateLocalPath) && NativeFs::exists(paths.metadataRecordLocalPath);
 		}
 		return true;
 	}

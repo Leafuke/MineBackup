@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "SettingsUIPrivate.h"
 
 #include "AppPaths.h"
@@ -63,9 +64,9 @@ map<int, Config> ConfigSnapshot() {
 	return UiConfigView();
 }
 
-filesystem::path CurrentDefaultBackupRoot() {
+NativeFs::path CurrentDefaultBackupRoot() {
 	if (!SettingsState().defaultBackupRootPath.empty()) {
-		return filesystem::path(SettingsState().defaultBackupRootPath);
+		return NativeFs::path(SettingsState().defaultBackupRootPath);
 	}
 	return KnownUserFolders::Resolver{}.ResolveRecommendedBackupRoot(GetAppPaths());
 }
@@ -306,7 +307,7 @@ void DrawApplicationSettings() {
 	ImGui::TextWrapped("%s", L("DEFAULT_BACKUP_ROOT_DESCRIPTION"));
 	ImGui::Spacing();
 
-	const filesystem::path recommended =
+	const NativeFs::path recommended =
 		KnownUserFolders::Resolver{}.ResolveRecommendedBackupRoot(GetAppPaths());
 	if (SettingsState().defaultBackupRootPath.empty() && !recommended.empty()) {
 		SettingsState().defaultBackupRootPath = recommended.wstring();

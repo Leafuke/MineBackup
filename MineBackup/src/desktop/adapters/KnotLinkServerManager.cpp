@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "KnotLinkServerManager.h"
 
 #include "ProcessRunner.h"
@@ -173,7 +174,7 @@ std::string Utf8FromWide(const std::wstring& value) {
     return result;
 }
 
-std::string ReadFileVersion(const std::filesystem::path& executable) {
+std::string ReadFileVersion(const NativeFs::path& executable) {
     DWORD ignored = 0;
     const DWORD size =
         GetFileVersionInfoSizeW(executable.c_str(), &ignored);
@@ -231,7 +232,7 @@ public:
                     HKEY_LOCAL_MACHINE, uninstall, L"InstallLocation", view);
                 if (!location.empty()) {
                     executable =
-                        (std::filesystem::path(location) /
+                        (NativeFs::path(location) /
                          L"KnotLinkService.exe").wstring();
                 }
             }
@@ -243,7 +244,7 @@ public:
         }
         result.executablePath = executable;
         result.installed = !executable.empty() &&
-                           std::filesystem::is_regular_file(executable);
+                           NativeFs::is_regular_file(executable);
         if (result.installed && result.version.empty()) {
             result.version = ReadFileVersion(result.executablePath);
         }
@@ -328,8 +329,8 @@ public:
         return ready;
     }
 
-    bool Start(const std::filesystem::path& executablePath) override {
-        if (!std::filesystem::is_regular_file(executablePath)) {
+    bool Start(const NativeFs::path& executablePath) override {
+        if (!NativeFs::is_regular_file(executablePath)) {
             return false;
         }
         return reinterpret_cast<std::intptr_t>(ShellExecuteW(
@@ -368,7 +369,7 @@ public:
         spec.maximumCapturedBytes = 64u * 1024u;
         std::error_code executableError;
         result.installed =
-            std::filesystem::is_regular_file(
+            NativeFs::is_regular_file(
                 result.executablePath, executableError) &&
             !executableError;
         const auto package = ProcessRunner::Run(spec);
@@ -426,7 +427,7 @@ public:
         return IsLoopbackPortReady(port);
     }
 
-    bool Start(const std::filesystem::path&) override {
+    bool Start(const NativeFs::path&) override {
         ProcessSpec spec;
         spec.executable = L"/bin/launchctl";
         spec.arguments = {
@@ -468,7 +469,7 @@ public:
         spec.maximumCapturedBytes = 64u * 1024u;
         std::error_code executableError;
         result.installed =
-            std::filesystem::is_regular_file(
+            NativeFs::is_regular_file(
                 result.executablePath, executableError) &&
             !executableError;
         const auto package = ProcessRunner::Run(spec);
@@ -510,7 +511,7 @@ public:
         return IsLoopbackPortReady(port);
     }
 
-    bool Start(const std::filesystem::path&) override {
+    bool Start(const NativeFs::path&) override {
         ProcessSpec spec;
         spec.executable = L"/usr/bin/systemctl";
         spec.arguments = {L"start", L"knotlink.service"};
@@ -561,7 +562,7 @@ KnotLinkServerStatus KnotLinkServerManager::EnsureReady(
 }
 
 KnotLinkServerStatus KnotLinkServerManager::StartCompatibleServer() {
-    std::filesystem::path executablePath;
+    NativeFs::path executablePath;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         RefreshLocked(true);

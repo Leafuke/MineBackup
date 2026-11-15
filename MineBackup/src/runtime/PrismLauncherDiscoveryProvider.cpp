@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "PrismLauncherDiscoveryProvider.h"
 
 #include "LauncherDiscoveryUtils.h"
@@ -67,8 +68,8 @@ std::optional<std::string> FindIniValue(std::string_view content, std::string_vi
 }
 
 // 解析 Prism Launcher 数据根目录候选路径
-std::vector<std::filesystem::path> ResolvePrismDataRootCandidates() {
-	std::vector<std::filesystem::path> candidates;
+std::vector<NativeFs::path> ResolvePrismDataRootCandidates() {
+	std::vector<NativeFs::path> candidates;
 
 #ifdef _WIN32
 	if (auto appdata = LauncherDiscoveryUtils::ReadEnvironmentPath("APPDATA"); appdata.has_value()) {
@@ -98,12 +99,12 @@ std::vector<std::filesystem::path> ResolvePrismDataRootCandidates() {
 }
 
 // 解析实例目录路径
-std::filesystem::path ResolveInstanceDir(
-	const std::filesystem::path& dataRoot,
+NativeFs::path ResolveInstanceDir(
+	const NativeFs::path& dataRoot,
 	const MinecraftDiscoveryContext& context,
 	const std::string& providerId,
 	bool& hasGlobalConfigEvidence,
-	std::filesystem::path& globalConfigPath) {
+	NativeFs::path& globalConfigPath) {
 	hasGlobalConfigEvidence = false;
 	const auto configPath = dataRoot / "prismlauncher.cfg";
 	const auto defaultInstances = dataRoot / "instances";
@@ -132,9 +133,9 @@ std::filesystem::path ResolveInstanceDir(
 	}
 
 #ifdef _WIN32
-	const std::filesystem::path parsedPath(utf8_to_wstring(*instanceDirValue));
+	const NativeFs::path parsedPath(utf8_to_wstring(*instanceDirValue));
 #else
-	const std::filesystem::path parsedPath(*instanceDirValue);
+	const NativeFs::path parsedPath(*instanceDirValue);
 #endif
 
 	if (parsedPath.empty()) {
@@ -176,7 +177,7 @@ std::vector<DiscoveryLocation> PrismLauncherDiscoveryProvider::DiscoverLocations
 		if (!seenRoots.insert(rootKey).second) continue;
 
 		bool hasGlobalConfigEvidence = false;
-		std::filesystem::path globalConfigPath;
+		NativeFs::path globalConfigPath;
 		const auto instanceDir = ResolveInstanceDir(
 			dataRoot, context, Id(), hasGlobalConfigEvidence, globalConfigPath);
 
@@ -212,7 +213,7 @@ std::vector<DiscoveryLocation> PrismLauncherDiscoveryProvider::DiscoverLocations
 
 			// 检查游戏根目录：优先 Prism 9+ 的 minecraft 目录，回退旧版 .minecraft
 			std::error_code dirError;
-			std::filesystem::path gameRoot;
+			NativeFs::path gameRoot;
 			if (LauncherDiscoveryUtils::IsDirectory(child / "minecraft", dirError)) {
 				gameRoot = child / "minecraft";
 			}

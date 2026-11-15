@@ -53,7 +53,7 @@ class RequestDesktop final : public DesktopServices
     {
         return {};
     }
-    DesktopPathResult SelectSaveFile(const wstring &, const wstring &) override
+    DesktopPathResult SelectSaveFile(const SaveFileOptions &) override
     {
         return {};
     }

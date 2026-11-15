@@ -6,7 +6,7 @@
 #include <filesystem>
 #include "DesktopServices.h"
 enum class LinuxPathDialog { File, Folder, Save };
-DesktopPathResult SelectLinuxPathDialog(LinuxPathDialog kind, const std::wstring& name = {});
+DesktopPathResult SelectLinuxPathDialog(LinuxPathDialog kind, const std::wstring& name = {}, const SaveFileOptions* options = nullptr);
 
 // Linux stub implementations used when building on non-Windows platforms.
 std::wstring SelectFileDialog();

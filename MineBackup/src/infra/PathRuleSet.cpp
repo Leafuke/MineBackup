@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "PathRuleSet.h"
 
 #include <algorithm>
@@ -25,7 +26,7 @@ PathRuleSet::PathRuleSet(const vector<wstring>& rules) {
 
 		LiteralRule rule;
 		rule.normalized = Normalize(original);
-		rule.originalPath = filesystem::path(original);
+		rule.originalPath = NativeFs::path(original);
 		rule.absolute = rule.originalPath.is_absolute();
 		if (!rule.normalized.empty()) literalRules_.push_back(std::move(rule));
 	}
@@ -63,21 +64,21 @@ bool PathRuleSet::PathHasSegment(const wstring& path, const wstring& segment) {
 }
 
 bool PathRuleSet::Matches(
-	const filesystem::path& candidate,
-	const filesystem::path& sourceRoot,
-	const filesystem::path& originalRoot) const {
+	const NativeFs::path& candidate,
+	const NativeFs::path& sourceRoot,
+	const NativeFs::path& originalRoot) const {
 	return MatchesSingle(candidate, sourceRoot, originalRoot);
 }
 
 bool PathRuleSet::MatchesSingle(
-	const filesystem::path& candidate,
-	const filesystem::path& sourceRoot,
-	const filesystem::path& originalRoot) const {
+	const NativeFs::path& candidate,
+	const NativeFs::path& sourceRoot,
+	const NativeFs::path& originalRoot) const {
 	const wstring absolute = Normalize(candidate.wstring());
 	const wstring fileName = Normalize(candidate.filename().wstring());
 
 	error_code ec;
-	const filesystem::path relative = filesystem::relative(candidate, sourceRoot, ec);
+	const NativeFs::path relative = NativeFs::relative(candidate, sourceRoot, ec);
 	const wstring relativeNormalized = ec ? L"" : Normalize(relative.wstring());
 
 	for (const auto& expression : regularExpressions_) {
@@ -99,28 +100,28 @@ bool PathRuleSet::MatchesSingle(
 		if (originalRoot.empty()) continue;
 
 		error_code relativeError;
-		const auto relativeRule = filesystem::relative(rule.originalPath, originalRoot, relativeError);
+		const auto relativeRule = NativeFs::relative(rule.originalPath, originalRoot, relativeError);
 		if (relativeError || relativeRule.empty() || relativeRule.is_absolute()) continue;
 
-		const filesystem::path remapped = sourceRoot / relativeRule;
+		const NativeFs::path remapped = sourceRoot / relativeRule;
 		if (PathEqualsOrUnder(absolute, Normalize(remapped.wstring()))) return true;
 	}
 	return false;
 }
 
 bool PathRuleSet::MatchesSelfOrAncestor(
-	const filesystem::path& candidate,
-	const filesystem::path& root) const {
+	const NativeFs::path& candidate,
+	const NativeFs::path& root) const {
 	if (MatchesSingle(candidate, root, root)) return true;
 
 	error_code ec;
-	const filesystem::path absoluteRoot = filesystem::absolute(root, ec).lexically_normal();
+	const NativeFs::path absoluteRoot = NativeFs::absolute(root, ec).lexically_normal();
 	if (ec) return false;
 
-	filesystem::path current = candidate;
-	if (!filesystem::is_directory(candidate, ec)) current = candidate.parent_path();
+	NativeFs::path current = candidate;
+	if (!NativeFs::is_directory(candidate, ec)) current = candidate.parent_path();
 	while (!current.empty()) {
-		const filesystem::path absoluteCurrent = filesystem::absolute(current, ec).lexically_normal();
+		const NativeFs::path absoluteCurrent = NativeFs::absolute(current, ec).lexically_normal();
 		if (ec || absoluteCurrent == absoluteRoot) break;
 		if (MatchesSingle(absoluteCurrent, root, root)) return true;
 		current = absoluteCurrent.parent_path();

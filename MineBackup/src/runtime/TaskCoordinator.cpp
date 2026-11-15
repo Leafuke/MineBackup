@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "PathIdentity.h"
 #include "TaskCoordinator.h"
 
@@ -183,7 +184,7 @@ stop_token TaskCoordinator::CurrentStopToken() {
     return g_currentStopToken;
 }
 
-wstring TaskCoordinator::WorldResourceKey(const wstring& configId, const filesystem::path& worldPath) {
+wstring TaskCoordinator::WorldResourceKey(const wstring& configId, const NativeFs::path& worldPath) {
     return L"world:" + configId + L"|" + PathIdentity::BuildPathIdentityKey(worldPath);
 }
 
@@ -191,7 +192,7 @@ wstring TaskCoordinator::CloudResourceKey(const wstring& profileIdentity) {
     return L"cloud:" + profileIdentity;
 }
 
-wstring TaskCoordinator::AutoBackupTaskName(const wstring& configId, const filesystem::path& sourcePath) {
+wstring TaskCoordinator::AutoBackupTaskName(const wstring& configId, const NativeFs::path& sourcePath) {
     static atomic<unsigned long long> nextInstance{1};
     return L"auto-backup:" + WorldResourceKey(configId, sourcePath)
         + L":" + to_wstring(nextInstance.fetch_add(1));

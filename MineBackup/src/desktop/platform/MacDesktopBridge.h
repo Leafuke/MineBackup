@@ -27,8 +27,7 @@ void MacInstallNotificationBackendForTests(MacNotificationBackend backend);
 
 [[nodiscard]] DesktopPathResult MacSelectFile();
 [[nodiscard]] DesktopPathResult MacSelectFolder();
-[[nodiscard]] DesktopPathResult MacSelectSaveFile(const std::wstring& defaultFileName,
-                                                  const std::wstring& filter);
+[[nodiscard]] DesktopPathResult MacSelectSaveFile(const SaveFileOptions& options);
 
 [[nodiscard]] CapabilityStatus MacOpenUri(const std::wstring& uri);
 [[nodiscard]] CapabilityStatus MacOpenFolder(const std::filesystem::path& folder);

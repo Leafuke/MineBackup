@@ -1,3 +1,5 @@
+#include "DesktopFeatures.h"
+#include "NativePath.h"
 #include "KnotLinkService.h"
 #include "GameSessionManager.h"
 
@@ -79,7 +81,7 @@ std::string BackupModeName(int mode) {
     }
 }
 
-bool IsSupportedBackupArchive(const std::filesystem::path& path) {
+bool IsSupportedBackupArchive(const NativeFs::path& path) {
     const std::string extension =
         LowerAscii(wstring_to_utf8(path.extension().wstring()));
     return extension == ".7z" || extension == ".zip";
@@ -148,7 +150,7 @@ std::optional<ResolvedFolder> ResolveFolder(
                 for (std::size_t worldIndex = 0;
                      worldIndex < config.worlds.size(); ++worldIndex) {
                     const auto& world = config.worlds[worldIndex];
-                    const std::filesystem::path path =
+                    const NativeFs::path path =
                         JoinPath(config.saveRoot, world.first);
                     if (IsWorldOccupied(path)) {
                         occupied.push_back({
@@ -193,9 +195,9 @@ std::optional<ResolvedFolder> ResolveFolder(
     const std::wstring wideSelector = utf8_to_wstring(selector);
     for (std::size_t index = 0; index < config.worlds.size(); ++index) {
         const auto& folder = config.worlds[index];
-        const std::filesystem::path fullPath = JoinPath(config.saveRoot, folder.first);
+        const NativeFs::path fullPath = JoinPath(config.saveRoot, folder.first);
         if (folder.first == wideSelector ||
-            fullPath.lexically_normal() == std::filesystem::path(wideSelector).lexically_normal()) {
+            fullPath.lexically_normal() == NativeFs::path(wideSelector).lexically_normal()) {
             return ResolvedFolder{
                 config, configIndex, static_cast<int>(index), folder.first,
                 fullPath.wstring()};
@@ -279,7 +281,7 @@ BackupRequest BackupSelectionOverrides(const KnotLinkCommandRequest& request) {
     return result;
 }
 
-std::filesystem::path BackupDirectory(const ResolvedFolder& folder) {
+NativeFs::path BackupDirectory(const ResolvedFolder& folder) {
     FolderRewindFormat::StoragePaths paths;
     if (FolderRewindFormat::TryResolveStoragePaths(
             folder.config.backupPath, folder.folderName, folder.folderPath, paths)) {
@@ -293,7 +295,7 @@ std::optional<std::wstring> LatestBackup(const ResolvedFolder& folder) {
     const auto history = GetHistoryEntriesForWorld(folder.configIndex, folder.folderName);
     for (auto current = history.rbegin(); current != history.rend(); ++current) {
         std::error_code error;
-        if (std::filesystem::is_regular_file(directory / current->backupFile, error) && !error) {
+        if (NativeFs::is_regular_file(directory / current->backupFile, error) && !error) {
             return current->backupFile;
         }
     }
@@ -543,9 +545,9 @@ std::string KnotLinkService::HandleRequest(
         std::vector<std::string> archiveNames;
         const auto directory = BackupDirectory(*folder);
         std::error_code iteratorError;
-        if (std::filesystem::exists(directory)) {
+        if (NativeFs::exists(directory)) {
             for (const auto& entry :
-                 std::filesystem::directory_iterator(directory, iteratorError)) {
+                 NativeFs::directory_iterator(directory, iteratorError)) {
                 if (!iteratorError && entry.is_regular_file() &&
                     IsSupportedBackupArchive(entry.path())) {
                     archiveNames.push_back(
@@ -744,6 +746,7 @@ std::string KnotLinkService::HandleRequest(
             L"KnotLink v2 backup all", std::move(resources),
             [this, context, targets = std::move(targets), comment,
              overrides = BackupSelectionOverrides(request)] {
+                DesktopTaskNotice notice(L"backup", targets.empty()?L"MineBackup":utf8_to_wstring(targets.front().config.name));
                 Broadcast("backup_all_started", {}, context);
                 int created = 0;
                 int unchanged = 0;
@@ -757,6 +760,7 @@ std::string KnotLinkService::HandleRequest(
                     }
                 }
                 const bool success = failed == 0;
+                notice.Finish(!success ? OperationCode::BackupFailed : created ? OperationCode::Success : OperationCode::NoChanges);
                 Broadcast(
                     success ? "backup_all_completed" : "backup_all_failed",
                     {{"created", std::to_string(created)},

@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProcessInspectionService.h"
 
 #include "Logging.h"
@@ -53,7 +54,7 @@ void LogProcessAccessFailure(const char* eventId, DWORD processId, DWORD error) 
 		"pid={} win32Error={}", processId, error);
 }
 
-bool TryReadExecutableImagePath(HANDLE process, filesystem::path& imagePath,
+bool TryReadExecutableImagePath(HANDLE process, NativeFs::path& imagePath,
 	DWORD& error) {
 	constexpr size_t kInitialBufferSize = 1024;
 	constexpr size_t kMaximumBufferSize = 32768;
@@ -66,7 +67,7 @@ bool TryReadExecutableImagePath(HANDLE process, filesystem::path& imagePath,
 				error = ERROR_FILE_NOT_FOUND;
 				return false;
 			}
-			imagePath = filesystem::path(wstring(buffer.data(), characterCount));
+			imagePath = NativeFs::path(wstring(buffer.data(), characterCount));
 			return !imagePath.empty();
 		}
 
@@ -118,7 +119,7 @@ public:
 					GetLastError());
 			}
 			else {
-				filesystem::path imagePath;
+				NativeFs::path imagePath;
 				DWORD error = ERROR_SUCCESS;
 				if (!TryReadExecutableImagePath(process.get(), imagePath, error)) {
 					LogProcessAccessFailure("discovery.process_image_skipped", processId,

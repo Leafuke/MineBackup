@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "CloudSyncService.h"
 #include "CloudSyncInternal.h"
 #include "CloudHistoryAnalysis.h"
@@ -198,9 +199,9 @@ CloudCommandResult UploadWorldBackupFolderToCloud(const Config& config, int conf
 		return configError;
 	}
 
-	const FolderRewindFormat::StoragePaths storagePaths = ResolveStoragePaths(config, worldName, (filesystem::path(config.saveRoot) / worldName).wstring());
-	const filesystem::path backupDir = storagePaths.backupSubDir;
-	if (!filesystem::exists(backupDir)) {
+	const FolderRewindFormat::StoragePaths storagePaths = ResolveStoragePaths(config, worldName, (NativeFs::path(config.saveRoot) / worldName).wstring());
+	const NativeFs::path backupDir = storagePaths.backupSubDir;
+	if (!NativeFs::exists(backupDir)) {
 		CloudCommandResult result = MakeConfigErrorResult("CLOUD_LOCAL_ARCHIVE_MISSING", backupDir.wstring());
 		operation.Finish(result);
 		return result;
@@ -222,8 +223,8 @@ CloudCommandResult UploadWorldBackupFolderToCloud(const Config& config, int conf
 	}
 
 	wstring warningMessage;
-	const filesystem::path metadataDir = storagePaths.metadataDir;
-	if (filesystem::exists(metadataDir)) {
+	const NativeFs::path metadataDir = storagePaths.metadataDir;
+	if (NativeFs::exists(metadataDir)) {
 		CloudCommandResult metadataResult = ExecuteCommandWithRetry(
 			config,
 			configIndex,
@@ -238,7 +239,7 @@ CloudCommandResult UploadWorldBackupFolderToCloud(const Config& config, int conf
 	// 目录上传后，逐条标记已有本地文件的云端路径，后续即使只删本地文件也能从云端找回。
 	for (const auto& entry : GetHistoryEntriesForWorld(configIndex, worldName)) {
 		HistoryCloudPaths paths = BuildHistoryPaths(config, entry);
-		if (!filesystem::exists(paths.archiveLocalPath)) continue;
+		if (!NativeFs::exists(paths.archiveLocalPath)) continue;
 		UpdateHistoryCloudState(
 			configIndex,
 			entry.worldName,
@@ -362,7 +363,7 @@ CloudCommandResult ImportHistoryFromCloud(const Config& config, int configIndex,
 		return configError;
 	}
 
-	const filesystem::path tempPath = BuildTempFilePath(L"MineBackup_cloud_history_import", L".json");
+	const NativeFs::path tempPath = BuildTempFilePath(L"MineBackup_cloud_history_import", L".json");
 	CloudCommandResult result = ExecuteCommandWithRetry(
 		config,
 		configIndex,
@@ -373,7 +374,7 @@ CloudCommandResult ImportHistoryFromCloud(const Config& config, int configIndex,
 	if (result.success) {
 		vector<HistoryEntry> remoteEntries;
 		try {
-			ifstream in(tempPath, ios::binary);
+			NativeFs::ifstream in(tempPath, ios::binary);
 			nlohmann::json root = nlohmann::json::parse(in, nullptr, false);
 			if (!TryParseCloudHistoryArray(root, remoteEntries)) {
 				result.success = false;
@@ -413,7 +414,7 @@ CloudCommandResult ImportHistoryFromCloud(const Config& config, int configIndex,
 	}
 
 	error_code ec;
-	filesystem::remove(tempPath, ec);
+	NativeFs::remove(tempPath, ec);
 	operation.Finish(result);
 	return result;
 }

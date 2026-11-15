@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ConfigIniCodec.h"
 #include "ProfileConfigRepository.h"
 #include "ProfileTransaction.h"
@@ -33,7 +34,7 @@ namespace {
 
 vector<LegacyIniConfigCodec::Diagnostic> g_configLoadDiagnostics;
 
-filesystem::path RecommendedBackupRoot() {
+NativeFs::path RecommendedBackupRoot() {
 	try {
 		return KnownUserFolders::Resolver{}.ResolveRecommendedBackupRoot(GetAppPaths());
 	}
@@ -43,7 +44,7 @@ filesystem::path RecommendedBackupRoot() {
 	}
 }
 
-filesystem::path JobsPathForConfig(const filesystem::path& configFile) {
+NativeFs::path JobsPathForConfig(const NativeFs::path& configFile) {
 	return configFile.parent_path() / L"jobs.json";
 }
 
@@ -73,13 +74,13 @@ void RecordConfigDiagnostic(
 
 } // namespace
 
-filesystem::path GetEffectiveDefaultBackupRoot() {
-	const filesystem::path configured(SettingsState().defaultBackupRootPath);
+NativeFs::path GetEffectiveDefaultBackupRoot() {
+	const NativeFs::path configured(SettingsState().defaultBackupRootPath);
 	if (!configured.empty() && configured.is_absolute()) {
 		return configured.lexically_normal();
 	}
 
-	const filesystem::path recommended = RecommendedBackupRoot();
+	const NativeFs::path recommended = RecommendedBackupRoot();
 	if (!recommended.empty() && recommended.is_absolute()) {
 		return recommended.lexically_normal();
 	}
@@ -105,14 +106,14 @@ static wstring GetDefaultFontPath() {
 			L"C:\\Windows\\Fonts\\SegoeUI.ttf"
 		};
 		for (const auto& cand : cn_candidates) {
-			if (filesystem::exists(cand)) return cand;
+			if (NativeFs::exists(cand)) return cand;
 		}
 	}
 	const wstring en_candidates[] = {
 		L"C:\\Windows\\Fonts\\SegoeUI.ttf"
 	};
 	for (const auto& cand : en_candidates) {
-		if (filesystem::exists(cand)) return cand;
+		if (NativeFs::exists(cand)) return cand;
 	}
 	return en_candidates[0];
 #elif defined(__APPLE__)
@@ -123,7 +124,7 @@ static wstring GetDefaultFontPath() {
 		L"/System/Library/Fonts/AppleSDGothicNeo.ttc"
 	};
 	for (const auto& cand : cn_candidates) {
-		if (filesystem::exists(cand)) return cand;
+		if (NativeFs::exists(cand)) return cand;
 	}
 	const wstring en_candidates[] = {
 		L"/System/Library/Fonts/SFNS.ttf",
@@ -132,7 +133,7 @@ static wstring GetDefaultFontPath() {
 		L"/Library/Fonts/Arial.ttf"
 	};
 	for (const auto& cand : en_candidates) {
-		if (filesystem::exists(cand)) return cand;
+		if (NativeFs::exists(cand)) return cand;
 	}
 	return cn_candidates[0];
 #else
@@ -142,7 +143,7 @@ static wstring GetDefaultFontPath() {
 		L"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 	};
 	for (const auto& cand : candidates) {
-		if (filesystem::exists(cand)) return cand;
+		if (NativeFs::exists(cand)) return cand;
 	}
 	return candidates[sizeof(candidates) / sizeof(candidates[0]) - 1];
 #endif
@@ -259,9 +260,9 @@ void LoadConfigs() {
 	LoadConfigs(GetAppPaths().ConfigFile());
 }
 
-void LoadConfigs(const filesystem::path& filename) {
+void LoadConfigs(const NativeFs::path& filename) {
     AppPaths transactionPaths = GetAppPaths();
-    transactionPaths.configRoot = filesystem::absolute(filename).parent_path();
+    transactionPaths.configRoot = NativeFs::absolute(filename).parent_path();
     vector<Diagnostic> recoveryDiagnostics;
     if (!ProfileTransaction::Recover(transactionPaths, recoveryDiagnostics)) {
         g_configLoadDiagnostics.clear();
@@ -302,7 +303,7 @@ void LoadConfigs(const filesystem::path& filename) {
 	optional<wstring> configuredLogViewLevel;
 	optional<bool> legacyAutoLog;
 	bool configuredRestoreWhitelist = false;
-	ifstream in(filename, ios::binary);
+	NativeFs::ifstream in(filename, ios::binary);
 	if (!in.is_open()) {
 		EnsureDefaultRestoreWhitelist();
 		AppearanceState().fontPath = GetDefaultFontPath();
@@ -470,7 +471,8 @@ void LoadConfigs(const filesystem::path& filename) {
 				else if (key == L"CheckForUpdates") {
 					SettingsState().checkForUpdates = (val != L"0");
 				}
-				else if (key == L"ReceiveNotices") {
+				else if (key == L"DesktopTaskNotifications") { SettingsState().desktopTaskNotifications=(val!=L"0"); }
+                else if (key == L"ReceiveNotices") {
 					SettingsState().receiveNotices = (val != L"0");
 				}
 				else if (key == L"NoticeLastSeen") {
@@ -620,8 +622,8 @@ void LoadConfigs(const filesystem::path& filename) {
 	for (auto& kv : loadedConfigs) {
 		Config& cfg = kv.second;
         error_code scanError;
-        if (!cfg.saveRoot.empty() && filesystem::is_directory(cfg.saveRoot, scanError)) {
-            for (filesystem::directory_iterator it(cfg.saveRoot, scanError), end;
+        if (!cfg.saveRoot.empty() && NativeFs::is_directory(cfg.saveRoot, scanError)) {
+            for (NativeFs::directory_iterator it(cfg.saveRoot, scanError), end;
                 !scanError && it != end; it.increment(scanError)) {
                 if (it->is_directory(scanError) && IsWorldNameAvailable(it->path().filename().wstring(), cfg.worlds))
                     cfg.worlds.push_back({it->path().filename().wstring(), L""});
@@ -666,7 +668,7 @@ void LoadConfigs(const filesystem::path& filename) {
 	}
 
 	auto validFontPath = [](const wstring& value) {
-		return !value.empty() && value.size() >= 3 && filesystem::exists(value);
+		return !value.empty() && value.size() >= 3 && NativeFs::exists(value);
 	};
 
 	if (configuredGlobalTheme && IsValidThemeId(*configuredGlobalTheme)) {
@@ -750,7 +752,7 @@ bool SaveConfigs() {
 	return SaveConfigsDetailed().Committed();
 }
 
-bool SaveConfigs(const filesystem::path& filename) {
+bool SaveConfigs(const NativeFs::path& filename) {
 	return SaveConfigsDetailed(filename).Committed();
 }
 
@@ -758,7 +760,7 @@ ConfigSaveResult SaveConfigsDetailed() {
 	return SaveConfigsDetailed(GetAppPaths().ConfigFile());
 }
 
-ConfigSaveResult SaveConfigsDetailed(const filesystem::path& filename) {
+ConfigSaveResult SaveConfigsDetailed(const NativeFs::path& filename) {
     if (g_appState.profileRecoveryRequired.load()) return {ConfigSaveState::RecoveryRequired, L"Reload the profile before saving again."};
 	// 内部全程使用 error_code 明确状态的实现，不在 replacement 之后抛出
 	// 无法分类的异常；文件系统错误都转换为对应的 ConfigSaveState。
@@ -777,7 +779,7 @@ ConfigSaveResult SaveConfigsDetailed(const filesystem::path& filename) {
         jobs = configAccess.Jobs();
     }
 	ConfigSaveResult result;
-	const filesystem::path target(filename);
+	const NativeFs::path target(filename);
     for (const auto& [index, config] : configs) {
         if (!BackupPolicy::IsValid(config.backupMode, config.maxSmartBackupsPerFull)) {
             result.detail = utf8_to_wstring(L("BACKUP_POLICY_INVALID"));
@@ -793,6 +795,7 @@ ConfigSaveResult SaveConfigsDetailed(const filesystem::path& filename) {
 	buffer << L"NextConfigId=" << nextIndex << L"\n";
 	buffer << L"Language=" << utf8_to_wstring(g_CurrentLang) << L"\n";
 	buffer << L"CheckForUpdates=" << (SettingsState().checkForUpdates ? 1 : 0) << L"\n";
+    buffer << L"DesktopTaskNotifications=" << (SettingsState().desktopTaskNotifications ? 1 : 0) << L"\n";
 	buffer << L"ReceiveNotices=" << (SettingsState().receiveNotices ? 1 : 0) << L"\n";
 	buffer << L"NoticeLastSeen=" << utf8_to_wstring(UpdateState().noticeLastSeenVersion) << L"\n";
 	buffer << L"EnableKnotLink=" << (SettingsState().enableKnotLink ? 1 : 0) << L"\n";
@@ -845,8 +848,8 @@ ConfigSaveResult SaveConfigsDetailed(const filesystem::path& filename) {
             return result;
         }
         AppPaths paths = GetAppPaths();
-        paths.configRoot = filesystem::absolute(target).parent_path();
-        result = ProfileTransaction::Commit(paths, {document.content, JobStorage::Serialize(jobs), nullopt}, {}, filesystem::absolute(target));
+        paths.configRoot = NativeFs::absolute(target).parent_path();
+        result = ProfileTransaction::Commit(paths, {document.content, JobStorage::Serialize(jobs), nullopt}, {}, NativeFs::absolute(target));
     } catch (const exception& error) {
         result.state = ConfigSaveState::NotCommitted;
         result.detail = utf8_to_wstring(error.what());

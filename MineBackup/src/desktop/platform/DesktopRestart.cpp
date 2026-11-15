@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "DesktopRestart.h"
 #include "text_to_text.h"
 #include <array>
@@ -96,7 +97,7 @@ bool Read(HANDLE pipe, string &buffer, bool &complete)
 }
 #endif
 } // namespace
-bool DesktopRestart::Start(const filesystem::path &executable, const vector<wstring> &arguments,
+bool DesktopRestart::Start(const NativeFs::path &executable, const vector<wstring> &arguments,
                            const AppPaths &expected, wstring &error, chrono::milliseconds timeout)
 {
     error.clear();
@@ -155,7 +156,7 @@ bool DesktopRestart::Start(const filesystem::path &executable, const vector<wstr
     startup.StartupInfo.cb = sizeof(startup);
     startup.lpAttributeList = attributes;
     PROCESS_INFORMATION process{};
-    bool created = updated && CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
+    bool created = updated && CreateProcessW(NativePath::Io(executable).c_str(), command.data(), nullptr, nullptr, TRUE,
                                              EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
                                              &startup.StartupInfo, &process);
     DeleteProcThreadAttributeList(attributes);
@@ -237,7 +238,7 @@ bool DesktopRestart::Commit(wstring &error)
     return false;
 }
 bool DesktopRestart::Accept(const wstring &channel, const AppPathRequest &request,
-                            const filesystem::path &executable, wstring &error,
+                            const NativeFs::path &executable, wstring &error,
                             chrono::milliseconds parentTimeout)
 {
     error.clear();

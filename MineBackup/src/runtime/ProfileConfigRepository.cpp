@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProfileConfigRepository.h"
 #include "ConfigIniCodec.h"
 #include <stdexcept>
@@ -21,8 +22,8 @@ struct IniSection {
 	vector<wstring> lines;
 };
 
-vector<wstring> ReadLines(const filesystem::path& path) {
-	ifstream input(path, ios::binary);
+vector<wstring> ReadLines(const NativeFs::path& path) {
+	NativeFs::ifstream input(path, ios::binary);
     if (!input.is_open()) throw runtime_error("Cannot read existing configuration document");
 	vector<wstring> lines;
 	for (string line; getline(input, line);) {
@@ -107,13 +108,13 @@ string JoinUtf8(const vector<IniSection>& sections) {
 
 } // namespace
 
-ProfileConfigRepository::ProfileConfigRepository(filesystem::path configFile)
+ProfileConfigRepository::ProfileConfigRepository(NativeFs::path configFile)
 	: configFile_(std::move(configFile)) {}
 
 ProfileConfigSnapshot ProfileConfigRepository::Load() const {
 	ProfileConfigSnapshot snapshot;
 	error_code error;
-	if (!filesystem::exists(configFile_, error) || error) {
+	if (!NativeFs::exists(configFile_, error) || error) {
 		snapshot.status = ProfileCatalogStatus::Missing;
 		return snapshot;
 	}
@@ -147,11 +148,11 @@ ProfileConfigDocumentResult ProfileConfigRepository::Prepare(
 
 	vector<IniSection> sections;
 	error_code existsError;
-	if (filesystem::exists(configFile_, existsError) && !existsError) {
+	if (NativeFs::exists(configFile_, existsError) && !existsError) {
 		sections = SplitSections(ReadLines(configFile_));
 	}
 	else {
-        if (existsError) throw filesystem::filesystem_error("Cannot inspect configuration", configFile_, existsError);
+        if (existsError) throw NativeFs::filesystem_error("Cannot inspect configuration", configFile_, existsError);
 		sections.push_back({});
 	}
 

@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "Sha256.h"
 
 #include <algorithm>
@@ -112,8 +113,8 @@ string Sha256::FinalHex() {
     return output.str();
 }
 
-bool Sha256::FileHex(const filesystem::path& path, string& hex, wstring& error) {
-    ifstream input(path, ios::binary);
+bool Sha256::FileHex(const NativeFs::path& path, string& hex, wstring& error) {
+    NativeFs::ifstream input(path, ios::binary);
     if (!input.is_open()) {
         error = L"Could not open the file for SHA-256 verification.";
         return false;

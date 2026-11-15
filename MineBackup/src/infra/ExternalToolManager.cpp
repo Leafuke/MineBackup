@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ExternalToolManager.h"
 
 #include "AtomicFileWriter.h"
@@ -80,20 +81,20 @@ string NarrowAscii(const wstring& text) {
     return result;
 }
 
-bool IsAbsoluteRegularFile(const filesystem::path& path) {
+bool IsAbsoluteRegularFile(const NativeFs::path& path) {
     if (path.empty() || !path.is_absolute()) return false;
     error_code error;
-    return filesystem::is_regular_file(path, error) && !error;
+    return NativeFs::is_regular_file(path, error) && !error;
 }
 
-ExternalToolProbe FailedProbe(const filesystem::path& executable, wstring diagnostic) {
+ExternalToolProbe FailedProbe(const NativeFs::path& executable, wstring diagnostic) {
     ExternalToolProbe result;
     result.executable = executable;
     result.diagnostic = std::move(diagnostic);
     return result;
 }
 
-vector<filesystem::path> SevenZipBundledCandidates(const AppPaths& paths) {
+vector<NativeFs::path> SevenZipBundledCandidates(const AppPaths& paths) {
 #ifdef _WIN32
     return {paths.toolsRoot / L"7zip" / ExternalToolManager::SevenZipVersion / L"7za.exe"};
 #elif defined(__APPLE__)
@@ -108,11 +109,11 @@ vector<filesystem::path> SevenZipBundledCandidates(const AppPaths& paths) {
 #endif
 }
 
-vector<filesystem::path> SevenZipSystemCandidates() {
+vector<NativeFs::path> SevenZipSystemCandidates() {
 #ifdef _WIN32
-    vector<filesystem::path> result;
+    vector<NativeFs::path> result;
     if (const wchar_t* programFiles = _wgetenv(L"ProgramFiles")) {
-        result.emplace_back(filesystem::path(programFiles) / L"7-Zip" / L"7z.exe");
+        result.emplace_back(NativeFs::path(programFiles) / L"7-Zip" / L"7z.exe");
     }
     return result;
 #elif defined(__APPLE__)
@@ -122,15 +123,15 @@ vector<filesystem::path> SevenZipSystemCandidates() {
 #endif
 }
 
-vector<filesystem::path> RcloneSystemCandidates() {
+vector<NativeFs::path> RcloneSystemCandidates() {
 #ifdef _WIN32
-    vector<filesystem::path> result;
+    vector<NativeFs::path> result;
     const wchar_t* pathValue = _wgetenv(L"PATH");
     if (!pathValue) return result;
     wstringstream stream(pathValue);
     wstring segment;
     while (getline(stream, segment, L';')) {
-        if (!segment.empty()) result.emplace_back(filesystem::path(segment) / L"rclone.exe");
+        if (!segment.empty()) result.emplace_back(NativeFs::path(segment) / L"rclone.exe");
     }
     return result;
 #elif defined(__APPLE__)
@@ -140,14 +141,14 @@ vector<filesystem::path> RcloneSystemCandidates() {
 #endif
 }
 
-filesystem::path ManagedRcloneExecutable(const AppPaths& paths) {
+NativeFs::path ManagedRcloneExecutable(const AppPaths& paths) {
     const auto manifest = CurrentRcloneManifest();
     return paths.toolsRoot / L"rclone" / L"versions" / ExternalToolManager::RcloneVersion / manifest.executableName;
 }
 
 ExternalToolResolution ResolveFromCandidates(
-    const filesystem::path& userPath,
-    const vector<pair<ExternalToolSource, filesystem::path>>& candidates,
+    const NativeFs::path& userPath,
+    const vector<pair<ExternalToolSource, NativeFs::path>>& candidates,
     bool sevenZip,
     stop_token stopToken) {
     ExternalToolResolution result;
@@ -192,20 +193,20 @@ wstring UniqueTransactionId() {
 
 class ScopedDirectoryCleanup {
 public:
-    explicit ScopedDirectoryCleanup(filesystem::path path) : path_(std::move(path)) {}
+    explicit ScopedDirectoryCleanup(NativeFs::path path) : path_(std::move(path)) {}
     ~ScopedDirectoryCleanup() {
         error_code ignored;
-        filesystem::remove_all(path_, ignored);
+        NativeFs::remove_all(path_, ignored);
     }
 private:
-    filesystem::path path_;
+    NativeFs::path path_;
 };
 
 } // namespace
 
 namespace ExternalToolManager {
 
-ExternalToolProbe ProbeSevenZip(const filesystem::path& executable, stop_token stopToken) {
+ExternalToolProbe ProbeSevenZip(const NativeFs::path& executable, stop_token stopToken) {
     if (!IsAbsoluteRegularFile(executable)) {
         return FailedProbe(executable, L"7-Zip must be an existing absolute executable path.");
     }
@@ -235,7 +236,7 @@ ExternalToolProbe ProbeSevenZip(const filesystem::path& executable, stop_token s
     return result;
 }
 
-ExternalToolProbe ProbeRclone(const filesystem::path& executable, const wstring& requiredVersion, stop_token stopToken) {
+ExternalToolProbe ProbeRclone(const NativeFs::path& executable, const wstring& requiredVersion, stop_token stopToken) {
     if (!IsAbsoluteRegularFile(executable)) {
         return FailedProbe(executable, L"rclone must be an existing absolute executable path.");
     }
@@ -263,16 +264,16 @@ ExternalToolProbe ProbeRclone(const filesystem::path& executable, const wstring&
     return result;
 }
 
-ExternalToolResolution ResolveSevenZip(const filesystem::path& userPath, const AppPaths& paths, stop_token stopToken) {
-    vector<pair<ExternalToolSource, filesystem::path>> candidates;
+ExternalToolResolution ResolveSevenZip(const NativeFs::path& userPath, const AppPaths& paths, stop_token stopToken) {
+    vector<pair<ExternalToolSource, NativeFs::path>> candidates;
     if (!userPath.empty()) candidates.emplace_back(ExternalToolSource::User, userPath);
     for (const auto& path : SevenZipBundledCandidates(paths)) candidates.emplace_back(ExternalToolSource::Bundled, path);
     for (const auto& path : SevenZipSystemCandidates()) candidates.emplace_back(ExternalToolSource::System, path);
     return ResolveFromCandidates(userPath, candidates, true, stopToken);
 }
 
-ExternalToolResolution ResolveRclone(const filesystem::path& userPath, const AppPaths& paths, stop_token stopToken) {
-    vector<pair<ExternalToolSource, filesystem::path>> candidates;
+ExternalToolResolution ResolveRclone(const NativeFs::path& userPath, const AppPaths& paths, stop_token stopToken) {
+    vector<pair<ExternalToolSource, NativeFs::path>> candidates;
     if (!userPath.empty()) candidates.emplace_back(ExternalToolSource::User, userPath);
     candidates.emplace_back(ExternalToolSource::Managed, ManagedRcloneExecutable(paths));
     for (const auto& path : RcloneSystemCandidates()) candidates.emplace_back(ExternalToolSource::System, path);
@@ -292,7 +293,7 @@ ManagedToolInstallResult InstallBundledSevenZipForWindows(
         result.error = L"The embedded 7-Zip resource does not match the pinned SHA-256.";
         return result;
     }
-    const filesystem::path target = paths.toolsRoot / L"7zip" / SevenZipVersion / L"7za.exe";
+    const NativeFs::path target = paths.toolsRoot / L"7zip" / SevenZipVersion / L"7za.exe";
     string existingHash;
     wstring hashError;
     bool needsWrite = !Sha256::FileHex(target, existingHash, hashError) || existingHash != SevenZipWindowsSha256;
@@ -321,7 +322,7 @@ ManagedToolInstallResult InstallBundledSevenZipForWindows(
 
 ManagedToolInstallResult InstallPinnedRclone(
     const NetworkService& network,
-    const filesystem::path& sevenZipExecutable,
+    const NativeFs::path& sevenZipExecutable,
     const AppPaths& paths,
     stop_token stopToken) {
     ManagedToolInstallResult result;
@@ -332,7 +333,7 @@ ManagedToolInstallResult InstallPinnedRclone(
     }
 
     const auto manifest = CurrentRcloneManifest();
-    const filesystem::path finalExecutable = ManagedRcloneExecutable(paths);
+    const NativeFs::path finalExecutable = ManagedRcloneExecutable(paths);
     const auto existing = ProbeRclone(finalExecutable, RcloneVersion, stopToken);
     if (existing.available) {
         result.success = true;
@@ -340,11 +341,11 @@ ManagedToolInstallResult InstallPinnedRclone(
         return result;
     }
 
-    const filesystem::path rcloneRoot = paths.toolsRoot / L"rclone";
-    const filesystem::path staging = rcloneRoot / (L".staging-" + UniqueTransactionId());
+    const NativeFs::path rcloneRoot = paths.toolsRoot / L"rclone";
+    const NativeFs::path staging = rcloneRoot / (L".staging-" + UniqueTransactionId());
     ScopedDirectoryCleanup cleanup(staging);
     error_code error;
-    filesystem::create_directories(staging, error);
+    NativeFs::create_directories(staging, error);
     if (error) {
         result.error = L"Unable to create the rclone staging directory: " + Utf8ToWideLossy(error.message());
         return result;
@@ -353,14 +354,14 @@ ManagedToolInstallResult InstallPinnedRclone(
     NetworkRequest request;
     request.url = manifest.url;
     request.totalTimeout = chrono::minutes(5);
-    const filesystem::path archive = staging / L"rclone.zip";
+    const NativeFs::path archive = staging / L"rclone.zip";
     const auto download = network.Download(request, archive, manifest.sha256, stopToken);
     if (download.status != NetworkStatus::Succeeded) {
         result.error = download.error.empty() ? L"The pinned rclone download failed verification." : download.error;
         return result;
     }
 
-    const filesystem::path extracted = staging / L"extracted";
+    const NativeFs::path extracted = staging / L"extracted";
     ProcessSpec extraction;
     extraction.executable = sevenZipExecutable;
     extraction.arguments = {L"x", archive.wstring(), L"-o" + extracted.wstring(), L"-y"};
@@ -371,16 +372,16 @@ ManagedToolInstallResult InstallPinnedRclone(
         return result;
     }
 
-    const filesystem::path stagedExecutable = extracted / manifest.archiveDirectory / manifest.executableName;
+    const NativeFs::path stagedExecutable = extracted / manifest.archiveDirectory / manifest.executableName;
     const auto probe = ProbeRclone(stagedExecutable, RcloneVersion, stopToken);
     if (!probe.available) {
         result.error = probe.diagnostic;
         return result;
     }
 
-    const filesystem::path finalDirectory = finalExecutable.parent_path();
+    const NativeFs::path finalDirectory = finalExecutable.parent_path();
     error.clear();
-    if (filesystem::exists(finalDirectory, error)) {
+    if (NativeFs::exists(finalDirectory, error)) {
         result.error = L"An invalid managed rclone version directory already exists; it was left unchanged.";
         return result;
     }
@@ -388,12 +389,12 @@ ManagedToolInstallResult InstallPinnedRclone(
         result.error = L"Unable to inspect the managed rclone version directory: " + Utf8ToWideLossy(error.message());
         return result;
     }
-    filesystem::create_directories(finalDirectory.parent_path(), error);
+    NativeFs::create_directories(finalDirectory.parent_path(), error);
     if (error) {
         result.error = L"Unable to create the managed rclone versions directory: " + Utf8ToWideLossy(error.message());
         return result;
     }
-    filesystem::rename(stagedExecutable.parent_path(), finalDirectory, error);
+    NativeFs::rename(stagedExecutable.parent_path(), finalDirectory, error);
     if (error) {
         result.error = L"Unable to atomically activate the verified rclone version: " + Utf8ToWideLossy(error.message());
         return result;

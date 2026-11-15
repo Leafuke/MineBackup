@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "MainUI.h"
 
 #include "AppPaths.h"
@@ -88,7 +89,7 @@ map<int, Config> ConfigSnapshot() {
 	return SnapshotConfigState().configs;
 }
 
-void SetPathBuffer(array<char, kWizardPathCapacity>& buffer, const filesystem::path& path) {
+void SetPathBuffer(array<char, kWizardPathCapacity>& buffer, const NativeFs::path& path) {
 	const string value = wstring_to_utf8(path.wstring());
 	const size_t count = (min)(value.size(), buffer.size() - 1);
 	memcpy(buffer.data(), value.data(), count);
@@ -133,7 +134,7 @@ const char* EvidenceLabel(const InspectedMinecraftInstance& instance) {
 	return L("WIZARD_SOURCE_KNOWN");
 }
 
-filesystem::path RecommendedBackupRoot() {
+NativeFs::path RecommendedBackupRoot() {
 	return KnownUserFolders::Resolver{}.ResolveRecommendedBackupRoot(GetAppPaths());
 }
 
@@ -278,8 +279,8 @@ void Initialize(WizardRuntime& runtime) {
 	for (int index = 0; index < 2; ++index) {
 		if (g_CurrentLang == lang_codes[index]) runtime.languageIndex = index;
 	}
-	const filesystem::path defaultRoot = !SettingsState().defaultBackupRootPath.empty()
-		? filesystem::path(SettingsState().defaultBackupRootPath)
+	const NativeFs::path defaultRoot = !SettingsState().defaultBackupRootPath.empty()
+		? NativeFs::path(SettingsState().defaultBackupRootPath)
 		: RecommendedBackupRoot();
 	SetWizardDefaultBackupRoot(runtime.session, defaultRoot);
 	SetPathBuffer(runtime.backupRootBuffer, defaultRoot);
@@ -444,7 +445,7 @@ void DrawBackupStage(WizardRuntime& runtime) {
 		"##WizardBackupRoot", runtime.backupRootBuffer.data(),
 		runtime.backupRootBuffer.size())) {
 		SetWizardDefaultBackupRoot(runtime.session,
-			filesystem::path(utf8_to_wstring(runtime.backupRootBuffer.data())));
+			NativeFs::path(utf8_to_wstring(runtime.backupRootBuffer.data())));
 		RebuildRuntimeDrafts(runtime);
 	}
 

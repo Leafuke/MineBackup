@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "HmclDiscoveryProvider.h"
 
 #include "LauncherDiscoveryUtils.h"
@@ -11,8 +12,8 @@
 namespace {
 
 // 解析 HMCL user home 候选路径并去重
-std::vector<std::filesystem::path> ResolveHmclUserHomeCandidates() {
-	std::vector<std::filesystem::path> candidates;
+std::vector<NativeFs::path> ResolveHmclUserHomeCandidates() {
+	std::vector<NativeFs::path> candidates;
 
 	// 1. 优先检查 HMCL_USER_HOME 环境变量覆盖（必须为绝对路径）
 	if (auto envOverride = LauncherDiscoveryUtils::ReadEnvironmentPath("HMCL_USER_HOME");
@@ -143,9 +144,9 @@ std::vector<DiscoveryLocation> HmclDiscoveryProvider::DiscoverLocations(
 			}
 
 #ifdef _WIN32
-			const std::filesystem::path dirPath(utf8_to_wstring(rawPath));
+			const NativeFs::path dirPath(utf8_to_wstring(rawPath));
 #else
-			const std::filesystem::path dirPath(rawPath);
+			const NativeFs::path dirPath(rawPath);
 #endif
 
 			if (dirPath.empty() || !dirPath.is_absolute()) {
@@ -155,7 +156,7 @@ std::vector<DiscoveryLocation> HmclDiscoveryProvider::DiscoverLocations(
 			}
 
 			std::error_code dirError;
-			const bool exists = std::filesystem::exists(dirPath, dirError);
+			const bool exists = NativeFs::exists(dirPath, dirError);
 			if (dirError) {
 				context.reportDiagnostic({
 					"hmcl_game_directory_unreadable", Id(), dirPath, dirError});

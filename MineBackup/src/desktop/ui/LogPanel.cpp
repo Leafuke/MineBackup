@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "LogPanel.h"
 
 #include "AppState.h"
@@ -68,7 +69,7 @@ void AddRedaction(
 
 void AddPathRedaction(
     minebackup::diagnostics::DiagnosticExportOptions& options,
-    const std::filesystem::path& value,
+    const NativeFs::path& value,
     std::string replacement) {
     AddRedaction(options, value.wstring(), std::move(replacement));
 }
@@ -92,7 +93,7 @@ minebackup::diagnostics::DiagnosticExportOptions BuildExportOptions() {
 #else
     if (const char* home = std::getenv("HOME")) {
 #endif
-        AddPathRedaction(options, std::filesystem::path(home), "<user-home>");
+        AddPathRedaction(options, NativeFs::path(home), "<user-home>");
     }
 
     for (const auto& [index, config] : SnapshotConfigState().configs) {

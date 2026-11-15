@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "MigrationReportUI.h"
 
 #include "MigrationCoordinator.h"
@@ -56,8 +57,8 @@ void DrawSettings() {
         }
         if (!unit.snapshotPath.empty()) {
             ImGui::TextWrapped(L("MIGRATION_RECOVERY_SNAPSHOT"), wstring_to_utf8(unit.snapshotPath).c_str());
-            const std::filesystem::path snapshot(unit.snapshotPath);
-            if (std::filesystem::exists(snapshot)) {
+            const NativeFs::path snapshot(unit.snapshotPath);
+            if (NativeFs::exists(snapshot)) {
                 if (ImGui::SmallButton(L("BUTTON_OPEN"))) {
                     (void)GetDesktopServices()->BeginOpenFolder(snapshot.parent_path());
                 }

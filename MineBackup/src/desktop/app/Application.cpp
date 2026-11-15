@@ -1,3 +1,4 @@
+#include "NativePath.h"
 
 
 #include "Application.h"
@@ -183,7 +184,7 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 #ifdef _WIN32
 	HINSTANCE hInstance = reinterpret_cast<HINSTANCE>(entryContext.nativeInstance);
 #endif
-	const filesystem::path originalWorkingDirectory = filesystem::current_path();
+	const NativeFs::path originalWorkingDirectory = NativeFs::current_path();
 	(void)originalWorkingDirectory;
 	LaunchOptions launchOptions;
 	wstring launchError;
@@ -306,18 +307,18 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 
 	wchar_t localAppData[MAX_PATH] = {};
 	if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0) {
-		locationProbes.push_back({filesystem::path(localAppData) / L"MineBackup", LegacyLocationOrigin::KnownPlatformLocation});
+		locationProbes.push_back({NativeFs::path(localAppData) / L"MineBackup", LegacyLocationOrigin::KnownPlatformLocation});
 	}
 #else
 	if (const char* home = getenv("HOME")) {
-		locationProbes.push_back({filesystem::path(home) / ".minebackup", LegacyLocationOrigin::KnownPlatformLocation});
+		locationProbes.push_back({NativeFs::path(home) / ".minebackup", LegacyLocationOrigin::KnownPlatformLocation});
 #ifdef __APPLE__
-		locationProbes.push_back({filesystem::path(home) / "Library" / "Application Support" / "MineBackup",
+		locationProbes.push_back({NativeFs::path(home) / "Library" / "Application Support" / "MineBackup",
 			LegacyLocationOrigin::KnownPlatformLocation});
 
 #else
-		locationProbes.push_back({filesystem::path(home) / ".config" / "MineBackup", LegacyLocationOrigin::KnownPlatformLocation});
-		locationProbes.push_back({filesystem::path(home) / ".local" / "share" / "MineBackup", LegacyLocationOrigin::KnownPlatformLocation});
+		locationProbes.push_back({NativeFs::path(home) / ".config" / "MineBackup", LegacyLocationOrigin::KnownPlatformLocation});
+		locationProbes.push_back({NativeFs::path(home) / ".local" / "share" / "MineBackup", LegacyLocationOrigin::KnownPlatformLocation});
 #endif
 	}
 #endif
@@ -401,7 +402,7 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 		// 每次 GUI 启动都校正一次登录启动项：既能修复程序路径变化，
 		// 也能清理旧版按特殊任务创建的启动项。特殊配置的 runOnStartup
 		// 字段不再参与这里的决策，避免与 GUI 自启动概念混淆。
-		const auto autostartStatus = desktopServices->SetAutostart(SettingsState().runOnStartup);
+		const auto autostartStatus = desktopServices->ReconcileAutostart(SettingsState().runOnStartup);
 		if (!autostartStatus.IsAvailable() && !autostartStatus.diagnostic.empty()) {
 			PLATFORM_PRINTF_WARNING("platform.autostart.reconcile_failed",
 				"Autostart reconciliation failed: %s",
@@ -507,7 +508,7 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 
 	float main_scale = ImGui_ImplGlfw_GetContentScaleForMonitor(glfwGetPrimaryMonitor()); // Valid on GLFW 3.3+ only
 	FinalizeUiScaleMigration(main_scale);
-	bool isFirstRun = !filesystem::exists(paths.ConfigFile());
+	bool isFirstRun = !NativeFs::exists(paths.ConfigFile());
 	static bool showConfigWizard = isFirstRun;
 	UiState().onboardingActive = isFirstRun;
 	bool showKnotLinkUpdateReminder = false;
@@ -933,7 +934,7 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 		static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(tasksStopped - shutdownStart).count()));
 
 	uiSession.SaveWindowState(WindowState().width, WindowState().height);
-	if (filesystem::exists(paths.ConfigFile()))
+	if (NativeFs::exists(paths.ConfigFile()))
 		SaveConfigs();
 	const auto configSaved = std::chrono::steady_clock::now();
 	APP_PRINTF_INFO("application.shutdown.config_saved", "Configs saved in %lld ms",

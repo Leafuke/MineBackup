@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "LauncherDiscoveryUtils.h"
 
 #include <algorithm>
@@ -24,7 +25,7 @@ std::wstring LowerForSort(std::wstring value) {
 
 } // namespace
 
-std::optional<std::filesystem::path> ReadEnvironmentPath(std::string_view name) {
+std::optional<NativeFs::path> ReadEnvironmentPath(std::string_view name) {
 	if (name.empty()) return std::nullopt;
 #ifdef _WIN32
 	std::wstring wideName(name.begin(), name.end());
@@ -36,16 +37,16 @@ std::optional<std::filesystem::path> ReadEnvironmentPath(std::string_view name) 
 	if (written == 0 || written >= required) return std::nullopt;
 	value.resize(written);
 	if (value.empty()) return std::nullopt;
-	return std::filesystem::path(value);
+	return NativeFs::path(value);
 #else
 	std::string strName(name);
 	const char* val = std::getenv(strName.c_str());
 	if (val == nullptr || *val == '\0') return std::nullopt;
-	return std::filesystem::path(val);
+	return NativeFs::path(val);
 #endif
 }
 
-std::optional<std::filesystem::path> ResolveHomeDirectory() {
+std::optional<NativeFs::path> ResolveHomeDirectory() {
 #ifdef _WIN32
 	return ReadEnvironmentPath("USERPROFILE");
 #else
@@ -53,7 +54,7 @@ std::optional<std::filesystem::path> ResolveHomeDirectory() {
 #endif
 }
 
-std::optional<std::filesystem::path> ResolveUserDataRoot() {
+std::optional<NativeFs::path> ResolveUserDataRoot() {
 #ifdef _WIN32
 	return ReadEnvironmentPath("APPDATA");
 #elif defined(__APPLE__)
@@ -71,7 +72,7 @@ std::optional<std::filesystem::path> ResolveUserDataRoot() {
 #endif
 }
 
-BoundedTextFileResult ReadBoundedTextFile(const std::filesystem::path& path) {
+BoundedTextFileResult ReadBoundedTextFile(const NativeFs::path& path) {
 	BoundedTextFileResult result;
 	if (path.empty()) {
 		result.status = BoundedTextFileStatus::Missing;
@@ -79,7 +80,7 @@ BoundedTextFileResult ReadBoundedTextFile(const std::filesystem::path& path) {
 	}
 
 	std::error_code ec;
-	const bool exists = std::filesystem::exists(path, ec);
+	const bool exists = NativeFs::exists(path, ec);
 	if (ec) {
 		if (IsMissingFilesystemError(ec)) {
 			result.status = BoundedTextFileStatus::Missing;
@@ -95,7 +96,7 @@ BoundedTextFileResult ReadBoundedTextFile(const std::filesystem::path& path) {
 		return result;
 	}
 
-	const bool regular = std::filesystem::is_regular_file(path, ec);
+	const bool regular = NativeFs::is_regular_file(path, ec);
 	if (ec) {
 		result.status = BoundedTextFileStatus::ReadFailed;
 		result.filesystemError = ec;
@@ -106,7 +107,7 @@ BoundedTextFileResult ReadBoundedTextFile(const std::filesystem::path& path) {
 		return result;
 	}
 
-	const auto size = std::filesystem::file_size(path, ec);
+	const auto size = NativeFs::file_size(path, ec);
 	if (ec) {
 		result.status = BoundedTextFileStatus::ReadFailed;
 		result.filesystemError = ec;
@@ -117,7 +118,7 @@ BoundedTextFileResult ReadBoundedTextFile(const std::filesystem::path& path) {
 		return result;
 	}
 
-	std::ifstream stream(path, std::ios::binary);
+	NativeFs::ifstream stream(path, std::ios::binary);
 	if (!stream.is_open()) {
 		result.status = BoundedTextFileStatus::ReadFailed;
 		return result;
@@ -140,33 +141,33 @@ BoundedTextFileResult ReadBoundedTextFile(const std::filesystem::path& path) {
 }
 
 bool IsDirectory(
-	const std::filesystem::path& path,
+	const NativeFs::path& path,
 	std::error_code& error) {
 	error.clear();
-	const bool directory = std::filesystem::is_directory(path, error);
+	const bool directory = NativeFs::is_directory(path, error);
 	return directory && !error;
 }
 
 bool IsRegularFile(
-	const std::filesystem::path& path,
+	const NativeFs::path& path,
 	std::error_code& error) {
 	error.clear();
-	const bool regular = std::filesystem::is_regular_file(path, error);
+	const bool regular = NativeFs::is_regular_file(path, error);
 	return regular && !error;
 }
 
-std::vector<std::filesystem::path> ListChildDirectories(
-	const std::filesystem::path& root,
+std::vector<NativeFs::path> ListChildDirectories(
+	const NativeFs::path& root,
 	std::error_code& error) {
 	error.clear();
-	std::vector<std::filesystem::path> children;
+	std::vector<NativeFs::path> children;
 	if (root.empty()) return children;
 
-	std::filesystem::directory_iterator iterator(
-		root, std::filesystem::directory_options::skip_permission_denied, error);
+	NativeFs::directory_iterator iterator(
+		root, NativeFs::directory_options::skip_permission_denied, error);
 	if (error) return children;
 
-	const std::filesystem::directory_iterator end;
+	const NativeFs::directory_iterator end;
 	for (; iterator != end; iterator.increment(error)) {
 		if (error) {
 			error.clear();
@@ -181,7 +182,7 @@ std::vector<std::filesystem::path> ListChildDirectories(
 	error.clear();
 
 	std::sort(children.begin(), children.end(),
-		[](const std::filesystem::path& left, const std::filesystem::path& right) {
+		[](const NativeFs::path& left, const NativeFs::path& right) {
 			const auto leftName = LowerForSort(left.filename().wstring());
 			const auto rightName = LowerForSort(right.filename().wstring());
 			if (leftName != rightName) return leftName < rightName;

@@ -30,10 +30,10 @@ struct WorldListController {
 	int configType = 0;
 	char newConfigName[128] = "New Config";
 	char modsComment[256]{};
-	char pathBuffer[1024]{};
+	char pathBuffer[128*1024]{};
 	char othersComment[1024]{};
 	Config temporaryExportConfig;
-	char outputPath[260]{};
+	char outputPath[128*1024]{};
 	char description[2048]{};
 	char blacklistItem[1024]{};
 	int selectedBlacklistItem = -1;

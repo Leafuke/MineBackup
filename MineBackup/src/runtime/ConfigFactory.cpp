@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ConfigFactory.h"
 
 #include "FolderRewindFormat.h"
@@ -25,9 +26,9 @@ wstring BackupSegmentForName(const string& name) {
 	return segment;
 }
 
-bool ExistsAtPath(const filesystem::path& path) {
+bool ExistsAtPath(const NativeFs::path& path) {
 	error_code error;
-	return filesystem::exists(path, error) && !error;
+	return NativeFs::exists(path, error) && !error;
 }
 
 } // namespace
@@ -68,7 +69,7 @@ Config BuildRecommendedConfig(
 	return config;
 }
 
-optional<ConfigDraft> BuildCustomFolderDraft(const filesystem::path& folder) {
+optional<ConfigDraft> BuildCustomFolderDraft(const NativeFs::path& folder) {
 	if (folder.empty()) return nullopt;
 	const auto normalized =
 		PathIdentity::NormalizeExistingOrProspectivePath(folder);
@@ -93,11 +94,11 @@ optional<ConfigDraft> BuildCustomFolderDraft(const filesystem::path& folder) {
 
 vector<ConfigDraft> ResolveUniqueConfigDrafts(
 	const vector<ConfigDraft>& drafts,
-	const filesystem::path& defaultBackupRoot,
+	const NativeFs::path& defaultBackupRoot,
 	const map<int, Config>& existingConfigs) {
-	const filesystem::path effectiveBackupRoot =
+	const NativeFs::path effectiveBackupRoot =
 		!defaultBackupRoot.empty() && defaultBackupRoot.is_absolute()
-		? defaultBackupRoot.lexically_normal() : filesystem::path{};
+		? defaultBackupRoot.lexically_normal() : NativeFs::path{};
 	set<wstring> occupiedNames;
 	set<wstring> occupiedBackupPaths;
 	for (const auto& [index, config] : existingConfigs) {
@@ -119,8 +120,8 @@ vector<ConfigDraft> ResolveUniqueConfigDrafts(
 		for (size_t suffix = 1;; ++suffix) {
 			const string candidateName = suffix == 1
 				? baseName : baseName + " (" + to_string(suffix) + ")";
-			const filesystem::path candidateBackup = effectiveBackupRoot.empty()
-				? filesystem::path{}
+			const NativeFs::path candidateBackup = effectiveBackupRoot.empty()
+				? NativeFs::path{}
 				: effectiveBackupRoot / BackupSegmentForName(candidateName);
 			const wstring nameKey = NameKey(candidateName);
 			const wstring backupKey = candidateBackup.empty()

@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "BackupSelection.h"
 
 #include "BackupService.h"
@@ -102,9 +103,9 @@ bool SafeRelative(const wstring& path) {
 	return true;
 }
 
-bool Contained(const filesystem::path& root, const filesystem::path& path) {
+bool Contained(const NativeFs::path& root, const NativeFs::path& path) {
 	error_code ec;
-	const auto relative = filesystem::relative(path, root, ec);
+	const auto relative = NativeFs::relative(path, root, ec);
 	if (ec || relative.is_absolute() || relative.has_root_name()) return false;
 	for (const auto& part : relative) if (part == L"..") return false;
 	return true;
@@ -208,13 +209,13 @@ bool BackupSelection::TryBuild(const BackupRequest& request, BackupSelection& re
 	set<pair<int, int>> regions;
 	if (!ParseDimensions(request.scopeDimensions, dimensions, error) || !ParseAreas(request.scopeAreas, regions, error)) return false;
 	error_code ec;
-	const auto world = filesystem::canonical(request.sourcePath, ec);
-	if (ec || !filesystem::is_directory(world, ec) || ec) { error = "invalid_scope_source"; return false; }
+	const auto world = NativeFs::canonical(request.sourcePath, ec);
+	if (ec || !NativeFs::is_directory(world, ec) || ec) { error = "invalid_scope_source"; return false; }
 	set<bool> families;
 	for (const int dimension : dimensions) {
-		vector<pair<filesystem::path, bool>> candidates;
+		vector<pair<NativeFs::path, bool>> candidates;
 		const auto modern = world / "dimensions" / "minecraft" / (dimension == 0 ? "overworld" : dimension == 1 ? "the_nether" : "the_end");
-		auto isDirectory = [](const filesystem::path& path) { error_code ignored; return filesystem::is_directory(path, ignored) && !ignored; };
+		auto isDirectory = [](const NativeFs::path& path) { error_code ignored; return NativeFs::is_directory(path, ignored) && !ignored; };
 		if (isDirectory(modern)) candidates.emplace_back(modern, true);
 		if (dimension == 0) {
 			if (isDirectory(world / "region") || isDirectory(world / "entities") || isDirectory(world / "poi") || !isDirectory(modern)) candidates.emplace_back(world, false);
@@ -227,7 +228,7 @@ bool BackupSelection::TryBuild(const BackupRequest& request, BackupSelection& re
 			if (isDirectory(paper)) candidates.emplace_back(paper, false);
 		}
 		bool outside = false;
-		vector<pair<filesystem::path, bool>> inside;
+		vector<pair<NativeFs::path, bool>> inside;
 		for (const auto& candidate : candidates) {
 			if (!Contained(world, candidate.first)) { outside = true; continue; }
 			// The scanner does not descend through directory symlinks. Refuse an
@@ -235,7 +236,7 @@ bool BackupSelection::TryBuild(const BackupRequest& request, BackupSelection& re
 			auto ancestor = world;
 			for (const auto& component : candidate.first.lexically_relative(world)) {
 				ancestor /= component;
-				if (filesystem::is_symlink(ancestor, ec) || ec) {
+				if (NativeFs::is_symlink(ancestor, ec) || ec) {
 					error = "dimension_symlink_unsupported"; return false;
 				}
 			}

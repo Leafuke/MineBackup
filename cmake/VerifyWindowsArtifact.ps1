@@ -109,3 +109,5 @@ foreach ($pattern in $forbidden) {
 }
 
 Write-Host "Verified Windows artifact: $resolved"
+
+& (Join-Path $PSScriptRoot "VerifyWindowsManifest.ps1") -Executable $Executable

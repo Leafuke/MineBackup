@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProfileTransaction.h"
 #include "PathIdentity.h"
 #include "CompressionPolicy.h"
@@ -50,19 +51,19 @@ int ResolveDesktopConfigIndex(int requestedConfigIndex, int currentConfigIndex) 
 }
 
 namespace BackupManagerInternal {
-ScopedRuntimeArtifact::ScopedRuntimeArtifact(filesystem::path path)
+ScopedRuntimeArtifact::ScopedRuntimeArtifact(NativeFs::path path)
 	: path_(std::move(path)) {
 }
 
 ScopedRuntimeArtifact::~ScopedRuntimeArtifact() {
 	error_code ignored;
-	filesystem::remove_all(path_, ignored);
+	NativeFs::remove_all(path_, ignored);
 }
 
 ProcessSpec MakeInternalProcess(
-	const filesystem::path& executable,
+	const NativeFs::path& executable,
 	vector<wstring> arguments,
-	const filesystem::path& workingDirectory,
+	const NativeFs::path& workingDirectory,
 	bool useLowPriority) {
 	ProcessSpec spec;
 	const auto runner = ArchiveRunner::Resolve(
@@ -106,7 +107,7 @@ bool RunInternalProcess(const ProcessSpec& spec) {
 	return false;
 }
 
-vector<wstring> SevenZipCreateArguments(const Config& config, int level, const filesystem::path& archive) {
+vector<wstring> SevenZipCreateArguments(const Config& config, int level, const NativeFs::path& archive) {
 	return ArchiveRunner::BuildCreateArguments(config, level, archive);
 }
 
@@ -144,7 +145,7 @@ bool IsAsciiOnlyPath(const wstring& value) {
 static mutex g_worldOpMutex;
 static unordered_map<wstring, FolderState> g_worldOpInProgress;
 
-WorldOperationGuard::WorldOperationGuard(const filesystem::path& worldPath, FolderState requested)
+WorldOperationGuard::WorldOperationGuard(const NativeFs::path& worldPath, FolderState requested)
 	: key_(PathIdentity::BuildPathIdentityKey(worldPath)), requested_(requested) {
 	lock_guard<mutex> lock(g_worldOpMutex);
 	const auto existing = g_worldOpInProgress.find(key_);
@@ -217,15 +218,15 @@ void WorldOperationGuard::Release() {
 		return effective;
 	}
 
-	filesystem::path GetMetadataDirectory(const Config& config, const wstring& worldName) {
+	NativeFs::path GetMetadataDirectory(const Config& config, const wstring& worldName) {
 		FolderRewindFormat::StoragePaths storagePaths;
 		if (FolderRewindFormat::TryResolveStoragePaths(config.backupPath, worldName, L"", storagePaths)) {
 			return storagePaths.metadataDir;
 		}
-		return filesystem::path(config.backupPath) / FolderRewindFormat::kMetadataRootDirName / FolderRewindFormat::SanitizePathSegment(worldName);
+		return NativeFs::path(config.backupPath) / FolderRewindFormat::kMetadataRootDirName / FolderRewindFormat::SanitizePathSegment(worldName);
 	}
 
-	FolderRewindMetadataStore::SaveTransactionResult UpdateMetadataFiles(const filesystem::path& metadataDir, const wstring& currentBackupFile, const wstring& baseBackupFile, const wstring& previousLastBackupFile, const wstring& backupType, map<wstring, FolderRewindFormat::FileState> currentState, const BackupChangeSet& changeSet, bool independentPartial) {
+	FolderRewindMetadataStore::SaveTransactionResult UpdateMetadataFiles(const NativeFs::path& metadataDir, const wstring& currentBackupFile, const wstring& baseBackupFile, const wstring& previousLastBackupFile, const wstring& backupType, map<wstring, FolderRewindFormat::FileState> currentState, const BackupChangeSet& changeSet, bool independentPartial) {
 		const wstring normalizedBase = FolderRewindFormat::IsSmartBackupType(backupType)
 			? (baseBackupFile.empty() ? currentBackupFile : baseBackupFile)
 			: currentBackupFile;
@@ -273,7 +274,7 @@ void WorldOperationGuard::Release() {
 	}
 
 	void InvalidateBackupMetadata(const Config& config, const wstring& worldName, const wstring& deletedBackupFile, const wstring& renamedOldFile, const wstring& renamedNewFile) {
-		filesystem::path metadataDir = GetMetadataDirectory(config, worldName);
+		NativeFs::path metadataDir = GetMetadataDirectory(config, worldName);
 		error_code ec;
 		const bool hasRename = !renamedOldFile.empty() && !renamedNewFile.empty();
 		if (hasRename) {
@@ -291,42 +292,42 @@ void WorldOperationGuard::Release() {
 				FolderRewindMetadataStore::SaveState(metadataDir, state);
 			}
 			else if (!deletedBackupFile.empty()) {
-				filesystem::remove(FolderRewindMetadataStore::GetStatePath(metadataDir), ec);
+				NativeFs::remove(FolderRewindMetadataStore::GetStatePath(metadataDir), ec);
 			}
 		}
-		filesystem::remove(metadataDir / L"metadata.json", ec);
+		NativeFs::remove(metadataDir / L"metadata.json", ec);
 	}
 
-	void ClearReadonlyAttributesRecursively(const filesystem::path& dir) {
+	void ClearReadonlyAttributesRecursively(const NativeFs::path& dir) {
 		error_code ec;
-		const auto rootStatus = filesystem::symlink_status(dir, ec);
-		if (ec || !filesystem::exists(rootStatus) || filesystem::is_symlink(rootStatus)) return;
-		filesystem::recursive_directory_iterator iterator(dir, filesystem::directory_options::skip_permission_denied, ec);
-		const filesystem::recursive_directory_iterator end;
+		const auto rootStatus = NativeFs::symlink_status(dir, ec);
+		if (ec || !NativeFs::exists(rootStatus) || NativeFs::is_symlink(rootStatus)) return;
+		NativeFs::recursive_directory_iterator iterator(dir, NativeFs::directory_options::skip_permission_denied, ec);
+		const NativeFs::recursive_directory_iterator end;
 		while (!ec && iterator != end) {
 			const auto status = iterator->symlink_status(ec);
 			if (ec) break;
-			if (!filesystem::is_symlink(status)
-				&& (!filesystem::is_regular_file(status) || filesystem::hard_link_count(iterator->path(), ec) <= 1)) {
-				filesystem::permissions(iterator->path(), filesystem::perms::owner_all,
-					filesystem::perm_options::add | filesystem::perm_options::nofollow, ec);
+			if (!NativeFs::is_symlink(status)
+				&& (!NativeFs::is_regular_file(status) || NativeFs::hard_link_count(iterator->path(), ec) <= 1)) {
+				NativeFs::permissions(iterator->path(), NativeFs::perms::owner_all,
+					NativeFs::perm_options::add | NativeFs::perm_options::nofollow, ec);
 			}
 			ec.clear();
 			iterator.increment(ec);
 		}
-		filesystem::permissions(dir, filesystem::perms::owner_all,
-			filesystem::perm_options::add | filesystem::perm_options::nofollow, ec);
+		NativeFs::permissions(dir, NativeFs::perms::owner_all,
+			NativeFs::perm_options::add | NativeFs::perm_options::nofollow, ec);
 	}
 
-	bool CreateDeletionOnlyArchive(const Config& config, const filesystem::path& archivePath) {
+	bool CreateDeletionOnlyArchive(const Config& config, const NativeFs::path& archivePath) {
 		wstringstream nameBuilder;
 		nameBuilder << L"MineBackup_DeleteOnly_" << chrono::steady_clock::now().time_since_epoch().count();
-		filesystem::path tempDir = GetAppPaths().runtimeRoot / nameBuilder.str();
+		NativeFs::path tempDir = GetAppPaths().runtimeRoot / nameBuilder.str();
 		bool success = false;
 		try {
-			filesystem::path internalDir = tempDir / kDeletedOnlyMarkerDir;
-			filesystem::create_directories(internalDir);
-			ofstream marker(internalDir / kDeletedOnlyMarkerFile, ios::binary | ios::trunc);
+			NativeFs::path internalDir = tempDir / kDeletedOnlyMarkerDir;
+			NativeFs::create_directories(internalDir);
+			NativeFs::ofstream marker(internalDir / kDeletedOnlyMarkerFile, ios::binary | ios::trunc);
 			marker << wstring_to_utf8(FolderRewindFormat::MakeUtcTimestampString());
 			marker.close();
 
@@ -340,9 +341,9 @@ void WorldOperationGuard::Release() {
 		}
 
 		error_code ec;
-		if (filesystem::exists(tempDir, ec) && !ec) {
+		if (NativeFs::exists(tempDir, ec) && !ec) {
 			ClearReadonlyAttributesRecursively(tempDir);
-			filesystem::remove_all(tempDir, ec);
+			NativeFs::remove_all(tempDir, ec);
 		}
 		return success;
 	}
@@ -385,9 +386,9 @@ BackupResult MakeBackupFailure(
 // A timestamp/size match is only a hint. Protected reuse verifies a complete
 // materialized chain against every included source byte and checks the file set
 // again afterward. Only engine lock/internal exclusions are permitted.
-bool MatchesCompleteSource(const filesystem::path& source, const filesystem::path& staged,
+bool MatchesCompleteSource(const NativeFs::path& source, const NativeFs::path& staged,
     const map<wstring, FolderRewindFormat::FileState>& expected,
-    const function<bool(const filesystem::path&)>& internalExclude,
+    const function<bool(const NativeFs::path&)>& internalExclude,
     string& error, stop_token token) {
     if (!RestoreWorkspace::ValidateSafeTree(source, error, token)
         || !RestoreWorkspace::ValidateSafeTree(staged, error, token)) return false;
@@ -403,7 +404,7 @@ bool MatchesCompleteSource(const filesystem::path& source, const filesystem::pat
         if (found == actual.currentState.end() || found->second.size != state.size) {
             error = "Archive is missing or has a different file: " + wstring_to_utf8(path); return false;
         }
-        ifstream a(source / path, ios::binary), b(staged / path, ios::binary);
+        NativeFs::ifstream a(source / path, ios::binary), b(staged / path, ios::binary);
         if (!a || !b) { error = "Could not read snapshot files."; return false; }
         while (a || b) {
             if (token.stop_requested()) { error = "Snapshot verification cancelled."; return false; }
@@ -541,7 +542,7 @@ BackupResult BackupService::RunCore(
     if (request.protect && (independentPartial || request.auxiliarySource || !config.blacklist.empty()
             || !dependencies_.history || dependencies_.historyConfigs.empty()
             || none_of(config.worlds.begin(), config.worlds.end(), [&](const auto& world) { return world.first == worldName; })
-            || !PathIdentity::PathsEqual(request.sourcePath, filesystem::path(config.saveRoot) / worldName))) {
+            || !PathIdentity::PathsEqual(request.sourcePath, NativeFs::path(config.saveRoot) / worldName))) {
         return MakeBackupFailure(OperationCode::InvalidArguments, BackupOutcome::Rejected,
             "backup.protection.incomplete_source",
             "Protected backup requires a complete configured source without user filters and persistent history.");
@@ -596,9 +597,9 @@ BackupResult BackupService::RunCore(
     }
 	struct PendingArchiveCommand {
 		vector<wstring> arguments;
-		filesystem::path workingDirectory;
+		NativeFs::path workingDirectory;
 	};
-	auto makeCommand = [&](vector<wstring> arguments, filesystem::path workingDirectory) {
+	auto makeCommand = [&](vector<wstring> arguments, NativeFs::path workingDirectory) {
 		return PendingArchiveCommand{std::move(arguments), std::move(workingDirectory)};
 	};
 	auto runCommand = [&](const PendingArchiveCommand& command) {
@@ -631,25 +632,25 @@ BackupResult BackupService::RunCore(
 			OperationCode::InvalidArguments, BackupOutcome::Failed,
 			"backup.target.invalid", wstring_to_utf8(worldName));
 	}
-	filesystem::path destinationFolder = storagePaths.backupSubDir;
-	filesystem::path metadataFolder = storagePaths.metadataDir;
+	NativeFs::path destinationFolder = storagePaths.backupSubDir;
+	NativeFs::path metadataFolder = storagePaths.metadataDir;
 	const wstring storageFolderName = storagePaths.folderName;
 	PendingArchiveCommand command;
 	wstring archivePath;
-	filesystem::path finalArchivePath;
+	NativeFs::path finalArchivePath;
 	const auto stagingRoot = destinationFolder.parent_path() / (L"MineBackup_Create_" + FolderRewindFormat::GenerateGuidString());
 	ScopedRuntimeArtifact stagingCleanup(stagingRoot);
 	auto makeArchivePath = [&](const wstring& backupType) {
-		do { finalArchivePath = destinationFolder / FolderRewindFormat::GenerateArchiveFileName(backupType, storageFolderName, comment, config.zipFormat); } while (filesystem::exists(finalArchivePath));
-		filesystem::create_directories(stagingRoot);
+		do { finalArchivePath = destinationFolder / FolderRewindFormat::GenerateArchiveFileName(backupType, storageFolderName, comment, config.zipFormat); } while (NativeFs::exists(finalArchivePath));
+		NativeFs::create_directories(stagingRoot);
 		return (stagingRoot / finalArchivePath.filename()).wstring();
 	};
 
 	try {
-		filesystem::create_directories(destinationFolder);
-		filesystem::create_directories(metadataFolder);
+		NativeFs::create_directories(destinationFolder);
+		NativeFs::create_directories(metadataFolder);
 		BACKUP_INFO("Backup directory: %s", wstring_to_utf8(destinationFolder.wstring()).c_str());
-    } catch (const filesystem::filesystem_error& e) {
+    } catch (const NativeFs::filesystem_error& e) {
 		BACKUP_ERROR("Cannot create backup directory: %s", e.what());
 		return MakeBackupFailure(
 			OperationCode::BackupFailed, BackupOutcome::Failed,
@@ -658,8 +659,8 @@ BackupResult BackupService::RunCore(
 
 	// 检测到 level.dat 被锁定，启用热备份握手并依赖 7z -ssw 直接从原世界路径压缩
 	const bool sourceLocked = dependencies_.isFileLocked
-		&& (dependencies_.isFileLocked(filesystem::path(sourcePath) / L"level.dat")
-			|| dependencies_.isFileLocked(filesystem::path(sourcePath) / L"session.lock"));
+		&& (dependencies_.isFileLocked(NativeFs::path(sourcePath) / L"level.dat")
+			|| dependencies_.isFileLocked(NativeFs::path(sourcePath) / L"session.lock"));
 	if (sourceLocked) {
 		HotBackupPreparation preparation;
 		if (dependencies_.hotBackup) {
@@ -683,8 +684,8 @@ BackupResult BackupService::RunCore(
 	}
 
     bool forceFullBackup = true;
-    if (filesystem::exists(destinationFolder)) {
-        for (const auto& entry : filesystem::directory_iterator(destinationFolder)) {
+    if (NativeFs::exists(destinationFolder)) {
+        for (const auto& entry : NativeFs::directory_iterator(destinationFolder)) {
             if (entry.is_regular_file() && FolderRewindFormat::IsFullLikeBackupType(entry.path().filename().wstring())) {
                 forceFullBackup = false;
                 break;
@@ -698,20 +699,20 @@ BackupResult BackupService::RunCore(
 
     bool forceFullBackupDueToLimit = false;
     if (config.backupMode == 2 && config.maxSmartBackupsPerFull > 0 && !forceFullBackup) {
-        vector<filesystem::path> worldBackups;
+        vector<NativeFs::path> worldBackups;
         try {
-            for (const auto& entry : filesystem::directory_iterator(destinationFolder)) {
+            for (const auto& entry : NativeFs::directory_iterator(destinationFolder)) {
                 if (entry.is_regular_file()) {
                     worldBackups.push_back(entry.path());
                 }
             }
-        } catch (const filesystem::filesystem_error& e) {
+        } catch (const NativeFs::filesystem_error& e) {
 			BACKUP_ERROR("Cannot scan backup directory: %s", e.what());
         }
 
         if (!worldBackups.empty()) {
             sort(worldBackups.begin(), worldBackups.end(), [](const auto& a, const auto& b) {
-                return filesystem::last_write_time(a) < filesystem::last_write_time(b);
+                return NativeFs::last_write_time(a) < NativeFs::last_write_time(b);
             });
 
             int smartCount = 0;
@@ -736,10 +737,10 @@ BackupResult BackupService::RunCore(
 
 	const PathRuleSet backupRules(effectiveBlacklist);
 	BackupScanResult scanResult = BackupChangeDetector{}.Scan(sourcePath, metadataFolder, destinationFolder,
-		[&](const filesystem::path& relativePath) {
-			return backupRules.Matches(filesystem::path(sourcePath) / relativePath, sourcePath, originalSourcePath);
+		[&](const NativeFs::path& relativePath) {
+			return backupRules.Matches(NativeFs::path(sourcePath) / relativePath, sourcePath, originalSourcePath);
 		});
-	vector<filesystem::path> candidate_files = std::move(scanResult.changedFiles);
+	vector<NativeFs::path> candidate_files = std::move(scanResult.changedFiles);
 	auto currentState = std::move(scanResult.currentState);
 	auto changeSet = std::move(scanResult.changes);
 	const wstring previousLastBackupFile = std::move(scanResult.previousLastBackupFileName);
@@ -765,7 +766,7 @@ BackupResult BackupService::RunCore(
         const auto staged = stagingRoot / L"verify-reuse";
         if (!RestoreService(std::move(restoreDependencies)).StageVerifiedSnapshot(restore, staged, error, stopToken)
             || !MatchesCompleteSource(request.sourcePath, staged, currentState,
-                [&](const filesystem::path& relative) { return backupRules.Matches(
+                [&](const NativeFs::path& relative) { return backupRules.Matches(
                     request.sourcePath / relative, sourcePath, originalSourcePath); }, error, stopToken)) return reject(error);
         if (cancelled()) return reject("Cancelled before protection commit.");
         if (!historyWritable()) return MakeBackupFailure(OperationCode::MigrationRequired, BackupOutcome::Failed,
@@ -809,7 +810,7 @@ BackupResult BackupService::RunCore(
         forceFullBackupDueToLimit) || forceFullBackup;
 
     auto is_relative_blacklisted = [&](const wstring& relativePath) {
-		filesystem::path absolutePath = filesystem::path(sourcePath) / relativePath;
+		NativeFs::path absolutePath = NativeFs::path(sourcePath) / relativePath;
 		return !selection.Includes(relativePath) || backupRules.Matches(absolutePath, sourcePath, originalSourcePath);
 	};
 
@@ -831,7 +832,7 @@ BackupResult BackupService::RunCore(
 	filter_relative_changes(changeSet.modifiedFiles);
 	filter_relative_changes(changeSet.deletedFiles);
 
-	vector<filesystem::path> files_to_backup;
+	vector<NativeFs::path> files_to_backup;
 	if (config.backupMode == 2 && !forceFullBackup) {
 		files_to_backup.reserve(candidate_files.size());
 		for (const auto& file : candidate_files) {
@@ -843,7 +844,7 @@ BackupResult BackupService::RunCore(
 	else {
 		files_to_backup.reserve(currentState.size());
 		for (const auto& [relativePath, ignored] : currentState) {
-			files_to_backup.push_back(sourcePath / filesystem::path(relativePath));
+			files_to_backup.push_back(sourcePath / NativeFs::path(relativePath));
 		}
 	}
 
@@ -875,18 +876,18 @@ BackupResult BackupService::RunCore(
 		return result;
 	}
 
-    filesystem::path tempDir = dependencies_.paths.runtimeRoot /
+    NativeFs::path tempDir = dependencies_.paths.runtimeRoot /
 		(L"MineBackup_Filelist_" + FolderRewindFormat::GenerateGuidString());
 	ScopedRuntimeArtifact tempDirCleanup(tempDir);
 	wstring filelist_path;
 	if (!files_to_backup.empty()) {
-		filesystem::create_directories(tempDir);
+		NativeFs::create_directories(tempDir);
 		filelist_path = (tempDir / (L"_filelist.txt")).wstring();
 
-		ofstream ofs{std::filesystem::path(filelist_path), ios::binary};
+		NativeFs::ofstream ofs{NativeFs::path(filelist_path), ios::binary};
 		if (ofs.is_open()) {
 			for (const auto& file : files_to_backup) {
-				string utf8Path = wstring_to_utf8(filesystem::relative(file, sourcePath).wstring());
+				string utf8Path = wstring_to_utf8(NativeFs::relative(file, sourcePath).wstring());
 			ofs.write(utf8Path.data(), static_cast<std::streamsize>(utf8Path.size()));
 				ofs.put('\n');
 			}
@@ -903,7 +904,7 @@ BackupResult BackupService::RunCore(
 
     wstring backupTypeStr;
     wstring basedOnBackupFile;
-    filesystem::path latestBackupPath;
+    NativeFs::path latestBackupPath;
 
 	if ((config.backupMode == 1 || forceFullBackup) && config.backupMode != 3) {
 		backupTypeStr = independentPartial ? L"Partial" : L"Full";
@@ -911,7 +912,7 @@ BackupResult BackupService::RunCore(
 		auto arguments = SevenZipCreateArguments(config, normalizedZipLevel, archivePath);
 		arguments.push_back(L"@" + filelist_path);
 		command = makeCommand(std::move(arguments), sourcePath);
-		basedOnBackupFile = filesystem::path(archivePath).filename().wstring();
+		basedOnBackupFile = NativeFs::path(archivePath).filename().wstring();
     } else if (config.backupMode == 2) {
         backupTypeStr = L"Smart";
 
@@ -935,7 +936,7 @@ BackupResult BackupService::RunCore(
 			auto arguments = SevenZipCreateArguments(config, normalizedZipLevel, archivePath);
 			arguments.push_back(L"@" + filelist_path);
 			command = makeCommand(std::move(arguments), sourcePath);
-			basedOnBackupFile = filesystem::path(archivePath).filename().wstring();
+			basedOnBackupFile = NativeFs::path(archivePath).filename().wstring();
 			goto execute_backup;
 		}
 
@@ -949,7 +950,7 @@ BackupResult BackupService::RunCore(
 		}
     } else if (config.backupMode == 3) {
   backupTypeStr=L"Overwrite"; archivePath=makeArchivePath(L"Overwrite");
-  basedOnBackupFile=filesystem::path(archivePath).filename().wstring();
+  basedOnBackupFile=NativeFs::path(archivePath).filename().wstring();
   auto arguments=SevenZipCreateArguments(config,normalizedZipLevel,archivePath);
   arguments.push_back(L"@"+filelist_path); command=makeCommand(std::move(arguments),sourcePath);
  }
@@ -957,19 +958,19 @@ BackupResult BackupService::RunCore(
 execute_backup:
     {
 		auto createDeletionOnlyArchive = [&]() {
-			const filesystem::path tempDir = dependencies_.paths.runtimeRoot /
+			const NativeFs::path tempDir = dependencies_.paths.runtimeRoot /
 				(L"MineBackup_DeleteOnly_" + FolderRewindFormat::GenerateGuidString());
 			ScopedRuntimeArtifact cleanup(tempDir);
 			try {
-				const filesystem::path internalDir = tempDir / FolderRewindFormat::kInternalRestoreMarkerDirectoryName;
-				filesystem::create_directories(internalDir);
-				ofstream marker(
+				const NativeFs::path internalDir = tempDir / FolderRewindFormat::kInternalRestoreMarkerDirectoryName;
+				NativeFs::create_directories(internalDir);
+				NativeFs::ofstream marker(
 					internalDir / FolderRewindFormat::kInternalRestoreMarkerFileName,
 					ios::binary | ios::trunc);
 				marker << wstring_to_utf8(FolderRewindFormat::MakeUtcTimestampString());
 				marker.close();
 				auto arguments = SevenZipCreateArguments(
-					config, normalizedZipLevel, filesystem::path(archivePath));
+					config, normalizedZipLevel, NativeFs::path(archivePath));
 				arguments.push_back(L"*");
 				return runArchiveCommand(makeCommand(std::move(arguments), tempDir));
 			}
@@ -991,9 +992,9 @@ execute_backup:
         {
 			BACKUP_INFO("Backup archive completed.");
 
-			const filesystem::path createdArchivePath(archivePath);
+			const NativeFs::path createdArchivePath(archivePath);
 			error_code archiveError;
-			if (!filesystem::is_regular_file(createdArchivePath, archiveError) || archiveError) {
+			if (!NativeFs::is_regular_file(createdArchivePath, archiveError) || archiveError) {
 				const string detail = archiveError
 					? archiveError.message()
 					: "The archive was not created as a regular file.";
@@ -1004,7 +1005,7 @@ execute_backup:
 					OperationCode::BackupFailed, BackupOutcome::Failed,
 					"backup.archive.missing", detail);
 			}
-			const uintmax_t archiveSize = filesystem::file_size(createdArchivePath, archiveError);
+			const uintmax_t archiveSize = NativeFs::file_size(createdArchivePath, archiveError);
 			if (archiveError) {
 				BACKUP_ERROR("Could not read backup archive size: %s", archiveError.message().c_str());
 				publish("backup.failed", {{"error", "archive_stat_failed"}});
@@ -1045,7 +1046,7 @@ execute_backup:
                 return reject();
             for (const auto& deleted : changeSet.deletedFiles) {
                 error_code ec;
-                filesystem::remove(staged / deleted, ec);
+                NativeFs::remove(staged / deleted, ec);
                 if (ec) { error = ec.message(); return reject(); }
             }
         }
@@ -1054,39 +1055,39 @@ execute_backup:
                 {}, config.useLowPriority).status != ProcessStatus::Succeeded) return reject();
         if (!RestoreWorkspace::ValidateSafeTree(staged, error, stopToken)) return reject();
         error_code ec;
-        filesystem::remove_all(staged / FolderRewindFormat::kInternalRestoreMarkerDirectoryName, ec);
+        NativeFs::remove_all(staged / FolderRewindFormat::kInternalRestoreMarkerDirectoryName, ec);
         if (ec) { error = ec.message(); return reject(); }
         if (!MatchesCompleteSource(request.sourcePath, staged, currentState,
-                [&](const filesystem::path& relative) { return backupRules.Matches(
+                [&](const NativeFs::path& relative) { return backupRules.Matches(
                     request.sourcePath / relative, sourcePath, originalSourcePath); }, error, stopToken)) return reject();
         if (cancelled()) return MakeBackupFailure(OperationCode::Cancelled, BackupOutcome::Failed, "backup.cancelled");
     }
 
-    while (filesystem::exists(finalArchivePath)) {
+    while (NativeFs::exists(finalArchivePath)) {
      finalArchivePath = destinationFolder / FolderRewindFormat::GenerateArchiveFileName(
       backupTypeStr, storageFolderName, comment, config.zipFormat);
     }
     if (backupTypeStr != L"Smart") basedOnBackupFile = finalArchivePath.filename().wstring();
-    filesystem::rename(archivePath, finalArchivePath);
+    NativeFs::rename(archivePath, finalArchivePath);
     archivePath = finalArchivePath.wstring();
    }
-   if (backupTypeStr == L"Smart" && previousLastBackupFile == filesystem::path(archivePath).filename().wstring())
+   if (backupTypeStr == L"Smart" && previousLastBackupFile == NativeFs::path(archivePath).filename().wstring())
     return MakeBackupFailure(OperationCode::BackupFailed, BackupOutcome::Failed, "backup.chain.self_reference");
-		wstring completedBackupFile = filesystem::path(archivePath).filename().wstring();
+		wstring completedBackupFile = NativeFs::path(archivePath).filename().wstring();
 
 
   if (request.protect && !historyWritable()) {
       error_code cleanupError;
-      filesystem::remove(filesystem::path(archivePath), cleanupError);
+      NativeFs::remove(NativeFs::path(archivePath), cleanupError);
       return MakeBackupFailure(OperationCode::MigrationRequired, BackupOutcome::Failed,
           "backup.protection.history_blocked", "History migration blocks the protection commit.");
   }
   const auto metadataRecovery=stagingRoot/L"metadata-recovery";
-  filesystem::create_directories(metadataRecovery);
+  NativeFs::create_directories(metadataRecovery);
   const auto statePath=FolderRewindMetadataStore::GetStatePath(metadataFolder);
-  const bool stateExisted=filesystem::exists(statePath);
+  const bool stateExisted=NativeFs::exists(statePath);
   error_code snapshotError;
-  if(stateExisted && !independentPartial) filesystem::copy_file(statePath,metadataRecovery/L"state.json",filesystem::copy_options::overwrite_existing,snapshotError);
+  if(stateExisted && !independentPartial) NativeFs::copy_file(statePath,metadataRecovery/L"state.json",NativeFs::copy_options::overwrite_existing,snapshotError);
   if(snapshotError) return MakeBackupFailure(OperationCode::BackupFailed,BackupOutcome::Failed,"backup.metadata.snapshot_failed",snapshotError.message());
 
 		const auto metadataUpdate = UpdateMetadataFiles(
@@ -1102,7 +1103,7 @@ execute_backup:
 			BACKUP_ERROR("Failed to write FolderRewind metadata for backup: %s", wstring_to_utf8(completedBackupFile).c_str());
 			const bool archiveWasNewlyCreated = config.backupMode != 3 || latestBackupPath.empty();
 			error_code cleanupError;
-			if (archiveWasNewlyCreated) filesystem::remove(filesystem::path(archivePath), cleanupError);
+			if (archiveWasNewlyCreated) NativeFs::remove(NativeFs::path(archivePath), cleanupError);
 			publish("backup.failed", {{"error", "metadata_write_failed"}});
 			BackupResult failure = MakeBackupFailure(
 				OperationCode::BackupFailed, BackupOutcome::Failed,
@@ -1155,18 +1156,18 @@ execute_backup:
 			error_code recoveryError;
 			if (!independentPartial && stateExisted) {
 				const auto preparedState = metadataRecovery / L"restore-state.json";
-				filesystem::copy_file(metadataRecovery / L"state.json", preparedState,
-					filesystem::copy_options::overwrite_existing, recoveryError);
+				NativeFs::copy_file(metadataRecovery / L"state.json", preparedState,
+					NativeFs::copy_options::overwrite_existing, recoveryError);
 				if (!recoveryError && !AtomicFileWriter::ReplacePreparedFile(preparedState, statePath).WasReplaced()) {
 					recoveryError = make_error_code(errc::io_error);
 				}
 			} else if (!independentPartial) {
-				filesystem::remove(statePath, recoveryError);
+				NativeFs::remove(statePath, recoveryError);
 			}
 			if (!recoveryError && !dependencies_.deleteMetadataRecord(metadataFolder, completedBackupFile)) {
 				recoveryError = make_error_code(errc::io_error);
 			}
-			if (!recoveryError) filesystem::remove(filesystem::path(archivePath), recoveryError);
+			if (!recoveryError) NativeFs::remove(NativeFs::path(archivePath), recoveryError);
 			BackupResult failure = MakeBackupFailure(cancelled() ? OperationCode::Cancelled : OperationCode::BackupFailed,
                 BackupOutcome::Failed, cancelled() ? "backup.cancelled" : "backup.history.commit_failed",
                 wstring_to_utf8(completedBackupFile));
@@ -1204,7 +1205,7 @@ execute_backup:
 			? OperationCode::PartialSuccess
 			: OperationCode::Success;
 		result.outcome = BackupOutcome::Created;
-		result.archivePath = filesystem::path(archivePath);
+		result.archivePath = NativeFs::path(archivePath);
 		result.historyEntry = historyEntry;
 		result.diagnostics.push_back(MakeDiagnostic("backup.completed", DiagnosticSeverity::Info));
 		if (metadataDurabilityWarning) {

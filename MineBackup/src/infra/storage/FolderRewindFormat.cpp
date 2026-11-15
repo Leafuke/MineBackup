@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "FolderRewindFormat.h"
 #include "PlatformCompat.h"
 
@@ -175,11 +176,11 @@ wstring FormatSystemTimeUtc(chrono::system_clock::time_point timePoint) {
     return FormatTime(utcTime, L"%Y-%m-%dT%H:%M:%SZ");
 }
 
-bool PathEqualsOrUnder(const filesystem::path& candidate, const filesystem::path& root) {
+bool PathEqualsOrUnder(const NativeFs::path& candidate, const NativeFs::path& root) {
     error_code ec;
-    filesystem::path normalizedRoot = filesystem::absolute(root, ec).lexically_normal();
+    NativeFs::path normalizedRoot = NativeFs::absolute(root, ec).lexically_normal();
     if (ec) return false;
-    filesystem::path normalizedCandidate = filesystem::absolute(candidate, ec).lexically_normal();
+    NativeFs::path normalizedCandidate = NativeFs::absolute(candidate, ec).lexically_normal();
     if (ec) return false;
     if (normalizedCandidate == normalizedRoot) return true;
     auto rootIt = normalizedRoot.begin();
@@ -267,11 +268,11 @@ wstring MakeLocalHistoryTimestampString() {
     return FormatTime(localTime, L"%Y-%m-%dT%H:%M:%S");
 }
 
-wstring FormatFileTimeUtc(filesystem::file_time_type fileTime) {
+wstring FormatFileTimeUtc(NativeFs::file_time_type fileTime) {
 #ifdef _WIN32
  const auto systemTime = chrono::clock_cast<chrono::system_clock>(fileTime);
 #else
- const auto systemTime = filesystem::file_time_type::clock::to_sys(fileTime);
+ const auto systemTime = NativeFs::file_time_type::clock::to_sys(fileTime);
 #endif
  const auto seconds = chrono::floor<chrono::seconds>(systemTime);
  const auto nanos = chrono::duration_cast<chrono::nanoseconds>(systemTime - seconds).count();
@@ -284,7 +285,7 @@ wstring MakeUtcTimestampString() {
     return FormatSystemTimeUtc(chrono::system_clock::now());
 }
 
-wstring NormalizeRelativePath(filesystem::path relativePath) {
+wstring NormalizeRelativePath(NativeFs::path relativePath) {
     wstring value = relativePath.lexically_normal().wstring();
     replace(value.begin(), value.end(), L'\\', L'/');
     while (!value.empty() && value.front() == L'/') value.erase(value.begin());
@@ -307,7 +308,7 @@ bool IsSafeSinglePathSegment(const wstring& value) {
     for (wchar_t ch : value) {
         if (ch == L'\0' || HasWindowsInvalidPathCharacter(ch)) return false;
     }
-    filesystem::path path(value);
+    NativeFs::path path(value);
     if (path.is_absolute()) return false;
     return path.filename().wstring() == value;
 }
@@ -317,13 +318,13 @@ bool TryResolveStoragePaths(const wstring& backupRoot, const wstring& folderName
     if (backupRoot.empty()) return false;
     wstring candidate = SanitizeStorageOrCloudSegment(folderName);
     if (candidate.empty() && !fallbackPath.empty()) {
-        candidate = SanitizeStorageOrCloudSegment(filesystem::path(fallbackPath).filename().wstring());
+        candidate = SanitizeStorageOrCloudSegment(NativeFs::path(fallbackPath).filename().wstring());
     }
     if (!IsSafeSinglePathSegment(candidate)) return false;
-    filesystem::path root(backupRoot);
-    filesystem::path metadataRoot = root / kMetadataRootDirName;
-    filesystem::path backupSubDir = root / candidate;
-    filesystem::path metadataDir = metadataRoot / candidate;
+    NativeFs::path root(backupRoot);
+    NativeFs::path metadataRoot = root / kMetadataRootDirName;
+    NativeFs::path backupSubDir = root / candidate;
+    NativeFs::path metadataDir = metadataRoot / candidate;
     if (!PathEqualsOrUnder(backupSubDir, root)) return false;
     if (!PathEqualsOrUnder(metadataDir, metadataRoot)) return false;
     outPaths.folderName = candidate;

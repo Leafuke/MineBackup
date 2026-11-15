@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProfileTransaction.h"
 #include "ProfileManifest.h"
 
@@ -89,12 +90,12 @@ bool ReadInteger(
 	}
 }
 
-filesystem::path ResolvePath(const filesystem::path& directory, const wstring& text) {
+NativeFs::path ResolvePath(const NativeFs::path& directory, const wstring& text) {
 	if (text.empty()) return {};
-	filesystem::path value(text);
+	NativeFs::path value(text);
 	if (value.is_relative()) value = directory / value;
 	error_code error;
-	const auto absolute = filesystem::absolute(value, error);
+	const auto absolute = NativeFs::absolute(value, error);
 	return (error ? value : absolute).lexically_normal();
 }
 
@@ -118,7 +119,7 @@ bool ParseStringArray(
 
 bool ParseConfig(
 	const json& value,
-	const filesystem::path& directory,
+	const NativeFs::path& directory,
 	Config& config,
 	vector<Diagnostic>& diagnostics) {
 	if (!value.is_object()
@@ -394,7 +395,7 @@ ServerProfileManifest CreateTemplate() {
 
 ProfileManifestLoadResult Parse(
 	const string& content,
-	const filesystem::path& manifestDirectory) {
+	const NativeFs::path& manifestDirectory) {
 	ProfileManifestLoadResult result;
 	const json root = json::parse(content, nullptr, false);
 	if (root.is_discarded() || !root.is_object()
@@ -503,16 +504,16 @@ ProfileManifestLoadResult Parse(
 	return result;
 }
 
-ProfileManifestLoadResult Load(const filesystem::path& path) {
+ProfileManifestLoadResult Load(const NativeFs::path& path) {
 	ProfileManifestLoadResult result;
 	error_code error;
-	if (!filesystem::exists(path, error) || error) {
+	if (!NativeFs::exists(path, error) || error) {
 		result.status = ProfileManifestStatus::Missing;
 		result.diagnostics.push_back(Error("manifest.file.missing",
 			wstring_to_utf8(path.wstring())));
 		return result;
 	}
-	ifstream input(path, ios::binary);
+	NativeFs::ifstream input(path, ios::binary);
 	if (!input.is_open()) {
 		result.status = ProfileManifestStatus::IoError;
 		result.diagnostics.push_back(Error("manifest.file.read_failed",
@@ -520,7 +521,7 @@ ProfileManifestLoadResult Load(const filesystem::path& path) {
 		return result;
 	}
 	const string content((istreambuf_iterator<char>(input)), istreambuf_iterator<char>());
-	const auto absolute = filesystem::absolute(path, error);
+	const auto absolute = NativeFs::absolute(path, error);
 	return Parse(content, (error ? path : absolute).parent_path());
 }
 
@@ -587,7 +588,7 @@ ProfileApplyPlan Plan(
 	}
 
 	HistoryRepository history;
-	if (filesystem::exists(paths.HistoryFile())) {
+	if (NativeFs::exists(paths.HistoryFile())) {
 		if (!history.Load(paths.HistoryFile(), current.configs)) {
 			plan.diagnostics.push_back(Error("profile.history.load_failed",
 				wstring_to_utf8(paths.HistoryFile().wstring())));

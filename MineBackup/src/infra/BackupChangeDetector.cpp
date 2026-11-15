@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "BackupChangeDetector.h"
 
 #include "FolderRewindMetadataStore.h"
@@ -12,7 +13,7 @@ namespace {
 
 bool IsSafeNormalizedRelativePath(const wstring& value) {
 	if (value.empty() || value == L"." || value == L"..") return false;
-	const filesystem::path path(value);
+	const NativeFs::path path(value);
 	if (path.empty() || path.is_absolute() || path.has_root_name() || path.has_root_directory()) return false;
 	for (const auto& part : path) {
 		const wstring segment = part.wstring();
@@ -25,11 +26,11 @@ bool IsSafeNormalizedRelativePath(const wstring& value) {
 }
 
 bool TryGetNormalizedRelativePath(
-	const filesystem::path& file,
-	const filesystem::path& root,
+	const NativeFs::path& file,
+	const NativeFs::path& root,
 	wstring& result) {
 	error_code ec;
-	const filesystem::path relative = filesystem::relative(file, root, ec);
+	const NativeFs::path relative = NativeFs::relative(file, root, ec);
 	if (ec || relative.empty() || relative.is_absolute()
 		|| relative.has_root_name() || relative.has_root_directory()) {
 		return false;
@@ -44,14 +45,14 @@ bool TryGetNormalizedRelativePath(
 	return IsSafeNormalizedRelativePath(result);
 }
 
-bool TryCaptureFileState(const filesystem::path& file, FolderRewindFormat::FileState& result) {
+bool TryCaptureFileState(const NativeFs::path& file, FolderRewindFormat::FileState& result) {
 	error_code ec;
-	if (!filesystem::is_regular_file(file, ec) || ec) return false;
+	if (!NativeFs::is_regular_file(file, ec) || ec) return false;
 
 	FolderRewindFormat::FileState state;
-	state.size = filesystem::file_size(file, ec);
+	state.size = NativeFs::file_size(file, ec);
 	if (ec) return false;
-	const auto modified = filesystem::last_write_time(file, ec);
+	const auto modified = NativeFs::last_write_time(file, ec);
 	if (ec) return false;
 	state.lastWriteTimeUtc = FolderRewindFormat::FormatFileTimeUtc(modified);
 	if (state.lastWriteTimeUtc.empty()) return false;
@@ -60,7 +61,7 @@ bool TryCaptureFileState(const filesystem::path& file, FolderRewindFormat::FileS
 }
 
 bool ScanFailure(
-	const filesystem::path& path,
+	const NativeFs::path& path,
 	const string& reason,
 	string& failureDetail,
 	const error_code& error = {}) {
@@ -78,16 +79,16 @@ bool ScanFailure(
 }
 
 bool CollectCurrentState(
-	const filesystem::path& root,
+	const NativeFs::path& root,
 	map<wstring, FolderRewindFormat::FileState>& state,
-	const function<bool(const filesystem::path&)>& excludePath,
+	const function<bool(const NativeFs::path&)>& excludePath,
 	string& failureDetail) {
 	map<wstring, FolderRewindFormat::FileState> nextState;
 	error_code ec;
-	if (!filesystem::exists(root, ec) || ec)
+	if (!NativeFs::exists(root, ec) || ec)
 		return ScanFailure(root, "Source directory is unavailable", failureDetail, ec);
 
-	filesystem::recursive_directory_iterator iterator(root, ec), end;
+	NativeFs::recursive_directory_iterator iterator(root, ec), end;
 	if (ec) return ScanFailure(root, "Could not read source directory", failureDetail, ec);
 	while (iterator != end) {
 		const auto& entry = *iterator;
@@ -127,10 +128,10 @@ bool CollectCurrentState(
 } // namespace
 
 BackupScanResult BackupChangeDetector::Scan(
-	const filesystem::path& sourceRoot,
-	const filesystem::path& metadataDirectory,
-	const filesystem::path& backupDirectory,
-	const function<bool(const filesystem::path&)>& excludePath) const {
+	const NativeFs::path& sourceRoot,
+	const NativeFs::path& metadataDirectory,
+	const NativeFs::path& backupDirectory,
+	const function<bool(const NativeFs::path&)>& excludePath) const {
 	BackupScanResult result;
 	auto collectOrFail = [&](BackupScanStatus successStatus) {
 		if (CollectCurrentState(sourceRoot, result.currentState, excludePath, result.failureDetail)) {
@@ -166,13 +167,13 @@ BackupScanResult BackupChangeDetector::Scan(
 
 	error_code ec;
 	if (metadata.lastBackupFileName.empty()
-		|| !filesystem::exists(backupDirectory / metadata.lastBackupFileName, ec) || ec) {
+		|| !NativeFs::exists(backupDirectory / metadata.lastBackupFileName, ec) || ec) {
 		collectOrFail(BackupScanStatus::BaseBackupMissing);
 		return result;
 	}
 	ec.clear();
 	if (!metadata.basedOnFullBackup.empty()
-		&& (!filesystem::exists(backupDirectory / metadata.basedOnFullBackup, ec) || ec)) {
+		&& (!NativeFs::exists(backupDirectory / metadata.basedOnFullBackup, ec) || ec)) {
 		collectOrFail(BackupScanStatus::BaseBackupMissing);
 		return result;
 	}
@@ -186,12 +187,12 @@ BackupScanResult BackupChangeDetector::Scan(
 		const auto previous = metadata.fileStates.find(path);
 		if (previous == metadata.fileStates.end()) {
 			result.changes.addedFiles.push_back(path);
-			result.changedFiles.push_back(sourceRoot / filesystem::path(path));
+			result.changedFiles.push_back(sourceRoot / NativeFs::path(path));
 		}
 		else if (previous->second.size != state.size
 			|| previous->second.lastWriteTimeUtc != state.lastWriteTimeUtc) {
 			result.changes.modifiedFiles.push_back(path);
-			result.changedFiles.push_back(sourceRoot / filesystem::path(path));
+			result.changedFiles.push_back(sourceRoot / NativeFs::path(path));
 		}
 	}
 	for (const auto& [path, ignored] : metadata.fileStates) {

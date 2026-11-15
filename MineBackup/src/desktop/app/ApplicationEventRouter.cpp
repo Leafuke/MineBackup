@@ -1,3 +1,6 @@
+#include "NativePath.h"
+#include "DesktopFeatures.h"
+#include <GLFW/glfw3.h>
 #include "ApplicationEventRouter.h"
 
 #include "AppPaths.h"
@@ -212,9 +215,22 @@ void ApplicationEventRouter::Dispatch(const vector<TaskEvent>& events) const {
 }
 
 void ApplicationEventRouter::DispatchOne(const TaskEvent& event) const {
+    if(event.type==L"desktop-task-complete") {
+        static DesktopNotificationPolicy policy;
+        auto id=event.values.find(L"id"),kind=event.values.find(L"kind"),success=event.values.find(L"success");
+        if(id==event.values.end() || kind==event.values.end() || success==event.values.end()) return;
+        auto* window=WindowState().handle;
+        const bool background=!window || !glfwGetWindowAttrib(window,GLFW_VISIBLE) || glfwGetWindowAttrib(window,GLFW_ICONIFIED);
+        if(!policy.Deliver(id->second,SettingsState().desktopTaskNotifications && !g_appState.done && !UiState().onboardingActive,background))return;
+        const char* key=kind->second==L"restore"?(success->second==L"1"?"NOTICE_RESTORE_OK":"NOTICE_RESTORE_FAILED"):
+            (success->second==L"1"?"NOTICE_BACKUP_OK":"NOTICE_BACKUP_FAILED");
+        const auto status=GetDesktopServices()->Notify(utf8_to_wstring(L(key)),event.message);
+        if(!status.IsAvailable()) MB_LOG_DEBUG(minebackup::logging::LogCategory::Platform,"platform.notification.result","{}",wstring_to_utf8(status.diagnostic));
+        return;
+    }
 	if (event.type == L"save-configs") { SaveConfigs(); return; }
 	if (event.type == EventType::DesktopReveal) {
-		const filesystem::path item(event.message);
+		const NativeFs::path item(event.message);
 		(void)GetDesktopServices()->BeginRevealInFolder(item.parent_path(), item);
 		return;
 	}

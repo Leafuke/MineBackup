@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "V15MigrationAdapter.h"
 
 #include "AtomicFileWriter.h"
@@ -100,34 +101,34 @@ wstring SafeStamp() {
 	return value;
 }
 
-filesystem::path SnapshotPath(const filesystem::path& source, const wstring& label) {
+NativeFs::path SnapshotPath(const NativeFs::path& source, const wstring& label) {
 	const auto root = MigrationCoordinator::GetPaths().snapshotRoot /
 		(SafeStamp() + L"-" + FolderRewindFormat::GenerateGuidString());
 	return root / (source.stem().wstring() + L"." + label + source.extension().wstring());
 }
 
-bool CopySnapshot(const filesystem::path& source, filesystem::path& snapshot) {
+bool CopySnapshot(const NativeFs::path& source, NativeFs::path& snapshot) {
 	error_code ec;
-	if (!filesystem::exists(source, ec) || ec) return true;
+	if (!NativeFs::exists(source, ec) || ec) return true;
 	snapshot = SnapshotPath(source, L"bak");
-	filesystem::create_directories(snapshot.parent_path(), ec);
+	NativeFs::create_directories(snapshot.parent_path(), ec);
 	if (ec) return false;
-	filesystem::copy_file(source, snapshot, filesystem::copy_options::overwrite_existing, ec);
+	NativeFs::copy_file(source, snapshot, NativeFs::copy_options::overwrite_existing, ec);
 	return !ec;
 }
 
-void PreserveInvalidFile(const filesystem::path& source) {
+void PreserveInvalidFile(const NativeFs::path& source) {
 	error_code ec;
-	if (!filesystem::exists(source, ec) || ec) return;
+	if (!NativeFs::exists(source, ec) || ec) return;
 	const auto snapshot = SnapshotPath(source, L"invalid");
-	filesystem::create_directories(snapshot.parent_path(), ec);
-	if (!ec) filesystem::copy_file(source, snapshot, filesystem::copy_options::overwrite_existing, ec);
+	NativeFs::create_directories(snapshot.parent_path(), ec);
+	if (!ec) NativeFs::copy_file(source, snapshot, NativeFs::copy_options::overwrite_existing, ec);
 }
 
 bool CreateWorldMetadataSnapshot(
 	const Config& config,
 	const FolderRewindFormat::StoragePaths& paths,
-	filesystem::path& snapshotRoot,
+	NativeFs::path& snapshotRoot,
 	wstring& error) {
 	error.clear();
 	(void)config;
@@ -135,21 +136,21 @@ bool CreateWorldMetadataSnapshot(
 		(SafeStamp() + L"-" + FolderRewindFormat::GenerateGuidString())
 		/ FolderRewindFormat::kMetadataRootDirName / paths.folderName;
 	error_code ec;
-	filesystem::create_directories(snapshotRoot, ec);
+	NativeFs::create_directories(snapshotRoot, ec);
 	if (ec) { error = L"Could not create the world metadata recovery snapshot directory."; return false; }
 
 	int copied = 0;
-	for (const auto& entry : filesystem::directory_iterator(paths.metadataDir, ec)) {
+	for (const auto& entry : NativeFs::directory_iterator(paths.metadataDir, ec)) {
 		if (ec) { error = L"Could not enumerate legacy metadata for recovery snapshot."; return false; }
 		if (!entry.is_regular_file(ec) || ec || entry.path().extension() != L".json") { ec.clear(); continue; }
 		const wstring fileName = entry.path().filename().wstring();
 		// state.json belongs to the new format. Legacy metadata.json and every adjacent record are preserved.
 		if (_wcsicmp(fileName.c_str(), FolderRewindFormat::kMetadataStateFileName) == 0) continue;
-		filesystem::copy_file(entry.path(), snapshotRoot / entry.path().filename(), filesystem::copy_options::overwrite_existing, ec);
+		NativeFs::copy_file(entry.path(), snapshotRoot / entry.path().filename(), NativeFs::copy_options::overwrite_existing, ec);
 		if (ec) { error = L"Could not copy a legacy metadata file into the recovery snapshot."; return false; }
 		++copied;
 	}
-	if (copied == 0 || !filesystem::exists(snapshotRoot / L"metadata.json")) {
+	if (copied == 0 || !NativeFs::exists(snapshotRoot / L"metadata.json")) {
 		error = L"The world metadata recovery snapshot is incomplete.";
 		return false;
 	}
@@ -187,8 +188,8 @@ void MergeHistory(map<int, vector<HistoryEntry>>& history) {
 MigrationUnitResult MigrateHistory() {
 	MigrationUnitResult unit;
 	unit.unitId = L"startup:history";
-	const filesystem::path path = MigrationCoordinator::GetPaths().historyFile;
-	if (!filesystem::exists(path) || !LegacyMineBackup15Reader::IsLegacyHistoryFile(path)) {
+	const NativeFs::path path = MigrationCoordinator::GetPaths().historyFile;
+	if (!NativeFs::exists(path) || !LegacyMineBackup15Reader::IsLegacyHistoryFile(path)) {
 		unit.status = MigrationStatus::NotNeeded;
 		unit.message = L"History already uses the FolderRewind schema.";
 		return unit;
@@ -207,7 +208,7 @@ MigrationUnitResult MigrateHistory() {
 		return unit;
 	}
 	MergeHistory(read.history);
-	filesystem::path snapshot;
+	NativeFs::path snapshot;
 	if (!CopySnapshot(path, snapshot)) {
 		unit.status = MigrationStatus::Failed; unit.message = L"Could not create the history recovery snapshot.";
 		MigrationCoordinator::SetHistoryPersistenceBlocked(true); return unit;
@@ -247,9 +248,9 @@ wstring NormalizeHistoryTimestamp(wstring value) {
 wstring InferLastBackupTime(const Config& config, int configIndex, const wstring& folderName, const LegacyMineBackup15Reader::MetadataSummary& summary, const vector<FolderRewindFormat::ChangeRecord>& records) {
 	for (auto it = records.rbegin(); it != records.rend(); ++it) if (!it->createdAtUtc.empty()) return it->createdAtUtc;
 	error_code ec;
-	auto archive = filesystem::path(config.backupPath) / folderName / summary.lastBackupFileName;
-	if (filesystem::exists(archive, ec) && !ec) {
-		const auto archiveTime = filesystem::last_write_time(archive, ec);
+	auto archive = NativeFs::path(config.backupPath) / folderName / summary.lastBackupFileName;
+	if (NativeFs::exists(archive, ec) && !ec) {
+		const auto archiveTime = NativeFs::last_write_time(archive, ec);
 		if (!ec) return FolderRewindFormat::FormatFileTimeUtc(archiveTime);
 	}
 	const vector<HistoryEntry> history = GetHistoryEntriesForConfig(configIndex);
@@ -265,18 +266,18 @@ wstring InferLastBackupTime(const Config& config, int configIndex, const wstring
 } // namespace
 
 bool ImportLegacyRemoteIni(
-	const filesystem::path& source,
+	const NativeFs::path& source,
 	PortableConfigDocument& document,
 	wstring& error) {
 	document.configs.clear();
 	error.clear();
 	error_code sizeError;
-	const auto sourceSize = filesystem::file_size(source, sizeError);
+	const auto sourceSize = NativeFs::file_size(source, sizeError);
 	if (sizeError || sourceSize > PortableConfigDocument::MaximumBytes) {
 		error = L"Legacy remote config.ini is unavailable or exceeds the 1 MiB safety limit.";
 		return false;
 	}
-	ifstream input(source, ios::binary);
+	NativeFs::ifstream input(source, ios::binary);
 	if (!input) {
 		error = L"Unable to open the selected legacy remote config.ini.";
 		return false;
@@ -369,7 +370,7 @@ bool ImportLegacyRemoteIni(
 	if (!PortableConfigDocument::Parse(document.Serialize(), verified, error)) return false;
 	document = std::move(verified);
 
-	ifstream snapshotInput(source, ios::binary);
+	NativeFs::ifstream snapshotInput(source, ios::binary);
 	const string snapshotContent((istreambuf_iterator<char>(snapshotInput)), istreambuf_iterator<char>());
 	const auto snapshotDirectory = MigrationCoordinator::GetPaths().snapshotRoot
 		/ L"legacy-remote-ini" / FolderRewindFormat::GenerateGuidString();
@@ -417,7 +418,7 @@ MigrationReport RunStartupMigration() {
 		configUnit.migratedItems++;
 	}
 	if (changed) {
-		filesystem::path snapshot;
+		NativeFs::path snapshot;
 		const auto configPath = MigrationCoordinator::GetPaths().configFile;
 		if (CopySnapshot(configPath, snapshot)) {
 			configUnit.snapshotPath = snapshot.wstring();
@@ -493,7 +494,7 @@ MigrationUnitResult EnsureWorldMigrated(const Config& config, int configIndex, c
 		unit.status = MigrationStatus::Failed; unit.message = L"World storage path is invalid."; AddOrReplaceUnit(unit); return unit;
 	}
 	const auto legacyPath = paths.metadataDir / L"metadata.json";
-	if (!filesystem::exists(legacyPath)) {
+	if (!NativeFs::exists(legacyPath)) {
 		unit.status = MigrationStatus::NotNeeded; unit.message = L"No 1.15 metadata found."; AddOrReplaceUnit(unit); return unit;
 	}
 	FolderRewindFormat::MetadataState current;
@@ -532,7 +533,7 @@ MigrationUnitResult EnsureWorldMigrated(const Config& config, int configIndex, c
 			return unit;
 		}
 	}
-	filesystem::path recoverySnapshot;
+	NativeFs::path recoverySnapshot;
 	if (!CreateWorldMetadataSnapshot(config, paths, recoverySnapshot, error)) {
 		unit.status = MigrationStatus::Failed;
 		unit.message = error;
@@ -540,7 +541,7 @@ MigrationUnitResult EnsureWorldMigrated(const Config& config, int configIndex, c
 		return unit;
 	}
 	unit.snapshotPath = recoverySnapshot.wstring();
-	if (!validNewState && filesystem::exists(paths.statePath)) PreserveInvalidFile(paths.statePath);
+	if (!validNewState && NativeFs::exists(paths.statePath)) PreserveInvalidFile(paths.statePath);
 
 	vector<FolderRewindFormat::ChangeRecord> convertedRecords;
 	bool degraded = false;
@@ -550,7 +551,7 @@ MigrationUnitResult EnsureWorldMigrated(const Config& config, int configIndex, c
 			convertedRecords.push_back(std::move(existing)); continue;
 		}
 		if (const auto recordPath = FolderRewindMetadataStore::TryGetRecordPath(paths.metadataDir, indexRecord.archiveFileName);
-			recordPath && filesystem::exists(*recordPath)) PreserveInvalidFile(*recordPath);
+			recordPath && NativeFs::exists(*recordPath)) PreserveInvalidFile(*recordPath);
 		FolderRewindFormat::ChangeRecord record;
 		if (!LegacyMineBackup15Reader::ReadChangeRecord(paths.metadataDir, indexRecord.archiveFileName, record, error)) {
 			degraded = true; ++unit.skippedItems; continue;
@@ -571,7 +572,7 @@ MigrationUnitResult EnsureWorldMigrated(const Config& config, int configIndex, c
 		FolderRewindFormat::FileState value;
 		value.size = state.first;
 		try {
-			filesystem::file_time_type fileTime{ filesystem::file_time_type::duration(state.second) };
+			NativeFs::file_time_type fileTime{ NativeFs::file_time_type::duration(state.second) };
 			value.lastWriteTimeUtc = FolderRewindFormat::FormatFileTimeUtc(fileTime);
 		}
 		catch (...) { degraded = true; continue; }
@@ -581,12 +582,12 @@ MigrationUnitResult EnsureWorldMigrated(const Config& config, int configIndex, c
 	next.lastBackupTime = InferLastBackupTime(config, configIndex, paths.folderName, legacy, convertedRecords);
 	if (next.lastBackupTime.empty()) degraded = true;
 	error_code ec;
-	if (!filesystem::exists(paths.backupSubDir / next.lastBackupFileName, ec) || ec) degraded = true;
-	if (!next.basedOnFullBackup.empty() && (!filesystem::exists(paths.backupSubDir / next.basedOnFullBackup, ec) || ec)) degraded = true;
+	if (!NativeFs::exists(paths.backupSubDir / next.lastBackupFileName, ec) || ec) degraded = true;
+	if (!next.basedOnFullBackup.empty() && (!NativeFs::exists(paths.backupSubDir / next.basedOnFullBackup, ec) || ec)) degraded = true;
 	map<wstring, const FolderRewindFormat::ChangeRecord*> recordMap;
 	for (const auto& record : convertedRecords) {
 		recordMap[record.archiveFileName] = &record;
-		if (!filesystem::exists(paths.backupSubDir / record.archiveFileName, ec) || ec) degraded = true;
+		if (!NativeFs::exists(paths.backupSubDir / record.archiveFileName, ec) || ec) degraded = true;
 	}
 	if (FolderRewindFormat::IsSmartBackupType(next.lastBackupFileName)) {
 		wstring cursor = next.lastBackupFileName;

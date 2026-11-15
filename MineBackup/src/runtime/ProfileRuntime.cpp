@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProfileTransaction.h"
 #include "ProfileRuntime.h"
 
@@ -102,7 +103,7 @@ ProfileRuntimeInitialization ProfileRuntime::Reload() {
 		return result;
 	}
 
-	if (filesystem::exists(paths_.HistoryFile())
+	if (NativeFs::exists(paths_.HistoryFile())
 		&& !next->history.Load(paths_.HistoryFile(), next->catalog.configs)) {
 		result.code = OperationCode::InvalidProfile;
 		result.diagnostics.push_back({
@@ -342,7 +343,7 @@ optional<BackupRequest> ProfileRuntime::ResolveBackupUnlocked(
 	BackupRequest request;
 	request.config = *config;
 	request.world = {config->configId, normalized};
-	request.sourcePath = filesystem::path(config->saveRoot) / normalized;
+	request.sourcePath = NativeFs::path(config->saveRoot) / normalized;
 	request.displayName = world->second.empty() ? normalized : world->second;
 	request.comment = comment;
 	return request;
@@ -352,7 +353,7 @@ ProfileRuntimePreflight ProfileRuntime::PreflightBackup(
 	const BackupRequest& request,
 	stop_token stopToken) const {
 	ProfileRuntimePreflight result;
-	if (!filesystem::is_directory(request.sourcePath)) {
+	if (!NativeFs::is_directory(request.sourcePath)) {
 		result.code = OperationCode::TargetNotFound;
 		result.diagnostics.push_back({
 			"world.path.missing", DiagnosticSeverity::Error,

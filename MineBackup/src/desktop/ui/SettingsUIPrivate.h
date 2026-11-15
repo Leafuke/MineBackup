@@ -16,12 +16,22 @@
 #include <filesystem>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 #include "DesktopPlatform.h"
 
 #ifdef _WIN32
 #include <windows.h>
 #endif
+
+// UTF-8 editing space for the full Windows extended path range. Keep existing
+// longer values intact on other filesystems and allocate buffers on the heap.
+inline std::vector<char> MakePathInputBuffer(const std::wstring& value) {
+    const auto text=wstring_to_utf8(value);
+    std::vector<char> buffer((std::max)(text.size()+1,std::size_t(128*1024)), '\0');
+    std::copy(text.begin(),text.end(),buffer.begin());
+    return buffer;
+}
 
 inline void GetCompressionLevelRange(const std::wstring& method, int& minLevel, int& maxLevel) {
 	minLevel = 1;

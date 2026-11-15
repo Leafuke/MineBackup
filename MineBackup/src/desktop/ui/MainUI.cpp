@@ -1,3 +1,5 @@
+#include "NativePath.h"
+#include "HistoryImportService.h"
 #include "MainUI.h"
 #include "ApplicationActions.h"
 #include "AppearanceRuntime.h"
@@ -151,9 +153,9 @@ auto& selectedFormat = worldUi.selectedFormat;
 char (&backupComment)[1024] = worldUi.backupComment;
 char (&new_config_name)[128] = worldUi.newConfigName;
 char (&mods_comment)[256] = worldUi.modsComment;
-char (&buf)[1024] = worldUi.pathBuffer;
+auto& buf = worldUi.pathBuffer;
 char (&others_comment)[1024] = worldUi.othersComment;
-char (&outputPathBuf)[260] = worldUi.outputPath;
+auto& outputPathBuf = worldUi.outputPath;
 char (&descBuf)[2048] = worldUi.description;
 char (&blacklistAddItemBuf)[1024] = worldUi.blacklistItem;
 ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -178,18 +180,22 @@ if (ImGui::BeginMenuBar()) {
 		// 导出配置
 		if (ImGui::MenuItem(L("MENU_EXPORT_CONFIG"))) {
 			wstring exportPath = desktopServices->SelectSaveFile(
-				L"config_export.ini", L"INI Files (*.ini)\0*.ini\0All Files (*.*)\0*.*\0").path.wstring();
+				{L"config_export.ini",{{L"INI",{L"ini"}}},L"ini"}).path.wstring();
 			if (!exportPath.empty()) {
-				SaveConfigs(exportPath);
-				MB_LOG_I18N_INFO(minebackup::logging::LogCategory::Application,
-					"application.config.exported", "LOG_CONFIG_EXPORTED",
-					wstring_to_utf8(exportPath).c_str());
+                if (SaveConfigs(exportPath)) {
+                    MB_LOG_I18N_INFO(minebackup::logging::LogCategory::Application,
+                        "application.config.exported", "LOG_CONFIG_EXPORTED",
+                        wstring_to_utf8(exportPath).c_str());
+                } else {
+                    MB_LOG_I18N_ERROR(minebackup::logging::LogCategory::Application,
+                        "application.config.export_failed", "LOG_CONFIG_EXPORT_FAILED");
+                }
 			}
 		}
 		// 导入配置
 		if (ImGui::MenuItem(L("MENU_IMPORT_CONFIG"))) {
 			wstring importPath = desktopServices->SelectFile().path.wstring();
-			if (!importPath.empty() && filesystem::exists(importPath)) {
+			if (!importPath.empty() && NativeFs::exists(importPath)) {
 				pendingImportPath = importPath;
 				showImportConfigConfirm = true;
 			}
@@ -199,7 +205,7 @@ if (ImGui::BeginMenuBar()) {
 		// 导出历史记录
 		if (ImGui::MenuItem(L("MENU_EXPORT_HISTORY"))) {
 			wstring exportPath = desktopServices->SelectSaveFile(
-				L"history_export.json", L"JSON Files (*.json)\0*.json\0All Files (*.*)\0*.*\0").path.wstring();
+				{L"history_export.json",{{L"JSON",{L"json"}}},L"json"}).path.wstring();
 			if (!exportPath.empty()) {
 				try {
 					if (ExportHistoryToFile(exportPath)) {
@@ -223,7 +229,7 @@ if (ImGui::BeginMenuBar()) {
 		// 导入历史记录
 		if (ImGui::MenuItem(L("MENU_IMPORT_HISTORY"))) {
 			wstring importPath = desktopServices->SelectFile().path.wstring();
-			if (!importPath.empty() && filesystem::exists(importPath)) {
+			if (!importPath.empty() && NativeFs::exists(importPath)) {
 				pendingImportPath = importPath;
 				showImportHistoryConfirm = true;
 			}
@@ -248,7 +254,7 @@ if (ImGui::BeginMenuBar()) {
 		ImGui::Separator();
 		float importBtnW = CalcPairButtonWidth(L("BUTTON_CONFIRM"), L("BUTTON_CANCEL"));
 		if (ImGui::Button(L("BUTTON_CONFIRM"), ImVec2(importBtnW, 0))) {
-			LoadConfigs(filesystem::path(pendingImportPath));
+			LoadConfigs(NativeFs::path(pendingImportPath));
 			FinalizeUiScaleMigration(ImGui::GetMainViewport()->DpiScale);
 			ApplyTheme();
 			SaveConfigs(); // 保存到默认位置
@@ -266,47 +272,83 @@ if (ImGui::BeginMenuBar()) {
 		ImGui::EndPopup();
 	}
 
-	// 导入历史记录确认对话框
-	if (showImportHistoryConfirm) {
-		ImGui::OpenPopup(L("CONFIRM_IMPORT_HISTORY_TITLE"));
-	}
-	ImGui::SetNextWindowViewport(viewport->ID);
-	if (ImGui::BeginPopupModal(L("CONFIRM_IMPORT_HISTORY_TITLE"), &showImportHistoryConfirm, ImGuiWindowFlags_AlwaysAutoResize)) {
-		ImGui::TextWrapped("%s", L("CONFIRM_IMPORT_HISTORY_MSG"));
-		ImGui::Separator();
-		float histBtnW = CalcPairButtonWidth(L("BUTTON_CONFIRM"), L("BUTTON_CANCEL"));
-		if (ImGui::Button(L("BUTTON_CONFIRM"), ImVec2(histBtnW, 0))) {
-			try {
-				if (ImportHistoryFromFile(pendingImportPath, UiSelectedConfigIndex(), true)) {
-					LoadHistory();
-					MB_LOG_I18N_INFO(minebackup::logging::LogCategory::History,
-						"history.import.completed", "LOG_HISTORY_IMPORTED",
-						wstring_to_utf8(pendingImportPath).c_str());
-				}
-				else {
-					MB_LOG_ERROR(minebackup::logging::LogCategory::History,
-						"history.import.failed", "Failed to import history");
-				}
-			} catch (const exception& e) {
-				MB_LOG_ERROR(minebackup::logging::LogCategory::History,
-					"history.import.failed",
-					"Failed to import history: {}", e.what());
-			}
-			showImportHistoryConfirm = false;
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::SameLine();
-		if (ImGui::Button(L("BUTTON_CANCEL"), ImVec2(histBtnW, 0))) {
-			showImportHistoryConfirm = false;
-			ImGui::CloseCurrentPopup();
-		}
-		ImGui::EndPopup();
-	}
+    // The source paths are opaque identifiers, including paths from another OS.
+    static bool historyImportOpen=false;
+    static HistoryImportSource historySource;
+    static vector<HistoryImportBinding> historyTargets;
+    static vector<string> historyLabels;
+    static vector<int> historySelections;
+    static optional<HistoryImportPlan> historyPreview;
+    if(showImportHistoryConfirm && !historyImportOpen) {
+        historySource=HistoryImportService::Read(pendingImportPath);
+        historyTargets.clear();historyLabels.clear();historyPreview.reset();
+        for(const auto& [index,c]:SnapshotConfigState().configs)for(const auto& world:c.worlds) {
+            historyTargets.push_back({0,c.configId,world.first});
+            historyLabels.push_back(c.name+" / "+wstring_to_utf8(world.first));
+        }
+        historySelections.assign(historySource.groups.size(),-1);
+        historyImportOpen=true;
+    }
+    if(showImportHistoryConfirm) ImGui::OpenPopup(L("CONFIRM_IMPORT_HISTORY_TITLE"));
+    ImGui::SetNextWindowViewport(viewport->ID);
+    if(ImGui::BeginPopupModal(L("CONFIRM_IMPORT_HISTORY_TITLE"),&showImportHistoryConfirm,ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextWrapped("%s",L("HISTORY_REBIND_WARNING"));
+        if(!historySource.error.empty())ImGui::TextWrapped("%s",historySource.error.c_str());
+        ImGui::BeginChild("history-mappings",ImVec2(650,260),true);
+        ImGuiListClipper clipper;clipper.Begin(static_cast<int>(historySource.groups.size()),ImGui::GetTextLineHeightWithSpacing()+ImGui::GetFrameHeightWithSpacing());
+        while(clipper.Step())for(int row=clipper.DisplayStart;row<clipper.DisplayEnd;++row) {
+            ImGui::PushID(row);const auto& group=historySource.groups[row];
+            auto sourceLabel=wstring_to_utf8(group.sourceConfigId+L" / "+(group.sourceWorldPath.empty()?group.sourceWorldName:group.sourceWorldPath));
+            for(auto& ch:sourceLabel)if(ch=='\n'||ch=='\r'||ch=='\t')ch=' ';
+            ImGui::Text("%s: %s (%zu)",L("HISTORY_REBIND_SOURCE"),sourceLabel.c_str(),group.entries.size());
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",sourceLabel.c_str());
+            int& selected=historySelections[row];
+            if(ImGui::BeginCombo(L("HISTORY_REBIND_TARGET"),selected<0?L("HISTORY_REBIND_SKIP"):historyLabels[selected].c_str())) {
+                if(ImGui::Selectable(L("HISTORY_REBIND_SKIP"),selected<0)){selected=-1;historyPreview.reset();}
+                for(size_t t=0;t<historyTargets.size();++t)if(ImGui::Selectable(historyLabels[t].c_str(),selected==static_cast<int>(t))) {
+                    selected=static_cast<int>(t);historyPreview.reset();
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        if(ImGui::Button(L("HISTORY_REBIND_PREVIEW"))) {
+            vector<HistoryImportBinding> bindings;
+            for(size_t i=0;i<historySelections.size();++i)if(historySelections[i]>=0) {
+                auto binding=historyTargets[historySelections[i]];binding.group=i;bindings.push_back(binding);
+            }
+            historyPreview=HistoryImportService::Preview(historySource,bindings,SnapshotConfigState().configs,
+                GetHistoryRepository(),GetAppPaths().HistoryFile());
+        }
+        if(historyPreview) {
+            ImGui::Text(L("HISTORY_REBIND_COUNTS"),historyPreview->added,historyPreview->unchanged,historyPreview->skipped);
+            if(!historyPreview->error.empty())ImGui::TextWrapped("%s",historyPreview->error.c_str());
+            for(size_t i=0;i<(min)(historyPreview->warnings.size(),size_t(8));++i)ImGui::TextWrapped("%s",historyPreview->warnings[i].c_str());
+        }
+        ImGui::BeginDisabled(!historyPreview || !historyPreview->valid || MigrationCoordinator::IsHistoryPersistenceBlocked()
+            || g_appState.profileRecoveryRequired.load());
+        if(ImGui::Button(L("BUTTON_CONFIRM"))) {
+            string error;
+            std::unique_lock historyLock(HistoryRepository::ArchiveMutationMutex(),std::try_to_lock);
+            if(!historyLock.owns_lock()) {historyPreview->error="History is busy; retry after the operation completes.";}
+            else {
+            auto configs=g_appState.configuration.Write();
+            const auto result=HistoryImportService::Apply(*historyPreview,configs.ReadConfigs(),GetHistoryRepository(),error);
+            if(result.persisted) {showImportHistoryConfirm=false;ImGui::CloseCurrentPopup();}
+            else {historyPreview->error=error;historyPreview->valid=false;}
+            }
+        }
+        ImGui::EndDisabled();ImGui::SameLine();
+        if(ImGui::Button(L("BUTTON_CANCEL"))) {showImportHistoryConfirm=false;ImGui::CloseCurrentPopup();}
+        ImGui::EndPopup();
+    }
+    if(!showImportHistoryConfirm)historyImportOpen=false;
 
 	if (ImGui::BeginMenu(L("SETTINGS"))) {
 		const auto desktopCapabilities = desktopServices->Capabilities();
 
-		const bool autostartAvailable = desktopCapabilities.autostart.IsAvailable();
+		const bool autostartAvailable = desktopCapabilities.autostart.state!=CapabilityState::Unavailable;
 		if (!autostartAvailable) ImGui::BeginDisabled();
 		const bool previousRunOnStartup = SettingsState().runOnStartup;
 		if (ImGui::Checkbox(L("RUN_ON_WINDOWS_STARTUP"), &SettingsState().runOnStartup)
@@ -321,7 +363,10 @@ if (ImGui::BeginMenuBar()) {
 			ImGui::TextDisabled("%s", L("AUTOSTART_UNAVAILABLE_NOTICE"));
 		}
 
-		const bool previousSilentStartupToTray = SettingsState().silentStartupToTray;
+		if(autostartAvailable && !desktopCapabilities.autostart.diagnostic.empty())ImGui::TextWrapped("%s",wstring_to_utf8(desktopCapabilities.autostart.diagnostic).c_str());
+        if(autostartAvailable && SettingsState().runOnStartup && ImGui::SmallButton(L("AUTOSTART_ENABLE_AGAIN")))
+            (void)ApplyGuiAutostartSetting(*desktopServices,true);
+        const bool previousSilentStartupToTray = SettingsState().silentStartupToTray;
 		if (ImGui::Checkbox(L("START_TO_TRAY_ON_AUTOSTART"), &SettingsState().silentStartupToTray)
 			&& !SaveConfigs()) {
 			SettingsState().silentStartupToTray = previousSilentStartupToTray;
@@ -348,7 +393,9 @@ if (ImGui::BeginMenuBar()) {
 		}
 		if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("TIP_LOG_FILE_LEVEL"));
 		ImGui::Checkbox(L("RECEIVE_NOTICES"), &SettingsState().receiveNotices);
-		if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("TIP_RECEIVE_NOTICES"));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("TIP_RECEIVE_NOTICES"));
+        if(ImGui::Checkbox(L("DESKTOP_TASK_NOTIFICATIONS"),&SettingsState().desktopTaskNotifications)) SaveConfigs();
+        if(ImGui::IsItemHovered()) ImGui::SetTooltip("%s",L("TIP_DESKTOP_TASK_NOTIFICATIONS"));
 		ImGui::Checkbox(L("STOP_AUTOBACKUP_ON_EXIT"), &SettingsState().stopAutoBackupOnExit);
 		if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("TIP_STOP_AUTOBACKUP_ON_EXIT"));
 		ImGui::Separator();

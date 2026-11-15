@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "Pcl2ProcessDiscoveryProvider.h"
 
 #include "text_to_text.h"
@@ -17,20 +18,20 @@ constexpr wchar_t PclceExecutableName[] = L"PCL2_CE_Release_x64.exe";
 constexpr wchar_t PclceExecutableName2[] = L"PCL2_CE_Beta_x64.exe";
 
 BoundedTextFileResult ReadTextFile(
-	const filesystem::path& path,
+	const NativeFs::path& path,
 	uintmax_t maximumBytes) {
 	error_code error;
-	const bool exists = filesystem::exists(path, error);
+	const bool exists = NativeFs::exists(path, error);
 	if (error) return {BoundedTextFileStatus::ReadFailed, {}, error};
 	if (!exists) return {BoundedTextFileStatus::Missing};
-	if (!filesystem::is_regular_file(path, error)) {
+	if (!NativeFs::is_regular_file(path, error)) {
 		return {error ? BoundedTextFileStatus::ReadFailed
 			: BoundedTextFileStatus::NotRegular, {}, error};
 	}
-	const auto size = filesystem::file_size(path, error);
+	const auto size = NativeFs::file_size(path, error);
 	if (error) return {BoundedTextFileStatus::ReadFailed, {}, error};
 	if (size > maximumBytes) return {BoundedTextFileStatus::TooLarge};
-	ifstream input(path, ios::binary);
+	NativeFs::ifstream input(path, ios::binary);
 	if (!input) return {BoundedTextFileStatus::ReadFailed};
 	string contents(static_cast<size_t>(size), '\0');
 	input.read(contents.data(), static_cast<streamsize>(contents.size()));
@@ -39,20 +40,20 @@ BoundedTextFileResult ReadTextFile(
 	return {BoundedTextFileStatus::Loaded, std::move(contents)};
 }
 
-bool IsDirectory(const filesystem::path& path, error_code& error) {
+bool IsDirectory(const NativeFs::path& path, error_code& error) {
 	error.clear();
-	return filesystem::is_directory(path, error) && !error;
+	return NativeFs::is_directory(path, error) && !error;
 }
 
-vector<filesystem::path> ListChildDirectories(
-	const filesystem::path& root,
+vector<NativeFs::path> ListChildDirectories(
+	const NativeFs::path& root,
 	error_code& error) {
-	vector<filesystem::path> children;
+	vector<NativeFs::path> children;
 	error.clear();
-	filesystem::directory_iterator iterator(
-		root, filesystem::directory_options::skip_permission_denied, error);
+	NativeFs::directory_iterator iterator(
+		root, NativeFs::directory_options::skip_permission_denied, error);
 	if (error) return children;
-	const filesystem::directory_iterator end;
+	const NativeFs::directory_iterator end;
 	for (; iterator != end; iterator.increment(error)) {
 		if (error) break;
 		error_code statusError;
@@ -99,7 +100,7 @@ bool IsMissing(error_code error) {
 void Report(
 	const MinecraftDiscoveryContext& context,
 	string code,
-	const filesystem::path& relatedPath,
+	const NativeFs::path& relatedPath,
 	error_code error = {}) {
 	if (context.reportDiagnostic) {
 		context.reportDiagnostic({std::move(code), "pcl2", relatedPath, error});
@@ -108,7 +109,7 @@ void Report(
 
 optional<string> LaunchFolderValue(
 	const MinecraftDiscoveryContext& context,
-	const filesystem::path& setupPath,
+	const NativeFs::path& setupPath,
 	const BoundedTextFileResult& file) {
 	if (file.status != BoundedTextFileStatus::Loaded) {
 		if (file.status == BoundedTextFileStatus::Missing) return nullopt;
@@ -144,10 +145,10 @@ optional<string> LaunchFolderValue(
 	return selected;
 }
 
-optional<filesystem::path> ExpandLaunchFolder(
+optional<NativeFs::path> ExpandLaunchFolder(
 	const MinecraftDiscoveryContext& context,
-	const filesystem::path& executableDirectory,
-	const filesystem::path& setupPath,
+	const NativeFs::path& executableDirectory,
+	const NativeFs::path& setupPath,
 	const string& value) {
 	const wstring wide = utf8_to_wstring(value);
 	if (wide.empty()) {
@@ -156,9 +157,9 @@ optional<filesystem::path> ExpandLaunchFolder(
 	}
 	if (wide.front() == L'$') {
 		// PCL 的 $ 以启动器目录为锚点；字符串拼接保留其后已有的分隔符语义。
-		return filesystem::path(executableDirectory.wstring() + wide.substr(1)).lexically_normal();
+		return NativeFs::path(executableDirectory.wstring() + wide.substr(1)).lexically_normal();
 	}
-	filesystem::path path(wide);
+	NativeFs::path path(wide);
 	if (path.is_absolute()) return path.lexically_normal();
 	Report(context, "pcl2_launch_folder_relative", setupPath);
 	return nullopt;
@@ -196,20 +197,20 @@ vector<DiscoveryLocation> Pcl2ProcessDiscoveryProvider::DiscoverLocations(
 			Report(context, "pcl2_image_path_unavailable", {});
 			continue;
 		}
-		const filesystem::path executableDirectory = process.executablePath.parent_path();
+		const NativeFs::path executableDirectory = process.executablePath.parent_path();
 		if (executableDirectory.empty()) {
 			Report(context, "pcl2_image_path_invalid", process.executablePath);
 			continue;
 		}
 		const DiscoveryEvidence processEvidence{
 			DiscoveryEvidenceKind::LauncherProcess, Id(), process.executablePath};
-		const auto addWorkspace = [&](const filesystem::path& path) {
+		const auto addWorkspace = [&](const NativeFs::path& path) {
 			locations.push_back({path, DiscoveryLocationKind::MinecraftRoot, {
 				processEvidence,
 				{DiscoveryEvidenceKind::WorkspaceProbe, Id(), executableDirectory}}});
 		};
 
-		const filesystem::path setupPath = executableDirectory / L"PCL" / L"Setup.ini";
+		const NativeFs::path setupPath = executableDirectory / L"PCL" / L"Setup.ini";
 		const auto setup = dependencies_.readTextFile(setupPath, MaximumSetupBytes);
 		if (const auto selected = LaunchFolderValue(context, setupPath, setup)) {
 			if (const auto expanded = ExpandLaunchFolder(

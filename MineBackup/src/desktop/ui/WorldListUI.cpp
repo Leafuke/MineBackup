@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "MainUI.h"
 #include "ApplicationActions.h"
 #include "AppearanceRuntime.h"
@@ -45,7 +46,7 @@ namespace {
 		return GetMainUiController().worldList.iconCache.textures;
 	}
 
-	void EnsureWorldIconLoaded(const filesystem::path& worldFolder)
+	void EnsureWorldIconLoaded(const NativeFs::path& worldFolder)
 	{
 		auto& textures = WorldIconTextures();
 		const wstring iconKey = worldFolder.wstring();
@@ -55,13 +56,13 @@ namespace {
 
 		// 失败结果同样缓存，避免每帧重复探测不存在的图标文件。
 		textures[iconKey] = 0;
-		const filesystem::path javaIcon = worldFolder / L"icon.png";
-		const filesystem::path bedrockIcon = worldFolder / L"world_icon.jpeg";
-		const filesystem::path* sourcePath = nullptr;
-		if (filesystem::exists(javaIcon)) {
+		const NativeFs::path javaIcon = worldFolder / L"icon.png";
+		const NativeFs::path bedrockIcon = worldFolder / L"world_icon.jpeg";
+		const NativeFs::path* sourcePath = nullptr;
+		if (NativeFs::exists(javaIcon)) {
 			sourcePath = &javaIcon;
 		}
-		else if (filesystem::exists(bedrockIcon)) {
+		else if (NativeFs::exists(bedrockIcon)) {
 			sourcePath = &bedrockIcon;
 		}
 		if (sourcePath == nullptr) {
@@ -126,9 +127,9 @@ auto& selectedFormat = worldUi.selectedFormat;
 char (&backupComment)[1024] = worldUi.backupComment;
 char (&new_config_name)[128] = worldUi.newConfigName;
 char (&mods_comment)[256] = worldUi.modsComment;
-char (&buf)[1024] = worldUi.pathBuffer;
+auto& buf = worldUi.pathBuffer;
 char (&others_comment)[1024] = worldUi.othersComment;
-char (&outputPathBuf)[260] = worldUi.outputPath;
+auto& outputPathBuf = worldUi.outputPath;
 char (&descBuf)[2048] = worldUi.description;
 char (&blacklistAddItemBuf)[1024] = worldUi.blacklistItem;
 	ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -359,7 +360,7 @@ if (ImGui::Begin(L("WORLD_LIST"))) {
 			if (!sel.empty()) {
 				// 覆盖原 icon.png - 使用跨平台路径拼接
 				wstring destPath = JoinPath(worldFolder, L"icon.png").wstring();
-				CopyFileW(sel.c_str(), destPath.c_str(), FALSE);
+				CopyFileW(NativePath::Io(sel).c_str(), NativePath::Io(destPath).c_str(), FALSE);
 				// 释放旧纹理并重新加载
 				if (current_texture) {
 					glDeleteTextures(1, &current_texture);
@@ -608,7 +609,7 @@ if (ImGui::Begin(L("WORLD_DETAILS_PANE_TITLE"))) {
 			}
 			if (ImGui::Button(L("OPEN_BACKUP_FOLDER"), ImVec2(-1, 0))) {
 				wstring path = JoinPath(displayWorlds[selectedWorldIndex].effectiveConfig.backupPath, displayWorlds[selectedWorldIndex].name).wstring();
-				if (filesystem::exists(path)) {
+				if (NativeFs::exists(path)) {
 					(void)desktopServices->BeginOpenFolder(path);
 				}
 				else {
@@ -637,9 +638,9 @@ if (ImGui::Begin(L("WORLD_DETAILS_PANE_TITLE"))) {
 				float modsConfirmBtnWidth = CalcPairButtonWidth(L("BUTTON_OK"), L("BUTTON_CANCEL"));
 				if (ImGui::Button(L("BUTTON_OK"), ImVec2(modsConfirmBtnWidth, 0))) {
 					if (UiConfigView().count(UiSelectedConfigIndex())) {
-						filesystem::path tempPath = displayWorlds[selectedWorldIndex].effectiveConfig.saveRoot;
-						filesystem::path modsPath = tempPath.parent_path() / "mods";
-						if (!filesystem::exists(modsPath) && filesystem::exists(tempPath / "mods")) { // 服务器的模组可能放在world同级文件夹下
+						NativeFs::path tempPath = displayWorlds[selectedWorldIndex].effectiveConfig.saveRoot;
+						NativeFs::path modsPath = tempPath.parent_path() / "mods";
+						if (!NativeFs::exists(modsPath) && NativeFs::exists(tempPath / "mods")) { // 服务器的模组可能放在world同级文件夹下
 							modsPath = tempPath / "mods";
 						}
 						const Config configCopy = UiConfigView().at(UiSelectedConfigIndex());
@@ -743,7 +744,7 @@ if (ImGui::Begin(L("WORLD_DETAILS_PANE_TITLE"))) {
 					// 默认导出到配置档数据目录，不依赖启动工作目录。
 					const auto exportRoot = paths.dataRoot / L"exports";
 					error_code exportDirectoryError;
-					filesystem::create_directories(exportRoot, exportDirectoryError);
+					NativeFs::create_directories(exportRoot, exportDirectoryError);
 					wstring cleanWorldName = SanitizeFileName(dw.name);
 					wstring finalPath = (exportRoot / (cleanWorldName + L"_shared." + tempExportConfig.zipFormat)).wstring();
 					strncpy_s(outputPathBuf, wstring_to_utf8(finalPath).c_str(), sizeof(outputPathBuf));
@@ -773,7 +774,7 @@ if (ImGui::Begin(L("WORLD_DETAILS_PANE_TITLE"))) {
 					if (!selectedFolder.path.empty()) {
 						const auto destination = selectedFolder.path
 							/ (displayWorlds[selectedWorldIndex].name + L"_shared." + tempExportConfig.zipFormat);
-						strcpy_s(outputPathBuf, MAX_PATH,
+						strcpy_s(outputPathBuf, sizeof(outputPathBuf),
 							wstring_to_utf8(destination.wstring()).c_str());
 					}
 				}

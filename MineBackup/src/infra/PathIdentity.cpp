@@ -1,12 +1,30 @@
+#include "NativePath.h"
 #include "PathIdentity.h"
+#include "RestoreTree.h"
 
 #include <system_error>
+#include <stdexcept>
 
 #ifdef _WIN32
 #include <windows.h>
 #endif
 
 namespace PathIdentity {
+Comparison Compare(const NativeFs::path& left,const NativeFs::path& right,bool probeProspective) {
+    try {
+        auto a=NormalizeExistingOrProspectivePath(NativePath::Logical(left));
+        auto b=NormalizeExistingOrProspectivePath(NativePath::Logical(right));
+        if(a==b) return {Relation::Same,{}};
+        if(NativeFs::exists(a) && NativeFs::exists(b))
+            return {NativeFs::equivalent(a,b)?Relation::Same:Relation::Different,{}};
+        if(probeProspective) {
+            std::string error;auto same=RestoreTree::SameProspectivePath(a,b,error);
+            if(same) return {*same?Relation::Same:Relation::Different,{}};
+            return {Relation::Unknown,std::move(error)};
+        }
+        return {Relation::Unknown,"Path does not exist; an explicit directory-name probe is required."};
+    } catch(const std::exception& e) {return {Relation::Unknown,e.what()};}
+}
 namespace {
 
 #ifdef _WIN32
@@ -59,69 +77,134 @@ std::wstring FoldWindowsPathCase(std::wstring_view value) {
 
 #endif
 
-void FoldWindowsCase(std::wstring& value) {
-#ifdef _WIN32
-	value = FoldWindowsPathCase(value);
-#else
-	(void)value;
-#endif
-}
-
-bool ComponentsEqual(
-	const std::filesystem::path& left,
-	const std::filesystem::path& right) {
-	std::wstring leftValue = left.wstring();
-	std::wstring rightValue = right.wstring();
-	// Windows 文件系统身份不区分大小写；其他平台保留原生大小写语义。
-	FoldWindowsCase(leftValue);
-	FoldWindowsCase(rightValue);
-	return leftValue == rightValue;
-}
-
 } // namespace
 
-std::filesystem::path NormalizeExistingOrProspectivePath(
-	const std::filesystem::path& path) {
+NativeFs::path NormalizeExistingOrProspectivePath(
+	const NativeFs::path& path) {
 	std::error_code error;
-	const auto canonical = std::filesystem::weakly_canonical(path, error);
-	if (!error) return canonical.lexically_normal();
+	const auto canonical = NativeFs::weakly_canonical(path, error);
+    if (!error) {
+        auto normalized=canonical.lexically_normal();
+#ifdef _WIN32
+        // Ask existing handles for their actual spelling, rather than treating
+        // all Windows directories as case insensitive.
+        auto prefix=normalized; NativeFs::path suffix;
+        while(!prefix.empty() && !NativeFs::exists(prefix,error)) {
+            auto parent=prefix.parent_path();if(parent==prefix)break;
+            suffix=suffix.empty()?prefix.filename():prefix.filename()/suffix;prefix=parent;
+        }
+        HANDLE handle=CreateFileW(NativePath::Io(prefix).c_str(),FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+        if(handle!=INVALID_HANDLE_VALUE) {
+            std::wstring value(32768,L'\0');auto length=GetFinalPathNameByHandleW(handle,value.data(),static_cast<DWORD>(value.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);
+            CloseHandle(handle);
+            if(length && length<value.size()) {value.resize(length);return (suffix.empty()?NativePath::Logical(value):NativePath::Logical(value)/suffix).lexically_normal();}
+        }
+#else
+        // realpath on a case-folding Linux mount can preserve an alias's input
+        // spelling. Resolve existing components by identity without writing.
+        NativeFs::path exact=normalized.root_path();
+        for(const auto& part:normalized.relative_path()) {
+            const auto wanted=RestoreTree::Identity(exact/part);
+            bool found=false;
+            if(wanted) {
+                std::error_code scanError;
+                NativeFs::directory_iterator it(exact,scanError),end;
+                while(!scanError && it!=end) {
+                    if(RestoreTree::Identity(it->path())==wanted) {exact/=it->path().filename();found=true;break;}
+                    it.increment(scanError);
+                }
+            }
+            if(!found)exact/=part;
+        }
+        return exact.lexically_normal();
+#endif
+        return normalized;
+    }
 
 	// 目标可能尚不存在；绝对路径加词法归一化仍能稳定处理新建 Config 目录。
 	error.clear();
-	const auto absolute = std::filesystem::absolute(path, error);
+	const auto absolute = NativeFs::absolute(path, error);
 	return (error ? path : absolute).lexically_normal();
 }
 
-std::wstring BuildPathIdentityKey(const std::filesystem::path& path) {
-	std::wstring value = NormalizeExistingOrProspectivePath(path).wstring();
-	FoldWindowsCase(value);
-	return value;
+std::wstring BuildPathIdentityKey(const NativeFs::path& path) {
+    const auto normalized = NormalizeExistingOrProspectivePath(path);
+#ifdef _WIN32
+    // Preserve the legacy key on ordinary Windows directories, while honoring
+    // a case-sensitive parent for each existing or prospective component.
+    auto parent = normalized.root_path();
+    NativeFs::path key = FoldWindowsPathCase(parent.wstring());
+    bool sensitive = false;
+    for (const auto& component : normalized.relative_path()) {
+        HANDLE handle = CreateFileW(NativePath::Io(parent).c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (handle != INVALID_HANDLE_VALUE) {
+            struct CaseInformation { ULONG flags; } info{};
+            if (GetFileInformationByHandleEx(handle,
+                    static_cast<FILE_INFO_BY_HANDLE_CLASS>(23), &info, sizeof(info)))
+                sensitive = (info.flags & 1) != 0;
+            else {
+                const auto error = GetLastError();
+                sensitive = error != ERROR_INVALID_PARAMETER && error != ERROR_NOT_SUPPORTED
+                    && error != ERROR_INVALID_FUNCTION;
+            } // Unknown semantics must not merge resource keys.
+
+            CloseHandle(handle);
+        }
+        auto value = component.wstring();
+        key /= sensitive ? value : FoldWindowsPathCase(value);
+        parent /= component;
+    }
+    return key.wstring();
+#else
+    return normalized.wstring();
+#endif
 }
 
 bool PathsEqual(
-	const std::filesystem::path& left,
-	const std::filesystem::path& right) {
-	return BuildPathIdentityKey(left) == BuildPathIdentityKey(right);
+	const NativeFs::path& left,
+	const NativeFs::path& right) {
+    const auto result=Compare(left,right);
+    if(result.relation!=Relation::Unknown) return result.relation==Relation::Same;
+    // Compatibility for callers without authority to create probes. Creation
+    // safety must use Compare(...,true), not this legacy prospective fallback.
+    return BuildPathIdentityKey(left) == BuildPathIdentityKey(right);
 }
 
 bool IsEqualOrDescendant(
-	const std::filesystem::path& candidate,
-	const std::filesystem::path& ancestor) {
+	const NativeFs::path& candidate,
+	const NativeFs::path& ancestor) {
 	const auto normalizedCandidate =
 		NormalizeExistingOrProspectivePath(candidate);
 	const auto normalizedAncestor =
 		NormalizeExistingOrProspectivePath(ancestor);
 
-	auto candidatePart = normalizedCandidate.begin();
-	const auto candidateEnd = normalizedCandidate.end();
-	for (auto ancestorPart = normalizedAncestor.begin();
-		ancestorPart != normalizedAncestor.end(); ++ancestorPart, ++candidatePart) {
-		if (candidatePart == candidateEnd
-			|| !ComponentsEqual(*candidatePart, *ancestorPart)) {
-			return false;
-		}
-	}
-	return true;
+    // Existing aliases must use object identity, including case-sensitive
+    // Windows directories and case-folding POSIX mounts.
+    std::error_code inspect;
+    if(NativeFs::exists(normalizedAncestor,inspect) && !inspect) {
+        auto cursor=normalizedCandidate;
+        while(!cursor.empty()) {
+            if(Compare(cursor,normalizedAncestor).relation==Relation::Same)return true;
+            auto parent=cursor.parent_path();if(parent==cursor)break;cursor=parent;
+        }
+        return false;
+    }
+
+    // A prospective ancestor has no object yet. Compare the candidate prefix
+    // on its actual volume instead of inferring name rules from the host OS.
+    NativeFs::path prefix;
+    auto candidatePart=normalizedCandidate.begin();
+    for(auto part=normalizedAncestor.begin();part!=normalizedAncestor.end();++part,++candidatePart) {
+        if(candidatePart==normalizedCandidate.end())return false;
+        prefix/=*candidatePart;
+    }
+    const auto result=Compare(prefix,normalizedAncestor,true);
+    if(result.relation==Relation::Unknown)
+        throw std::runtime_error("Cannot establish prospective path containment: "+result.diagnostic);
+    return result.relation==Relation::Same;
 }
 
 } // namespace PathIdentity

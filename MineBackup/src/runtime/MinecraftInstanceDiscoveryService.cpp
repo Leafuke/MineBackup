@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "MinecraftInstanceDiscoveryService.h"
 
 #include "KnownMinecraftLocationProvider.h"
@@ -53,20 +54,20 @@ int EvidenceRank(const DiscoveryEvidence& evidence) {
 	return 4;
 }
 
-filesystem::path InferMinecraftRootFromSaveRoot(const filesystem::path& saveRoot) {
+NativeFs::path InferMinecraftRootFromSaveRoot(const NativeFs::path& saveRoot) {
 	if (saveRoot.empty() || !saveRoot.is_absolute()) return {};
 
-	const filesystem::path normalizedSaveRoot =
+	const NativeFs::path normalizedSaveRoot =
 		PathIdentity::NormalizeExistingOrProspectivePath(saveRoot);
 	if (Lower(normalizedSaveRoot.filename().wstring()) != L"saves") return {};
 
-	const filesystem::path instanceParent = normalizedSaveRoot.parent_path();
+	const NativeFs::path instanceParent = normalizedSaveRoot.parent_path();
 	if (Lower(instanceParent.filename().wstring()) == L".minecraft") {
 		return instanceParent;
 	}
 
-	const filesystem::path versionsRoot = instanceParent.parent_path();
-	const filesystem::path minecraftRoot = versionsRoot.parent_path();
+	const NativeFs::path versionsRoot = instanceParent.parent_path();
+	const NativeFs::path minecraftRoot = versionsRoot.parent_path();
 	if (Lower(versionsRoot.filename().wstring()) != L"versions"
 		|| Lower(minecraftRoot.filename().wstring()) != L".minecraft") {
 		return {};
@@ -79,8 +80,8 @@ vector<DiscoveryLocation> BuildExistingConfigDiscoveryLocations(
 	vector<DiscoveryLocation> locations;
 	for (const auto& [index, config] : existingConfigs) {
 		(void)index;
-		const filesystem::path saveRoot(config.saveRoot);
-		const filesystem::path minecraftRoot =
+		const NativeFs::path saveRoot(config.saveRoot);
+		const NativeFs::path minecraftRoot =
 			InferMinecraftRootFromSaveRoot(saveRoot);
 		if (minecraftRoot.empty()) continue;
 

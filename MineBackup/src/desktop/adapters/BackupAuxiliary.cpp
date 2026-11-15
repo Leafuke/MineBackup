@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "CompressionPolicy.h"
 #include "BackupManager.h"
 #include "GameSessionManager.h"
@@ -49,7 +50,7 @@ void AddBackupToWESnapshots(const Config& config, const wstring& worldName, cons
 	}
 
 	// 创建快照路径
-	filesystem::path we_base_path = config.weSnapshotPath;
+	NativeFs::path we_base_path = config.weSnapshotPath;
 	if (we_base_path.empty()) {
 		we_base_path = GetDocumentsPath();
 		if (we_base_path.empty()) {
@@ -67,10 +68,10 @@ void AddBackupToWESnapshots(const Config& config, const wstring& worldName, cons
 	localtime_s(&t, &in_time_t);
 	ss << put_time(&t, L"%Y-%m-%d-%H-%M-%S");
 
-	filesystem::path final_snapshot_path = we_base_path / worldName / ss.str();
+	NativeFs::path final_snapshot_path = we_base_path / worldName / ss.str();
 
 	error_code ec;
-	filesystem::create_directories(final_snapshot_path, ec);
+	NativeFs::create_directories(final_snapshot_path, ec);
 	if (ec) {
 		BACKUP_ERROR("Failed to create snapshot directory: %s", ec.message().c_str());
 		BACKUP_ERROR(L("LOG_WE_INTEGRATION_FAILED"));
@@ -82,25 +83,25 @@ void AddBackupToWESnapshots(const Config& config, const wstring& worldName, cons
 	const vector<wstring> essential_parts = { L"region", L"poi", L"entities", L"level.dat" };
 
 	// 还原链处理
-	filesystem::path sourceDir = JoinPath(config.backupPath, worldName);
-	filesystem::path targetBackupPath = sourceDir / backupFile;
+	NativeFs::path sourceDir = JoinPath(config.backupPath, worldName);
+	NativeFs::path targetBackupPath = sourceDir / backupFile;
 
-	if ((backupFile.find(L"[Smart]") == wstring::npos && backupFile.find(L"[Full]") == wstring::npos) || !filesystem::exists(targetBackupPath)) {
+	if ((backupFile.find(L"[Smart]") == wstring::npos && backupFile.find(L"[Full]") == wstring::npos) || !NativeFs::exists(targetBackupPath)) {
 		BACKUP_ERROR(L("ERROR_FILE_NO_FOUND"), wstring_to_utf8(backupFile).c_str());
 		return;
 	}
 
 	// 收集所有相关的备份文件
-	vector<filesystem::path> backupsToApply;
+	vector<NativeFs::path> backupsToApply;
 
 	if (backupFile.find(L"[Smart]") != wstring::npos) {
 		// 寻找基础的完整备份
-		filesystem::path baseFullBackup;
-		auto baseFullTime = filesystem::file_time_type{};
+		NativeFs::path baseFullBackup;
+		auto baseFullTime = NativeFs::file_time_type{};
 
-		for (const auto& entry : filesystem::directory_iterator(sourceDir)) {
+		for (const auto& entry : NativeFs::directory_iterator(sourceDir)) {
 			if (entry.is_regular_file() && FolderRewindFormat::IsFullLikeBackupType(entry.path().filename().wstring())) {
-				if (entry.last_write_time() < filesystem::last_write_time(targetBackupPath) && entry.last_write_time() > baseFullTime) {
+				if (entry.last_write_time() < NativeFs::last_write_time(targetBackupPath) && entry.last_write_time() > baseFullTime) {
 					baseFullTime = entry.last_write_time();
 					baseFullBackup = entry.path();
 				}
@@ -116,16 +117,16 @@ void AddBackupToWESnapshots(const Config& config, const wstring& worldName, cons
 		backupsToApply.push_back(baseFullBackup);
 
 		// 收集从基础备份到目标备份之间的所有增量备份
-		for (const auto& entry : filesystem::directory_iterator(sourceDir)) {
+		for (const auto& entry : NativeFs::directory_iterator(sourceDir)) {
 			if (entry.is_regular_file() && entry.path().filename().wstring().find(L"[Smart]") != wstring::npos) {
-				if (entry.last_write_time() > baseFullTime && entry.last_write_time() <= filesystem::last_write_time(targetBackupPath)) {
+				if (entry.last_write_time() > baseFullTime && entry.last_write_time() <= NativeFs::last_write_time(targetBackupPath)) {
 					backupsToApply.push_back(entry.path());
 				}
 			}
 		}
 		// 按时间顺序排序
 		sort(backupsToApply.begin(), backupsToApply.end(), [](const auto& a, const auto& b) {
-			return filesystem::last_write_time(a) < filesystem::last_write_time(b);
+			return NativeFs::last_write_time(a) < NativeFs::last_write_time(b);
 			});
 	}
 	else {
@@ -148,25 +149,25 @@ void AddBackupToWESnapshots(const Config& config, const wstring& worldName, cons
 
 	// 修改 WorldEdit 配置文件（与原有实现一致）
 	BACKUP_INFO(L("LOG_WE_INTEGRATION_CONFIG_UPDATE_START"));
-	filesystem::path save_root(config.saveRoot);
-	filesystem::path we_config_path;
-	if (filesystem::exists(save_root.parent_path() / "config" / "worldedit" / "worldedit.properties")) {
+	NativeFs::path save_root(config.saveRoot);
+	NativeFs::path we_config_path;
+	if (NativeFs::exists(save_root.parent_path() / "config" / "worldedit" / "worldedit.properties")) {
 		we_config_path = save_root.parent_path() / "config" / "worldedit" / "worldedit.properties";
 	}
-	else if (filesystem::exists(save_root / "config" / "worldedit" / "worldedit.properties")) {
+	else if (NativeFs::exists(save_root / "config" / "worldedit" / "worldedit.properties")) {
 		we_config_path = save_root / "config" / "worldedit" / "worldedit.properties";
 	}
-	else if (filesystem::exists(save_root / "worldedit.conf")) {
+	else if (NativeFs::exists(save_root / "worldedit.conf")) {
 		we_config_path = save_root / "worldedit.conf";
 	}
 
-	if (!filesystem::exists(we_config_path)) {
+	if (!NativeFs::exists(we_config_path)) {
 		BACKUP_INFO(L("LOG_WE_INTEGRATION_CONFIG_NOT_FOUND"), wstring_to_utf8(we_config_path.wstring()).c_str());
 		BACKUP_INFO(L("LOG_WE_INTEGRATION_SUCCESS"), wstring_to_utf8(worldName).c_str());
 		return;
 	}
 
-	ifstream infile(we_config_path);
+	NativeFs::ifstream infile(we_config_path);
 	vector<string> lines;
 	string line;
 	bool key_found = false;
@@ -188,7 +189,7 @@ void AddBackupToWESnapshots(const Config& config, const wstring& worldName, cons
 		lines.push_back(new_line);
 	}
 
-	ofstream outfile(we_config_path);
+	NativeFs::ofstream outfile(we_config_path);
 	if (outfile.is_open()) {
 		for (const auto& l : lines) {
 			outfile << l << endl;
@@ -205,7 +206,7 @@ void AddBackupToWESnapshots(const Config& config, const wstring& worldName, cons
 	BACKUP_INFO(L("LOG_WE_INTEGRATION_SUCCESS"), wstring_to_utf8(worldName).c_str());
 }
 
-void DoOthersBackup(const Config& config, filesystem::path backupWhat, const wstring& comment) {
+void DoOthersBackup(const Config& config, NativeFs::path backupWhat, const wstring& comment) {
 	minebackup::logging::ScopedLogContext operationContext{{
 		"operation_id", wstring_to_utf8(FolderRewindFormat::GenerateGuidString())},
 		{"config_id", wstring_to_utf8(config.configId)},
@@ -216,11 +217,11 @@ void DoOthersBackup(const Config& config, filesystem::path backupWhat, const wst
 	}
 	BACKUP_INFO(L("LOG_BACKUP_OTHERS_START"));
 
-	filesystem::path othersPath = backupWhat;
+	NativeFs::path othersPath = backupWhat;
 	backupWhat = backupWhat.filename().wstring();
 	const std::wstring backupName = backupWhat.wstring();
 
-	if (!filesystem::exists(othersPath) || !filesystem::is_directory(othersPath)) {
+	if (!NativeFs::exists(othersPath) || !NativeFs::is_directory(othersPath)) {
 		BACKUP_ERROR(L("LOG_ERROR_OTHERS_NOT_FOUND"), wstring_to_utf8(othersPath.wstring()).c_str());
 		BACKUP_INFO(L("LOG_BACKUP_OTHERS_END"));
 		return;
@@ -233,14 +234,14 @@ void DoOthersBackup(const Config& config, filesystem::path backupWhat, const wst
 		return;
 	}
 
-	filesystem::path destinationFolder = storagePaths.backupSubDir;
+	NativeFs::path destinationFolder = storagePaths.backupSubDir;
 
 	try {
-		filesystem::create_directories(destinationFolder);
-		filesystem::create_directories(storagePaths.metadataDir);
+		NativeFs::create_directories(destinationFolder);
+		NativeFs::create_directories(storagePaths.metadataDir);
 		BACKUP_INFO(L("LOG_BACKUP_DIR_IS"), wstring_to_utf8(destinationFolder.wstring()).c_str());
 	}
-	catch (const filesystem::filesystem_error& e) {
+	catch (const NativeFs::filesystem_error& e) {
 		BACKUP_ERROR(L("LOG_ERROR_CREATE_BACKUP_DIR"), e.what());
 		BACKUP_INFO(L("LOG_BACKUP_OTHERS_END"));
 		return;
@@ -329,21 +330,21 @@ void DoExportForSharing(Config tempConfig, wstring worldName, wstring worldPath,
 	BACKUP_INFO(L("LOG_EXPORT_STARTED"), wstring_to_utf8(worldName).c_str());
 
 	// 准备临时文件和路径
-	filesystem::path temp_export_dir = GetAppPaths().runtimeRoot /
+	NativeFs::path temp_export_dir = GetAppPaths().runtimeRoot /
 		(L"MineBackup_Export_" + FolderRewindFormat::GenerateGuidString());
 	ScopedRuntimeArtifact tempExportCleanup(temp_export_dir);
-	filesystem::path readme_path = temp_export_dir / L"readme.txt";
+	NativeFs::path readme_path = temp_export_dir / L"readme.txt";
 
 	try {
 		// 清理并创建临时工作目录
-		if (filesystem::exists(temp_export_dir)) {
-			filesystem::remove_all(temp_export_dir);
+		if (NativeFs::exists(temp_export_dir)) {
+			NativeFs::remove_all(temp_export_dir);
 		}
-		filesystem::create_directories(temp_export_dir);
+		NativeFs::create_directories(temp_export_dir);
 
 		// 如果有描述，创建 readme.txt
 		if (!description.empty()) {
-			ofstream readme_file(readme_path, ios::binary);
+			NativeFs::ofstream readme_file(readme_path, ios::binary);
 			if (readme_file.is_open()) {
 				auto write_line = [&readme_file](const wstring& line) {
 					string utf8 = wstring_to_utf8(line);
@@ -362,9 +363,9 @@ void DoExportForSharing(Config tempConfig, wstring worldName, wstring worldPath,
 		}
 
 		// 收集并过滤文件
-		vector<filesystem::path> files_to_export;
+		vector<NativeFs::path> files_to_export;
 		const PathRuleSet exportRules(tempConfig.blacklist);
-		for (const auto& entry : filesystem::recursive_directory_iterator(worldPath)) {
+		for (const auto& entry : NativeFs::recursive_directory_iterator(worldPath)) {
 			if (!exportRules.Matches(entry.path(), worldPath, worldPath)) {
 				files_to_export.push_back(entry.path());
 			}
@@ -382,11 +383,11 @@ void DoExportForSharing(Config tempConfig, wstring worldName, wstring worldPath,
 
 		// 创建文件列表供 7z 使用
 		wstring filelist_path = (temp_export_dir / L"filelist.txt").wstring();
-		ofstream ofs{std::filesystem::path(filelist_path), ios::binary};
+		NativeFs::ofstream ofs{NativeFs::path(filelist_path), ios::binary};
 		for (const auto& file : files_to_export) {
 			string utf8Path;
 			if (file.wstring().rfind(worldPath, 0) == 0) {
-				utf8Path = wstring_to_utf8(filesystem::relative(file, worldPath).wstring());
+				utf8Path = wstring_to_utf8(NativeFs::relative(file, worldPath).wstring());
 			}
 			else {
 				utf8Path = wstring_to_utf8(file.wstring());

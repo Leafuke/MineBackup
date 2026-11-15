@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "HistoryManager.h"
 
 #include "AppPaths.h"
@@ -90,12 +91,12 @@ HistoryMutationResult MutateHistory(
 }
 
 FolderRewindHistoryStore::HistoryByConfigId LoadLegacyHistoryFile(
-    const filesystem::path& filename,
+    const NativeFs::path& filename,
     const map<int, Config>& configs,
     bool& loaded) {
     loaded = false;
     FolderRewindHistoryStore::HistoryByConfigId history;
-    ifstream in(filename, ios::binary);
+    NativeFs::ifstream in(filename, ios::binary);
     if (!in.is_open()) return history;
 
     string lineUtf8;
@@ -152,11 +153,11 @@ HistoryRepository& GetHistoryRepository() {
 }
 
 void LoadHistory() {
-    const filesystem::path jsonFilename = GetAppPaths().HistoryFile();
-    const filesystem::path legacyFilename = GetAppPaths().dataRoot / L"history.dat";
+    const NativeFs::path jsonFilename = GetAppPaths().HistoryFile();
+    const NativeFs::path legacyFilename = GetAppPaths().dataRoot / L"history.dat";
     const map<int, Config> configs = SnapshotConfigs();
 
-    if (filesystem::exists(jsonFilename)) {
+    if (NativeFs::exists(jsonFilename)) {
         if (g_historyRepository.Load(jsonFilename, configs)) {
             MB_LOG_DEBUG(
                 minebackup::logging::LogCategory::History,
@@ -255,7 +256,7 @@ bool ExportHistoryToFile(const wstring& destinationPath, int configIndex) {
         }
     }
     return FolderRewindHistoryStore::SaveHistoryFileByConfigId(
-        filesystem::path(destinationPath), configs, history);
+        NativeFs::path(destinationPath), configs, history);
 }
 
 bool ImportHistoryFromFile(
@@ -265,7 +266,7 @@ bool ImportHistoryFromFile(
     const wstring targetConfigId = ResolveConfigId(configIndex);
     if (targetConfigId.empty()) return false;
 
-    ifstream in{filesystem::path(sourcePath), ios::binary};
+    NativeFs::ifstream in{NativeFs::path(sourcePath), ios::binary};
     if (!in.is_open()) return false;
     const nlohmann::json root = nlohmann::json::parse(in, nullptr, false);
     if (root.is_discarded() || !root.is_array()) return false;

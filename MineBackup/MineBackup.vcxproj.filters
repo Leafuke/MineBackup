@@ -72,6 +72,8 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="src\desktop\platform\DesktopFeatures.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="src\runtime\HistoryImportService.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="src\desktop\app\Application.cpp">
       <Filter>src\desktop\app</Filter>
     </ClCompile>
@@ -497,6 +499,9 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\desktop\platform\DesktopFeatures.h"><Filter>Source Files</Filter></ClInclude>
+    <ClInclude Include="src\runtime\HistoryImportService.h"><Filter>Source Files</Filter></ClInclude>
+    <ClInclude Include="src\infra\NativePath.h"><Filter>Source Files</Filter></ClInclude>
     <ClInclude Include="src\desktop\platform\DesktopPlatform.h">
       <Filter>src\desktop\platform</Filter>
     </ClInclude>

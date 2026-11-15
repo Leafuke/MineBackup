@@ -67,6 +67,7 @@
       <AdditionalLibraryDirectories>$(MineBackupGlfwBuildDir)\_deps\glfw-build\src\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>glfw3.lib;version.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <Manifest><AdditionalManifestFiles>$(ProjectDir)Assets\MineBackup.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles></Manifest>
     <ResourceCompile>
       <AdditionalIncludeDirectories>$(ProjectDir)$(IntDir)generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
@@ -91,11 +92,14 @@
       <AdditionalLibraryDirectories>$(MineBackupGlfwBuildDir)\_deps\glfw-build\src\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>glfw3.lib;version.lib;bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <Manifest><AdditionalManifestFiles>$(ProjectDir)Assets\MineBackup.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles></Manifest>
     <ResourceCompile>
       <AdditionalIncludeDirectories>$(ProjectDir)$(IntDir)generated;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="src\desktop\platform\DesktopFeatures.cpp" />
+    <ClCompile Include="src\runtime\HistoryImportService.cpp" />
     <ClCompile Include="src\desktop\app\Application.cpp" />
     <ClCompile Include="src\desktop\app\ApplicationActions.cpp" />
     <ClCompile Include="src\desktop\app\ApplicationEventRouter.cpp" />
@@ -239,6 +243,9 @@
     <ClCompile Include="third_party\spdlog\src\stdout_sinks.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="src\desktop\platform\DesktopFeatures.h" />
+    <ClInclude Include="src\runtime\HistoryImportService.h" />
+    <ClInclude Include="src\infra\NativePath.h" />
     <ClInclude Include="src\desktop\platform\DesktopPlatform.h" />
     <ClInclude Include="src\desktop\app\DesktopRuntimeState.h" />
     <ClInclude Include="src\domain\ModVersion.h" />

@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "RuntimeRetentionService.h"
 
 #include "ChainSafeRetention.h"
@@ -14,8 +15,8 @@
 using namespace std;
 
 namespace {
-bool IsManagedArchive(const Config& config, const filesystem::path& directory,
- const filesystem::path& archive, const vector<HistoryEntry>& history) {
+bool IsManagedArchive(const Config& config, const NativeFs::path& directory,
+ const NativeFs::path& archive, const vector<HistoryEntry>& history) {
  auto extension = archive.extension().wstring();
  transform(extension.begin(), extension.end(), extension.begin(), ::towlower);
  if (extension != L".7z" && extension != L".zip") return false;
@@ -32,7 +33,7 @@ bool IsManagedArchive(const Config& config, const filesystem::path& directory,
 
 RuntimeRetentionService::RuntimeRetentionService(
 	HistoryRepository& history,
-	filesystem::path historyFile,
+	NativeFs::path historyFile,
 	map<int, Config> configs,
 	AppPaths paths,
 	ArchiveRunner::ProcessExecutor processExecutor,
@@ -71,9 +72,9 @@ void RuntimeRetentionService::Enforce(
 	set<wstring> blocked;
 	for (;;) {
 		if (stopToken.stop_requested()) return;
-		vector<filesystem::directory_entry> archives;
+		vector<NativeFs::directory_entry> archives;
 		error_code error;
-		for (filesystem::directory_iterator iterator(storage.backupSubDir, error), end;
+		for (NativeFs::directory_iterator iterator(storage.backupSubDir, error), end;
 			!error && iterator != end; iterator.increment(error)) {
             if (!iterator->is_regular_file(error)) continue;
             const auto name = iterator->path().filename().wstring();
@@ -111,7 +112,7 @@ void RuntimeRetentionService::Enforce(
             if (overwrite) {
                 bool uncertain = false;
                 bool referenced = false;
-                for (const auto& item : filesystem::directory_iterator(storage.backupSubDir)) {
+                for (const auto& item : NativeFs::directory_iterator(storage.backupSubDir)) {
                     if (!item.is_regular_file()) continue;
                     if (!IsManagedArchive(config, storage.backupSubDir, item.path(), currentHistory)) continue;
                     FolderRewindFormat::ChangeRecord record;

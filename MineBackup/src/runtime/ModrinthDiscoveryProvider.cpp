@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ModrinthDiscoveryProvider.h"
 
 #include "LauncherDiscoveryUtils.h"
@@ -9,8 +10,8 @@
 namespace {
 
 // 解析新版 ModrinthApp 数据目录候选
-std::vector<std::filesystem::path> ResolveNewModrinthDataRoots() {
-	std::vector<std::filesystem::path> candidates;
+std::vector<NativeFs::path> ResolveNewModrinthDataRoots() {
+	std::vector<NativeFs::path> candidates;
 
 #ifdef _WIN32
 	if (auto appdata = LauncherDiscoveryUtils::ReadEnvironmentPath("APPDATA"); appdata.has_value()) {
@@ -34,8 +35,8 @@ std::vector<std::filesystem::path> ResolveNewModrinthDataRoots() {
 }
 
 // 解析旧版 com.modrinth.theseus 数据目录候选
-std::vector<std::filesystem::path> ResolveLegacyModrinthDataRoots() {
-	std::vector<std::filesystem::path> candidates;
+std::vector<NativeFs::path> ResolveLegacyModrinthDataRoots() {
+	std::vector<NativeFs::path> candidates;
 
 #ifdef _WIN32
 	if (auto appdata = LauncherDiscoveryUtils::ReadEnvironmentPath("APPDATA"); appdata.has_value()) {
@@ -66,7 +67,7 @@ std::vector<DiscoveryLocation> ModrinthDiscoveryProvider::DiscoverLocations(
 	std::vector<DiscoveryLocation> locations;
 	if (stopToken.stop_requested()) return locations;
 
-	std::vector<std::filesystem::path> activeProfilesDirs;
+	std::vector<NativeFs::path> activeProfilesDirs;
 	bool foundNewProfiles = false;
 	std::set<std::wstring> seenProfilesDirs;
 
@@ -79,7 +80,7 @@ std::vector<DiscoveryLocation> ModrinthDiscoveryProvider::DiscoverLocations(
 		if (!seenProfilesDirs.insert(key).second) continue;
 
 		std::error_code ec;
-		const bool exists = std::filesystem::exists(profilesDir, ec);
+		const bool exists = NativeFs::exists(profilesDir, ec);
 		if (ec) {
 			context.reportDiagnostic({
 				"modrinth_profiles_unreadable", Id(), profilesDir, ec});
@@ -111,7 +112,7 @@ std::vector<DiscoveryLocation> ModrinthDiscoveryProvider::DiscoverLocations(
 			if (!seenProfilesDirs.insert(key).second) continue;
 
 			std::error_code ec;
-			const bool exists = std::filesystem::exists(profilesDir, ec);
+			const bool exists = NativeFs::exists(profilesDir, ec);
 			if (ec) {
 				context.reportDiagnostic({
 					"modrinth_profiles_unreadable", Id(), profilesDir, ec});

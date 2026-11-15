@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "SettingsUIPrivate.h"
 #include "AppearanceRuntime.h"
 #include "HistoryManager.h"
@@ -69,7 +70,7 @@ static wstring GetChineseFontPath() {
 		L"C:\\Windows\\Fonts\\simhei.ttf"
 	};
 	for (const auto& cand : candidates) {
-		if (filesystem::exists(cand)) return cand;
+		if (NativeFs::exists(cand)) return cand;
 	}
 #elif defined(__APPLE__)
 	const wstring candidates[] = {
@@ -78,7 +79,7 @@ static wstring GetChineseFontPath() {
 		L"/System/Library/Fonts/STHeiti Medium.ttc"
 	};
 	for (const auto& cand : candidates) {
-		if (filesystem::exists(cand)) return cand;
+		if (NativeFs::exists(cand)) return cand;
 	}
 #else
 	const wstring candidates[] = {
@@ -86,7 +87,7 @@ static wstring GetChineseFontPath() {
 		L"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"
 	};
 	for (const auto& cand : candidates) {
-		if (filesystem::exists(cand)) return cand;
+		if (NativeFs::exists(cand)) return cand;
 	}
 #endif
 	return L"";
@@ -142,7 +143,7 @@ void DrawAppearanceSettings(Config& cfg) {
 	SetStandardControlWidth();
 	if (ImGui::Combo("##Theme", &AppearanceState().theme, theme_names, IM_ARRAYSIZE(theme_names))) {
 		const auto customThemePath = GetAppPaths().configRoot / L"custom_theme.json";
-		if (AppearanceState().theme == static_cast<int>(ThemeId::Custom) && !filesystem::exists(customThemePath)) {
+		if (AppearanceState().theme == static_cast<int>(ThemeId::Custom) && !NativeFs::exists(customThemePath)) {
 			ImGuiTheme::WriteDefaultCustomTheme(customThemePath, AppearanceState().userScale);
 			ApplyTheme();
 			(void)GetDesktopServices()->BeginOpenFolder(customThemePath);
@@ -212,7 +213,7 @@ void DrawAppearanceSettings(Config& cfg) {
 	if (AppearanceState().theme == static_cast<int>(ThemeId::Custom)) {
 		const auto customThemePath = GetAppPaths().configRoot / L"custom_theme.json";
 		if (ImGui::Button(L("CUSTOM_THEME_OPEN"))) {
-			if (!filesystem::exists(customThemePath)) {
+			if (!NativeFs::exists(customThemePath)) {
 				ImGuiTheme::WriteDefaultCustomTheme(customThemePath, AppearanceState().userScale);
 			}
 			(void)GetDesktopServices()->BeginOpenFolder(customThemePath);
@@ -241,12 +242,11 @@ void DrawAppearanceSettings(Config& cfg) {
 	ImGui::Spacing();
 
 	ImGui::Text("%s", L("FONT_SETTINGS"));
-	char Fonts[256];
-	strncpy_s(Fonts, wstring_to_utf8(AppearanceState().fontPath).c_str(), sizeof(Fonts));
+	auto Fonts=MakePathInputBuffer(AppearanceState().fontPath);
 	const bool fontBrowseInline = ImGui::GetContentRegionAvail().x >= GetUiMetrics().Em(27.0f);
 	SetStandardControlWidth();
-	if (ImGui::InputText("##fontPathValue", Fonts, 256)) {
-		AppearanceState().fontPath = utf8_to_wstring(Fonts);
+	if (ImGui::InputText("##fontPathValue", Fonts.data(), Fonts.size())) {
+		AppearanceState().fontPath = utf8_to_wstring(Fonts.data());
 		UiState().restartRequired = true;
 		UiState().restartBannerDismissed = false;
 	}
@@ -291,13 +291,12 @@ void DrawCloudSyncSettings(Config& cfg) {
 	BeginUiCard("##CloudTools");
 	ImGui::Checkbox(L("ENABLE_CLOUD_SYNC"), &cfg.cloudSyncEnabled);
 
-	char rclonePathBuf[260];
-	strncpy_s(rclonePathBuf, wstring_to_utf8(cfg.rclonePath).c_str(), sizeof(rclonePathBuf));
+	auto rclonePathBuf=MakePathInputBuffer(cfg.rclonePath);
 	ImGui::Text("%s", L("RCLONE_PATH_LABEL"));
 	const bool rcloneBrowseInline = ImGui::GetContentRegionAvail().x >= GetUiMetrics().Em(28.0f);
 	SetStandardControlWidth();
-	if (ImGui::InputText("##RclonePath", rclonePathBuf, sizeof(rclonePathBuf))) {
-		cfg.rclonePath = utf8_to_wstring(rclonePathBuf);
+	if (ImGui::InputText("##RclonePath", rclonePathBuf.data(), rclonePathBuf.size())) {
+		cfg.rclonePath = utf8_to_wstring(rclonePathBuf.data());
 	}
 	if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("TIP_RCLONE_PATH"));
 	if (rcloneBrowseInline) ImGui::SameLine();
@@ -305,7 +304,7 @@ void DrawCloudSyncSettings(Config& cfg) {
 		wstring selected = GetDesktopServices()->SelectFile().path.wstring();
 		if (!selected.empty()) {
 			cfg.rclonePath = selected;
-			strncpy_s(rclonePathBuf, wstring_to_utf8(cfg.rclonePath).c_str(), sizeof(rclonePathBuf));
+
 		}
 	}
 
@@ -351,29 +350,27 @@ void DrawCloudSyncSettings(Config& cfg) {
 		ImGui::PopStyleColor();
 	}
 
-	char remotePathBuf[260];
-	strncpy_s(remotePathBuf, wstring_to_utf8(cfg.rcloneRemotePath).c_str(), sizeof(remotePathBuf));
+	auto remotePathBuf=MakePathInputBuffer(cfg.rcloneRemotePath);
 	ImGui::Text("%s", L("RCLONE_REMOTE_PATH_LABEL"));
 	SetStandardControlWidth();
-	if (ImGui::InputText("##RemotePath", remotePathBuf, sizeof(remotePathBuf))) {
-		cfg.rcloneRemotePath = utf8_to_wstring(remotePathBuf);
+	if (ImGui::InputText("##RemotePath", remotePathBuf.data(), remotePathBuf.size())) {
+		cfg.rcloneRemotePath = utf8_to_wstring(remotePathBuf.data());
 	}
 	if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("TIP_RCLONE_REMOTE_PATH"));
 
-	char workDirBuf[260];
-	strncpy_s(workDirBuf, wstring_to_utf8(cfg.cloudWorkingDirectory).c_str(), sizeof(workDirBuf));
+	auto workDirBuf=MakePathInputBuffer(cfg.cloudWorkingDirectory);
 	ImGui::Text("%s", L("CLOUD_WORKDIR_LABEL"));
 	const bool workDirBrowseInline = ImGui::GetContentRegionAvail().x >= GetUiMetrics().Em(25.0f);
 	SetStandardControlWidth();
-	if (ImGui::InputText("##CloudWorkDir", workDirBuf, sizeof(workDirBuf))) {
-		cfg.cloudWorkingDirectory = utf8_to_wstring(workDirBuf);
+	if (ImGui::InputText("##CloudWorkDir", workDirBuf.data(), workDirBuf.size())) {
+		cfg.cloudWorkingDirectory = utf8_to_wstring(workDirBuf.data());
 	}
 	if (workDirBrowseInline) ImGui::SameLine();
 	if (ImGui::Button(L("BUTTON_SELECT_FOLDER"))) {
 		wstring selected = GetDesktopServices()->SelectFolder().path.wstring();
 		if (!selected.empty()) {
 			cfg.cloudWorkingDirectory = selected;
-			strncpy_s(workDirBuf, wstring_to_utf8(cfg.cloudWorkingDirectory).c_str(), sizeof(workDirBuf));
+
 		}
 	}
 	EndUiCard();

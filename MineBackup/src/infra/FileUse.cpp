@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "FileUse.h"
 
 #include <system_error>
@@ -10,15 +11,15 @@
 #include <unistd.h>
 #endif
 
-FileUseResult ProbeFileUse(const std::filesystem::path& path) {
+FileUseResult ProbeFileUse(const NativeFs::path& path) {
     std::error_code error;
-    const auto status = std::filesystem::symlink_status(path, error);
+    const auto status = NativeFs::symlink_status(path, error);
     if (error == std::errc::no_such_file_or_directory
-        || (!error && !std::filesystem::exists(status))) return {};
-    if (error || !std::filesystem::is_regular_file(status))
+        || (!error && !NativeFs::exists(status))) return {};
+    if (error || !NativeFs::is_regular_file(status))
         return {FileUseState::Unknown, path, error.value(), "Could not inspect a regular lock file."};
 #ifdef _WIN32
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr,
+    HANDLE file = CreateFileW(NativePath::Io(path).c_str(), GENERIC_READ, 0, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         const DWORD code = GetLastError();

@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "CloudHistoryAnalysis.h"
 
 #include "FolderRewindFormat.h"
@@ -14,7 +15,7 @@ using namespace std;
 
 namespace {
 	wstring NormalizeWorldPathKey(const wstring& input) {
-		wstring key = filesystem::path(input).lexically_normal().wstring();
+		wstring key = NativeFs::path(input).lexically_normal().wstring();
 #ifdef _WIN32
 		for (wchar_t& ch : key) {
 			if (ch == L'/') ch = L'\\';
@@ -76,7 +77,7 @@ CloudHistoryAnalysisResult AnalyzeRemoteHistory(
 	for (int i = 0; i < static_cast<int>(config.worlds.size()); ++i) {
 		worldNameMap[config.worlds[i].first].push_back(i);
 		worldPathMap[NormalizeWorldPathKey(
-			(filesystem::path(config.saveRoot) / config.worlds[i].first).wstring())].push_back(i);
+			(NativeFs::path(config.saveRoot) / config.worlds[i].first).wstring())].push_back(i);
 	}
 
 	for (HistoryEntry remoteEntry : remoteHistory) {
@@ -108,7 +109,7 @@ CloudHistoryAnalysisResult AnalyzeRemoteHistory(
 		const int worldIndex = matches.front();
 		remoteEntry.worldName = config.worlds[worldIndex].first;
 		remoteEntry.worldPath =
-			(filesystem::path(config.saveRoot) / config.worlds[worldIndex].first).wstring();
+			(NativeFs::path(config.saveRoot) / config.worlds[worldIndex].first).wstring();
 		++analysis.matchedEntries;
 		if (!AlreadyExists(localHistory, remoteEntry)) ++analysis.importableEntries;
 		analysis.mappedItems.push_back(std::move(remoteEntry));

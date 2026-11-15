@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "PlayerDataPreservation.h"
 
 #include "ArchiveRunner.h"
@@ -20,7 +21,7 @@
 
 namespace PlayerDataPreservation {
 namespace {
-namespace fs = std::filesystem;
+namespace fs = NativeFs;
 using Bytes = std::string;
 Bytes Utf8Path(const fs::path& path) {
     const auto value = path.generic_u8string();
@@ -233,7 +234,7 @@ void RejectLink(const fs::path& path) {
     const auto status = fs::symlink_status(path);
     if (fs::is_symlink(status)) Fail("Player preservation refuses symlinks.");
 #ifdef _WIN32
-    const auto attributes = GetFileAttributesW(path.c_str());
+    const auto attributes = GetFileAttributesW(NativePath::Io(path).c_str());
     if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
         Fail("Player preservation refuses reparse points.");
 #endif
@@ -266,7 +267,7 @@ Bytes ReadBounded(const fs::path& path, std::size_t maximum = MaximumFileBytes) 
     if (!fs::is_regular_file(path)) Fail("NBT source is not a regular file.");
     const auto size = fs::file_size(path);
     if (size > maximum) Fail("Player preservation input exceeds the file limit.");
-    std::ifstream input(path, std::ios::binary); if (!input) Fail("Cannot read player preservation input.");
+    NativeFs::ifstream input(path, std::ios::binary); if (!input) Fail("Cannot read player preservation input.");
     Bytes result(static_cast<std::size_t>(size), '\0');
     if (!input.read(result.data(), static_cast<std::streamsize>(result.size())) || input.peek() != std::char_traits<char>::eof())
         Fail("Player preservation input changed or could not be read completely.");
@@ -408,7 +409,7 @@ public:
             fs::permissions(temporary_, fs::perms::owner_all, fs::perm_options::replace);
         }
         const auto input = temporary_ / "player.nbt";
-        { std::ofstream output(input, std::ios::binary | std::ios::trunc);
+        { NativeFs::ofstream output(input, std::ios::binary | std::ios::trunc);
           if (!output.write(bytes.data(), static_cast<std::streamsize>(bytes.size())) || !(output.close(), output))
               Fail("Cannot write NBT compression staging input."); }
         const auto result = runner_.Execute({L"a", L"-tgzip", L"-so", L"-an", L"--", input.wstring()}, {}, lowPriority_,
@@ -551,7 +552,7 @@ bool ApplyToStaging(const std::vector<Proposal>& proposals, const fs::path& stag
         for (const auto& proposal : proposals) {
             CheckCancelled(stopToken); CheckDestination(stagingRoot, proposal.relativePath);
             const auto destination = stagingRoot / proposal.relativePath; fs::create_directories(destination.parent_path());
-            std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+            NativeFs::ofstream output(destination, std::ios::binary | std::ios::trunc);
             if (!output.write(proposal.content.data(), static_cast<std::streamsize>(proposal.content.size())) || !(output.close(), output))
                 Fail("Cannot write preserved player NBT into the staging tree.");
         }

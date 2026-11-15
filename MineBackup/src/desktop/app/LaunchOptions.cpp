@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "LaunchOptions.h"
 
 #include <stdexcept>
@@ -25,7 +26,7 @@ bool ParseLaunchOptions(const vector<wstring>& arguments, LaunchOptions& options
         wstring value;
         if (argument == L"--data-dir") {
             if (!ReadValue(arguments, index, L"--data-dir", value, error)) return false;
-            options.dataDirectory = filesystem::path(value);
+            options.dataDirectory = NativeFs::path(value);
         }
         else if (argument == L"--autostart") options.autostart = true;
         else if (argument == L"--restart-channel") {

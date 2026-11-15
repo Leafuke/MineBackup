@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "LegacyServiceCleanup.h"
 
 #include "LegacyServicePolicy.h"
@@ -50,9 +51,9 @@ wstring WindowsErrorMessage(DWORD code) {
 	return message;
 }
 
-bool IsLegacyMineBackupExecutable(const filesystem::path& executable) {
+bool IsLegacyMineBackupExecutable(const NativeFs::path& executable) {
 	error_code error;
-	if (!filesystem::is_regular_file(executable, error)) return false;
+	if (!NativeFs::is_regular_file(executable, error)) return false;
 	HMODULE module = LoadLibraryExW(executable.c_str(), nullptr,
 		LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
 	if (!module) return false;

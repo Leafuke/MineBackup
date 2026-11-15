@@ -8,7 +8,7 @@
 #include "DesktopServices.h"
 enum class WindowsPathDialog { File, Folder, Save };
 DesktopPathResult SelectWindowsPathDialog(WindowsPathDialog kind,
-    const std::wstring& defaultFileName = L"", HWND owner = nullptr);
+    const std::wstring& defaultFileName = L"", HWND owner = nullptr, const SaveFileOptions* options = nullptr);
 std::wstring SelectFileDialog();
 std::wstring SelectFolderDialog();
 std::wstring SelectSaveFileDialog(const std::wstring& defaultFileName = L"", const std::wstring& filter = L"");

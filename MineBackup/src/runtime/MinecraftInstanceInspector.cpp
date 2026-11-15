@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "MinecraftInstanceInspector.h"
 
 #include "FolderRewindFormat.h"
@@ -13,9 +14,9 @@
 
 namespace {
 
-using std::filesystem::path;
-using std::filesystem::directory_iterator;
-using std::filesystem::directory_options;
+using NativeFs::path;
+using NativeFs::directory_iterator;
+using NativeFs::directory_options;
 
 constexpr std::size_t kMaximumLevelNameBytes = 64u * 1024u;
 
@@ -67,13 +68,13 @@ void AddDiagnostic(
 
 bool IsDirectory(const path& candidate, std::error_code& error) {
 	error.clear();
-	const bool directory = std::filesystem::is_directory(candidate, error);
+	const bool directory = NativeFs::is_directory(candidate, error);
 	return directory && !error;
 }
 
 bool IsRegularFile(const path& candidate, std::error_code& error) {
 	error.clear();
-	const bool regular = std::filesystem::is_regular_file(candidate, error);
+	const bool regular = NativeFs::is_regular_file(candidate, error);
 	return regular && !error;
 }
 
@@ -92,7 +93,7 @@ bool ValidateRoot(
 	}
 
 	std::error_code error;
-	const bool exists = std::filesystem::exists(root, error);
+	const bool exists = NativeFs::exists(root, error);
 	if (error) {
 		AddDiagnostic(result, location, "location_unreadable", root, error);
 		return false;
@@ -187,7 +188,7 @@ std::wstring ReadBedrockDisplayName(
 	if (stopToken.stop_requested()) return fallback;
 	const path levelNamePath = worldPath / L"levelname.txt";
 	std::error_code statusError;
-	const bool exists = std::filesystem::exists(levelNamePath, statusError);
+	const bool exists = NativeFs::exists(levelNamePath, statusError);
 	if (statusError) {
 		AddDiagnostic(result, location, "bedrock_levelname_unreadable", levelNamePath, statusError);
 		return fallback;
@@ -199,13 +200,13 @@ std::wstring ReadBedrockDisplayName(
 		}
 		return fallback;
 	}
-	const auto size = std::filesystem::file_size(levelNamePath, statusError);
+	const auto size = NativeFs::file_size(levelNamePath, statusError);
 	if (statusError || size > kMaximumLevelNameBytes) {
 		AddDiagnostic(result, location, "bedrock_levelname_invalid", levelNamePath, statusError);
 		return fallback;
 	}
 
-	std::ifstream input(levelNamePath, std::ios::binary);
+	NativeFs::ifstream input(levelNamePath, std::ios::binary);
 	if (!input) {
 		AddDiagnostic(result, location, "bedrock_levelname_unreadable", levelNamePath);
 		return fallback;
@@ -339,7 +340,7 @@ void InspectJavaRoot(
 
 	const path versionsRoot = root / L"versions";
 	std::error_code versionsError;
-	const bool versionsExists = std::filesystem::exists(versionsRoot, versionsError);
+	const bool versionsExists = NativeFs::exists(versionsRoot, versionsError);
 	if (versionsError) {
 		AddDiagnostic(result, location, "java_versions_unreadable", versionsRoot, versionsError);
 		return;
@@ -423,7 +424,7 @@ void InspectManual(
 	}
 
 	std::error_code statusError;
-	const bool hasJavaSaves = std::filesystem::is_directory(root / L"saves", statusError)
+	const bool hasJavaSaves = NativeFs::is_directory(root / L"saves", statusError)
 		&& !statusError;
 	if (statusError) {
 		AddDiagnostic(result, location, "manual_structure_unreadable", root / L"saves", statusError);
@@ -438,7 +439,7 @@ void InspectManual(
 		InspectJavaRoot(location, result, root, stopToken);
 		return;
 	}
-	const bool hasVersions = std::filesystem::is_directory(root / L"versions", statusError)
+	const bool hasVersions = NativeFs::is_directory(root / L"versions", statusError)
 		&& !statusError;
 	if (statusError) {
 		AddDiagnostic(result, location, "manual_structure_unreadable", root / L"versions", statusError);

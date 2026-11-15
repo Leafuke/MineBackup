@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "SingleInstanceService.h"
 
 #include "json.hpp"
@@ -106,12 +107,12 @@ wstring EndpointToken(const wstring& identity) {
 }
 
 #ifndef _WIN32
-filesystem::path UserSocketDirectory(wstring& error) {
+NativeFs::path UserSocketDirectory(wstring& error) {
 	const uid_t userId = ::geteuid();
-	const filesystem::path directory = filesystem::path("/tmp")
+	const NativeFs::path directory = NativeFs::path("/tmp")
 		/ ("minebackup-" + to_string(static_cast<uintmax_t>(userId)));
 	error_code fileError;
-	filesystem::create_directory(directory, fileError);
+	NativeFs::create_directory(directory, fileError);
 	if (fileError && fileError != errc::file_exists) {
 		error = L"Could not create the current-user instance socket directory.";
 		return {};
@@ -511,7 +512,7 @@ struct SingleInstanceService::Impl {
 #else
 	int lockDescriptor = -1;
 	int socketDescriptor = -1;
-	filesystem::path socketPath;
+	NativeFs::path socketPath;
 	map<uint64_t, int> clients;
 #endif
 };
@@ -571,7 +572,7 @@ HANDLE ConnectClientPipe(
 			return INVALID_HANDLE_VALUE;
 		}
 		HANDLE client = CreateFileW(
-			pipeName.c_str(), access, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+			NativePath::Io(pipeName).c_str(), access, 0, nullptr, OPEN_EXISTING, 0, nullptr);
 		if (client != INVALID_HANDLE_VALUE) return client;
 		const DWORD code = GetLastError();
 		if (code != ERROR_PIPE_BUSY && code != ERROR_FILE_NOT_FOUND) {
@@ -608,14 +609,14 @@ SingleInstanceService::~SingleInstanceService() {
 		::flock(impl_->lockDescriptor, LOCK_UN);
 		::close(impl_->lockDescriptor);
 		error_code ignored;
-		filesystem::remove(impl_->socketPath, ignored);
+		NativeFs::remove(impl_->socketPath, ignored);
 	}
 #endif
 }
 
 InstanceAcquireResult SingleInstanceService::Acquire(
 	const wstring& profileIdentity,
-	const filesystem::path& runtimeRoot,
+	const NativeFs::path& runtimeRoot,
 	wstring& error) {
 	error.clear();
 	if (profileIdentity.empty()) {
@@ -649,7 +650,7 @@ InstanceAcquireResult SingleInstanceService::Acquire(
 	}
 #else
 	error_code fileError;
-	filesystem::create_directories(runtimeRoot, fileError);
+	NativeFs::create_directories(runtimeRoot, fileError);
 	if (fileError) {
 		error = L"Could not create the instance runtime directory.";
 		return InstanceAcquireResult::Failed;
@@ -674,7 +675,7 @@ InstanceAcquireResult SingleInstanceService::Acquire(
 		return errno == EWOULDBLOCK
 			? InstanceAcquireResult::AlreadyRunning : InstanceAcquireResult::Failed;
 	}
-	filesystem::remove(impl_->socketPath, fileError);
+	NativeFs::remove(impl_->socketPath, fileError);
 	impl_->socketDescriptor = ::socket(AF_UNIX, SOCK_STREAM, 0);
 	if (impl_->socketDescriptor < 0) {
 		error = L"Could not create the profile instance socket.";

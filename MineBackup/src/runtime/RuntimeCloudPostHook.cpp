@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "RuntimeCloudPostHook.h"
 
 #include "AtomicFileWriter.h"
@@ -16,17 +17,17 @@ namespace {
 
 class TemporaryCloudFiles {
 public:
-	explicit TemporaryCloudFiles(filesystem::path root)
+	explicit TemporaryCloudFiles(NativeFs::path root)
 		: root_(std::move(root)) {
 	}
 	~TemporaryCloudFiles() {
 		error_code ignored;
-		filesystem::remove_all(root_, ignored);
+		NativeFs::remove_all(root_, ignored);
 	}
-	const filesystem::path& Root() const { return root_; }
+	const NativeFs::path& Root() const { return root_; }
 
 private:
-	filesystem::path root_;
+	NativeFs::path root_;
 };
 
 CloudPostResult Failed(string eventId, string detail) {
@@ -39,11 +40,11 @@ CloudPostResult Failed(string eventId, string detail) {
 
 bool RunCopy(
 	const RcloneClient& client,
-	const filesystem::path& source,
+	const NativeFs::path& source,
 	const wstring& destination,
 	CloudPostResult& result,
 	string eventId) {
-	if (!filesystem::is_regular_file(source)) {
+	if (!NativeFs::is_regular_file(source)) {
 		result = Failed(std::move(eventId),
 			"Required cloud input does not exist: " + wstring_to_utf8(source.wstring()));
 		return false;
@@ -110,7 +111,7 @@ CloudPostResult SynchronousRcloneCloudPostHook::Run(
 	}
 	CloudPostResult result;
 	if (config.cloudSyncMode == static_cast<int>(CloudSyncMode::HistoryAndBackups)) {
-		const filesystem::path archive = storage.backupSubDir / historyEntry.backupFile;
+		const NativeFs::path archive = storage.backupSubDir / historyEntry.backupFile;
 		if (!RunCopy(
 				client,
 				archive,
@@ -120,14 +121,14 @@ CloudPostResult SynchronousRcloneCloudPostHook::Run(
 				"cloud.archive.upload_failed")) return result;
 	}
 
-	const filesystem::path metadataState = storage.statePath;
-	const filesystem::path metadataRecord =
+	const NativeFs::path metadataState = storage.statePath;
+	const NativeFs::path metadataRecord =
 		storage.recordsDir / (historyEntry.backupFile + L".json");
-	if (filesystem::is_regular_file(metadataState)
+	if (NativeFs::is_regular_file(metadataState)
 		&& !RunCopy(client, metadataState,
 			FolderRewindFormat::BuildMetadataStateRemotePath(config, storage.folderName),
 			result, "cloud.metadata.state_upload_failed")) return result;
-	if (filesystem::is_regular_file(metadataRecord)
+	if (NativeFs::is_regular_file(metadataRecord)
 		&& !RunCopy(client, metadataRecord,
 			FolderRewindFormat::BuildMetadataRecordRemotePath(
 				config, storage.folderName, historyEntry.backupFile),
@@ -185,11 +186,11 @@ CloudPostResult SynchronousRcloneCloudPostHook::Run(
 			configEntries.assign(found->second->begin(), found->second->end());
 		}
 
-		const filesystem::path tempRoot = paths_.runtimeRoot /
+		const NativeFs::path tempRoot = paths_.runtimeRoot /
 			(L"MineBackup_CloudPost_" + FolderRewindFormat::GenerateGuidString());
 		TemporaryCloudFiles cleanup(tempRoot);
-		const filesystem::path historyFile = tempRoot / L"history.json";
-		const filesystem::path manifestFile = tempRoot / L"active-history.json";
+		const NativeFs::path historyFile = tempRoot / L"history.json";
+		const NativeFs::path manifestFile = tempRoot / L"active-history.json";
 		const AtomicFileWriter::WriteOptions writeOptions{false, true};
 		if (!AtomicFileWriter::WriteText(historyFile, historyJson.dump(2), writeOptions).success
 			|| !AtomicFileWriter::WriteText(

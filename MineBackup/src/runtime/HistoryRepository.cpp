@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "HistoryRepository.h"
 #include "FolderRewindFormat.h"
 #include "WorldIdentity.h"
@@ -27,7 +28,7 @@ HistoryRepository::EntriesView HistoryRepository::EntriesForConfig(
 }
 
 bool HistoryRepository::Load(
-    const filesystem::path& path,
+    const NativeFs::path& path,
     const map<int, Config>& configs) {
     unique_lock operation(ArchiveMutationMutex(), try_to_lock);
     if (!operation.owns_lock()) return false;
@@ -43,7 +44,7 @@ bool HistoryRepository::Load(
 
 bool HistoryRepository::ReplaceAll(
     FolderRewindHistoryStore::HistoryByConfigId history,
-    const filesystem::path& path,
+    const NativeFs::path& path,
     const map<int, Config>& configs,
     bool persist) {
     unique_lock operation(ArchiveMutationMutex(), try_to_lock);
@@ -58,8 +59,22 @@ bool HistoryRepository::ReplaceAll(
     return true;
 }
 
+HistoryMutationResult HistoryRepository::ReplaceAllChecked(
+    FolderRewindHistoryStore::HistoryByConfigId history,uint64_t revision,
+    const NativeFs::path& path,const map<int,Config>& configs) {
+    unique_lock operation(ArchiveMutationMutex(),try_to_lock);
+    if(!operation.owns_lock()) return {false,false,false};
+    lock_guard lock(mutex_);
+    if(snapshot_->revision!=revision) return {false,false,false};
+    auto next=MakeSnapshot(std::move(history),revision+1);
+    const auto write=writer_(path,FolderRewindHistoryStore::SerializeHistoryFileByConfigId(configs,Flatten(*next)));
+    if(!write.WasReplaced()) return {true,false,false};
+    snapshot_=std::move(next);
+    return {true,write.IsDurable(),true};
+}
+
 bool HistoryRepository::Save(
-    const filesystem::path& path,
+    const NativeFs::path& path,
     const map<int, Config>& configs) const {
     lock_guard<mutex> lock(mutex_);
     return FolderRewindHistoryStore::SaveHistoryFileByConfigId(
@@ -68,7 +83,7 @@ bool HistoryRepository::Save(
 
 HistoryMutationResult HistoryRepository::Mutate(
     const wstring& configId,
-    const filesystem::path& path,
+    const NativeFs::path& path,
     const map<int, Config>& configs,
     bool persist,
     const Mutator& mutator) {
@@ -149,7 +164,7 @@ ImportanceResult HistoryRepository::QueryImportance(const Config& config,
     }
     error_code error;
     const auto archive = storage.backupSubDir / file;
-    if (!filesystem::is_regular_file(filesystem::symlink_status(archive, error)) || error) {
+    if (!NativeFs::is_regular_file(NativeFs::symlink_status(archive, error)) || error) {
         result.error = "The exact local archive is missing or unsafe."; return result;
     }
     result.success = true;
@@ -159,7 +174,7 @@ ImportanceResult HistoryRepository::QueryImportance(const Config& config,
 }
 
 ImportanceResult HistoryRepository::SetImportance(const Config& config, const wstring& world,
-    const wstring& file, bool important, const filesystem::path& historyFile,
+    const wstring& file, bool important, const NativeFs::path& historyFile,
     const map<int, Config>& configs) {
     unique_lock operation(ArchiveMutationMutex(), try_to_lock);
     if (!operation.owns_lock()) {
@@ -185,7 +200,7 @@ ImportanceResult HistoryRepository::QueryImportance(const Config& config, const 
         return result;
     }
     FolderRewindFormat::StoragePaths storage;
-    if (selected.worldPath.empty() || !filesystem::path(selected.worldPath).is_absolute()
+    if (selected.worldPath.empty() || !NativeFs::path(selected.worldPath).is_absolute()
         || !FolderRewindFormat::TryResolveStoragePaths(config.backupPath, selected.worldName, selected.worldPath, storage)) {
         result.error = "Auxiliary backup requires a recorded source and storage identity."; return result;
     }
@@ -209,7 +224,7 @@ ImportanceResult HistoryRepository::QueryImportance(const Config& config, const 
     }
     if (!result.entry) { result.error = "Backup history entry was not found."; return result; }
     error_code error;
-    if (!filesystem::is_regular_file(filesystem::symlink_status(storage.backupSubDir / selected.backupFile, error)) || error) {
+    if (!NativeFs::is_regular_file(NativeFs::symlink_status(storage.backupSubDir / selected.backupFile, error)) || error) {
         result.error = "The exact local archive is missing or unsafe."; return result;
     }
     result.success = true;
@@ -219,7 +234,7 @@ ImportanceResult HistoryRepository::QueryImportance(const Config& config, const 
 }
 
 ImportanceResult HistoryRepository::SetImportance(const Config& config, const HistoryEntry& selected,
-    bool important, const filesystem::path& historyFile, const map<int, Config>& configs) {
+    bool important, const NativeFs::path& historyFile, const map<int, Config>& configs) {
     unique_lock operation(ArchiveMutationMutex(), try_to_lock);
     if (!operation.owns_lock()) {
         ImportanceResult busy; busy.error = "Archive operation is busy."; return busy;
@@ -228,7 +243,7 @@ ImportanceResult HistoryRepository::SetImportance(const Config& config, const Hi
 }
 
 ImportanceResult HistoryRepository::PersistImportance(const Config& config, ImportanceResult result,
-    bool important, const filesystem::path& historyFile, const map<int, Config>& configs) {
+    bool important, const NativeFs::path& historyFile, const map<int, Config>& configs) {
     if (!result.success) return result;
     // Persist even an idempotent request, so an acknowledgement always confirms
     // the flag reached the same authoritative history file used after restart.

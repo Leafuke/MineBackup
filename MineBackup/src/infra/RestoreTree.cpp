@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "RestoreTree.h"
 #include "FolderRewindFormat.h"
 #include "text_to_text.h"
@@ -20,7 +21,7 @@
 #endif
 #endif
 
-namespace fs = std::filesystem;
+namespace fs = NativeFs;
 using namespace std;
 namespace RestoreTree {
 namespace {
@@ -36,7 +37,7 @@ void RejectLink(const fs::path& path) {
     if (error) throw system_error(error, "Could not inspect restore path");
     if (fs::is_symlink(status)) throw runtime_error("Restore paths cannot contain symbolic links.");
 #ifdef _WIN32
-    const auto attributes = GetFileAttributesW(path.c_str());
+    const auto attributes = GetFileAttributesW(NativePath::Io(path).c_str());
     if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
         throw runtime_error("Restore paths cannot contain reparse points.");
 #endif
@@ -73,7 +74,7 @@ bool Add(Inventory& tree, const ArchiveMember& member, string& error) {
 
 optional<ObjectIdentity> Identity(const fs::path& path) {
 #ifdef _WIN32
-    HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+    HANDLE handle = CreateFileW(NativePath::Io(path).c_str(), FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (handle == INVALID_HANDLE_VALUE) return nullopt;
@@ -95,18 +96,18 @@ bool CopyDirectoryProperties(const fs::path& source, const fs::path& target, str
         RejectLink(source); RejectLink(target);
 #ifdef _WIN32
         DWORD needed = 0;
-        GetFileSecurityW(source.c_str(), OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, nullptr, 0, &needed);
+        GetFileSecurityW(NativePath::Io(source).c_str(), OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, nullptr, 0, &needed);
         if (!needed) throw runtime_error("Could not read source directory security.");
         vector<unsigned char> security(needed);
-        if (!GetFileSecurityW(source.c_str(), OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+        if (!GetFileSecurityW(NativePath::Io(source).c_str(), OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 security.data(), needed, &needed)) throw runtime_error("Could not read source directory security.");
         PSID owner = nullptr; BOOL defaulted = FALSE;
         if (!GetSecurityDescriptorOwner(security.data(), &owner, &defaulted)) throw runtime_error("Could not inspect directory owner.");
         DWORD targetNeeded = 0;
-        GetFileSecurityW(target.c_str(), OWNER_SECURITY_INFORMATION, nullptr, 0, &targetNeeded);
+        GetFileSecurityW(NativePath::Io(target).c_str(), OWNER_SECURITY_INFORMATION, nullptr, 0, &targetNeeded);
         vector<unsigned char> targetSecurity(targetNeeded);
         PSID targetOwner = nullptr;
-        if (!targetNeeded || !GetFileSecurityW(target.c_str(), OWNER_SECURITY_INFORMATION,
+        if (!targetNeeded || !GetFileSecurityW(NativePath::Io(target).c_str(), OWNER_SECURITY_INFORMATION,
                 targetSecurity.data(), targetNeeded, &targetNeeded)
             || !GetSecurityDescriptorOwner(targetSecurity.data(), &targetOwner, &defaulted)
             || !EqualSid(owner, targetOwner)) throw runtime_error("Cannot preserve the restore directory owner.");
@@ -114,9 +115,9 @@ bool CopyDirectoryProperties(const fs::path& source, const fs::path& target, str
         if (!GetSecurityDescriptorControl(security.data(), &control, &revision)) throw runtime_error("Could not inspect directory access control.");
         const DWORD flags = DACL_SECURITY_INFORMATION
             | ((control & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
-        if (!SetFileSecurityW(target.c_str(), flags, security.data())) throw runtime_error("Could not preserve directory access control.");
+        if (!SetFileSecurityW(NativePath::Io(target).c_str(), flags, security.data())) throw runtime_error("Could not preserve directory access control.");
         struct CaseInformation { ULONG flags; } info{};
-        HANDLE sourceHandle = CreateFileW(source.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        HANDLE sourceHandle = CreateFileW(NativePath::Io(source).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         if (sourceHandle == INVALID_HANDLE_VALUE) throw runtime_error("Could not inspect directory name semantics.");
         const bool caseKnown = GetFileInformationByHandleEx(sourceHandle,
@@ -126,7 +127,7 @@ bool CopyDirectoryProperties(const fs::path& source, const fs::path& target, str
         if (!caseKnown && caseError != ERROR_INVALID_PARAMETER && caseError != ERROR_NOT_SUPPORTED
             && caseError != ERROR_INVALID_FUNCTION) throw runtime_error("Unknown directory name semantics.");
         if (caseKnown) {
-            HANDLE targetHandle = CreateFileW(target.c_str(), FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES,
+            HANDLE targetHandle = CreateFileW(NativePath::Io(target).c_str(), FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                 FILE_FLAG_BACKUP_SEMANTICS, nullptr);
             if (targetHandle == INVALID_HANDLE_VALUE) throw runtime_error("Could not preserve directory name semantics.");
@@ -192,9 +193,9 @@ class NameProjection {
     fs::path target_;
     map<ObjectIdentity, wstring> names_;
 public:
-    explicit NameProjection(const fs::path& target) : target_(target) {
+    explicit NameProjection(const fs::path& target, bool inTarget = false) : target_(target) {
         RejectLinkedAncestors(target);
-        fs::path parent = target.parent_path();
+        fs::path parent = inTarget ? target : target.parent_path();
         while (!parent.empty() && !fs::exists(parent)) parent = parent.parent_path();
         if (parent.empty() || !fs::is_directory(parent)) throw runtime_error("No target directory is available for name inspection.");
         probe_ = parent / (L".minebackup-name-probe-" + FolderRewindFormat::GenerateGuidString());
@@ -229,7 +230,7 @@ public:
             if (fs::is_directory(original) && !CopyDirectoryProperties(original, destination, error)) throw runtime_error(error);
         } else {
 #ifdef _WIN32
-            HANDLE file = CreateFileW(destination.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            HANDLE file = CreateFileW(NativePath::Io(destination).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (file == INVALID_HANDLE_VALUE) throw runtime_error("Target file name is ambiguous or unsupported: " + wstring_to_utf8(name));
             CloseHandle(file);
 #else
@@ -247,6 +248,57 @@ public:
     }
     void Finish() { fs::remove_all(probe_); probe_.clear(); }
 };
+}
+
+optional<bool> SameProspectivePath(const fs::path& left, const fs::path& right, string& error) {
+    error.clear();
+    try {
+        const auto a=fs::absolute(left).lexically_normal(), b=fs::absolute(right).lexically_normal();
+        if(a==b) return true;
+        if(fs::exists(a) && fs::exists(b)) return fs::equivalent(a,b);
+        auto relativeBelow=[](const fs::path& anchor, fs::path value)->optional<fs::path> {
+            fs::path suffix;
+            while(!value.empty()) {
+                if(fs::exists(value) && fs::equivalent(anchor,value)) return suffix;
+                auto parent=value.parent_path(); if(parent==value) break;
+                suffix=suffix.empty()?value.filename():value.filename()/suffix; value=parent;
+            }
+            return nullopt;
+        };
+        auto anchor=a.parent_path();
+        while(!anchor.empty()) {
+            if(fs::is_directory(anchor)) {
+                auto ra=relativeBelow(anchor,a), rb=relativeBelow(anchor,b);
+                if(ra && rb) {
+                    NameProjection projection(anchor,true); projection.Initialize();
+                    auto insert=[&](const fs::path& relative) {
+                        wstring resolved;
+                        for(const auto& part:relative) {
+                            if(part.empty()) continue;
+                            auto next=(fs::path(resolved)/part).generic_wstring();
+                            resolved=projection.Insert({next,true,0},true);
+                        }
+                        return resolved;
+                    };
+                    const auto an=insert(*ra), bn=insert(*rb);
+                    projection.Finish(); return an==bn;
+                }
+            }
+            auto parent=anchor.parent_path(); if(parent==anchor) break; anchor=parent;
+        }
+        // A common namespace anchor cannot exist on different volumes. The
+        // nearest existing ancestors identify the volumes of prospective paths.
+        auto nearest=[](fs::path value)->optional<ObjectIdentity> {
+            while(!value.empty()) {
+                if(auto identity=Identity(value))return identity;
+                const auto parent=value.parent_path();if(parent==value)break;value=parent;
+            }
+            return nullopt;
+        };
+        const auto va=nearest(a),vb=nearest(b);
+        if(va && vb && (*va)[0]!=(*vb)[0])return false;
+        error="Paths have no inspectable common directory."; return nullopt;
+    } catch(const exception& e) {error=e.what();return nullopt;}
 }
 
 bool Merge(Inventory& tree, const vector<ArchiveMember>& members, string& error, const fs::path& existingTarget, stop_token token) {

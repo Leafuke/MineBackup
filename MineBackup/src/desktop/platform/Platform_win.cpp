@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "FileUse.h"
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <dwmapi.h>
@@ -84,9 +85,9 @@ wstring GetDocumentsPath() {
 
 void SetFileAttributesWin(const wstring& path, bool isHidden) {
 	if(isHidden)
-		SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_HIDDEN);
+		SetFileAttributesW(NativePath::Io(path).c_str(), FILE_ATTRIBUTE_HIDDEN);
 	else
-		SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+		SetFileAttributesW(NativePath::Io(path).c_str(), FILE_ATTRIBUTE_NORMAL);
 }
 
 void ExecuteCmd(const string &cmd) {
@@ -230,7 +231,7 @@ bool ShowTrayNotification(const wstring& title, const wstring& message) {
 }
 
 bool IsFileLocked(const std::wstring& path) {
-    return !ProbeFileUse(std::filesystem::path(path)).IsFree();
+    return !ProbeFileUse(NativeFs::path(path)).IsFree();
 }
 
 
@@ -358,10 +359,10 @@ string GetRegistryValue(const string & keyPath, const string & valueName)
 
 wstring GetLastOpenTime(const wstring& worldPath) {
 	try {
-		auto ftime = filesystem::last_write_time(worldPath);
+		auto ftime = NativeFs::last_write_time(worldPath);
 		// 转换为 system_clock::time_point
 		auto sctp = chrono::time_point_cast<chrono::system_clock::duration>(
-			ftime - filesystem::file_time_type::clock::now()
+			ftime - NativeFs::file_time_type::clock::now()
 			+ chrono::system_clock::now()
 		);
 		time_t cftime = chrono::system_clock::to_time_t(sctp);
@@ -384,13 +385,13 @@ wstring GetLastOpenTime(const wstring& worldPath) {
 wstring GetLastBackupTime(const wstring& backupDir) {
 	time_t latest = 0;
 	try {
-		if (filesystem::exists(backupDir)) {
-			for (const auto& entry : filesystem::directory_iterator(backupDir)) {
+		if (NativeFs::exists(backupDir)) {
+			for (const auto& entry : NativeFs::directory_iterator(backupDir)) {
 				if (entry.is_regular_file()) {
 					auto ftime = entry.last_write_time();
 					// 转换为 system_clock::time_point
 					auto sctp = chrono::time_point_cast<chrono::system_clock::duration>(
-						ftime - filesystem::file_time_type::clock::now()
+						ftime - NativeFs::file_time_type::clock::now()
 						+ chrono::system_clock::now()
 					);
 					time_t cftime = chrono::system_clock::to_time_t(sctp);
@@ -432,7 +433,7 @@ DesktopPathResult DialogFailure(HRESULT status) {
 }
 
 DesktopPathResult SelectWindowsPathDialog(WindowsPathDialog kind,
-    const wstring& defaultFileName, HWND owner) {
+    const wstring& defaultFileName, HWND owner, const SaveFileOptions* options) {
     DialogObject<IFileDialog> dialog;
     HRESULT status = CoCreateInstance(kind == WindowsPathDialog::Save
         ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
@@ -446,6 +447,18 @@ DesktopPathResult SelectWindowsPathDialog(WindowsPathDialog kind,
     if (SUCCEEDED(status) && !defaultFileName.empty())
         status = dialog.value->SetFileName(defaultFileName.c_str());
     if (FAILED(status)) return DialogFailure(status);
+    vector<wstring> patterns; vector<COMDLG_FILTERSPEC> filters;
+    if(kind==WindowsPathDialog::Save && options) {
+        for(const auto& type:options->types) {
+            wstring pattern;for(const auto& ext:type.extensions) {if(!pattern.empty())pattern+=L";";pattern+=L"*."+ext;}patterns.push_back(pattern);
+        }
+        for(size_t i=0;i<patterns.size();++i) filters.push_back({options->types[i].label.c_str(),patterns[i].c_str()});
+        if(!filters.empty()) status=dialog.value->SetFileTypes(static_cast<UINT>(filters.size()),filters.data());
+        DialogObject<IFileSaveDialog> save;
+        if(SUCCEEDED(status)) status=dialog.value->QueryInterface(IID_PPV_ARGS(&save.value));
+        if(SUCCEEDED(status)) status=save.value->SetDefaultExtension(options->defaultExtension.c_str());
+        if(FAILED(status)) return DialogFailure(status);
+    }
     status = dialog.value->Show(owner);
     if (status == HRESULT_FROM_WIN32(ERROR_CANCELLED))
         return {CapabilityStatus::Ready(), {}, true};
@@ -457,7 +470,7 @@ DesktopPathResult SelectWindowsPathDialog(WindowsPathDialog kind,
     status = item.value->GetDisplayName(SIGDN_FILESYSPATH, &path);
     struct PathLifetime { PWSTR value; ~PathLifetime() { CoTaskMemFree(value); } } lifetime{path};
     if (FAILED(status) || !path) return DialogFailure(FAILED(status) ? status : E_UNEXPECTED);
-    return {CapabilityStatus::Ready(), filesystem::path(path), false};
+    return {CapabilityStatus::Ready(), NativeFs::path(path), false};
 }
 
 wstring SelectFileDialog() { return SelectWindowsPathDialog(WindowsPathDialog::File).path.wstring(); }

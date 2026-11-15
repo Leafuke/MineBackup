@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "DesktopUiSession.h"
 
 #include "AppearanceRuntime.h"
@@ -145,7 +146,7 @@ void LoadFonts(const DesktopUiSessionOptions& options, ImGuiRuntime& runtime) {
 	ImGuiIO& io = ImGui::GetIO();
 	static const ImWchar iconRanges[] = {ICON_MIN_FA, ICON_MAX_16_FA, 0};
 
-	if (!AppearanceState().fontPath.empty() && filesystem::exists(AppearanceState().fontPath)) {
+	if (!AppearanceState().fontPath.empty() && NativeFs::exists(AppearanceState().fontPath)) {
 		ImFontConfig config;
 		config.PixelSnapH = true;
 		if (options.iconFontAvailable) config.GlyphExcludeRanges = iconRanges;
