@@ -197,6 +197,9 @@
     <ClCompile Include="src\desktop\adapters\DesktopServices.cpp" />
     <ClCompile Include="src\infra\KnotLinkPackageManager.cpp" />
 	<ClCompile Include="src\infra\KnotLinkCommandDispatcher.cpp" />
+    <ClCompile Include="src\infra\InteropV3Protocol.cpp" />
+    <ClCompile Include="src\infra\InteropTargetGuard.cpp" />
+    <ClCompile Include="src\runtime\InteropReceipts.cpp" />
     <ClCompile Include="src\infra\KnotLinkProtocol.cpp" />
     <ClCompile Include="src\desktop\adapters\KnotLinkServerManager.cpp" />
     <ClCompile Include="src\desktop\adapters\KnotLinkService.cpp" />

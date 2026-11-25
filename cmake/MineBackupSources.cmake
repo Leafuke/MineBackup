@@ -22,6 +22,8 @@ set(MINEBACKUP_DATA_CORE_SOURCES
     ${MINEBACKUP_SRC_DIR}/infra/InterruptedTaskRecovery.cpp
     ${MINEBACKUP_SRC_DIR}/infra/KnotLinkCommandDispatcher.cpp
     ${MINEBACKUP_SRC_DIR}/infra/KnotLinkPackageManager.cpp
+    ${MINEBACKUP_SRC_DIR}/infra/InteropV3Protocol.cpp
+    ${MINEBACKUP_SRC_DIR}/infra/InteropTargetGuard.cpp
     ${MINEBACKUP_SRC_DIR}/infra/KnotLinkProtocol.cpp
     ${MINEBACKUP_SRC_DIR}/infra/KnownUserFolders.cpp
     ${MINEBACKUP_SRC_DIR}/infra/LegacyLocationDiscovery.cpp
@@ -75,6 +77,7 @@ set(MINEBACKUP_RUNTIME_SOURCES
     ${MINEBACKUP_SRC_DIR}/runtime/PrismLauncherDiscoveryProvider.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ProfileConfigCatalog.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ProfileConfigRepository.cpp
+    ${MINEBACKUP_SRC_DIR}/runtime/InteropReceipts.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ProfileKnotLinkCommands.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ProfileManifest.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ProfileRuntime.cpp

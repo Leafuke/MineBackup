@@ -400,7 +400,8 @@ if(BUILD_TESTING)
     if(MSVC)
         target_compile_options(minebackup_knotlink_protocol_tests PRIVATE /utf-8 /FS)
     endif()
-    add_test(NAME minebackup.knotlink_protocol COMMAND minebackup_knotlink_protocol_tests)
+    add_test(NAME minebackup.knotlink_protocol COMMAND minebackup_knotlink_protocol_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minecraft-interop-v3/wire.json")
 
     add_executable(minebackup_knotlink_sdk_tests tests/KnotLinkSdkTest.cpp)
     target_include_directories(minebackup_knotlink_sdk_tests PRIVATE

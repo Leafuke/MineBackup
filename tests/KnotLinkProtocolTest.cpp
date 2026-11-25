@@ -1,3 +1,4 @@
+#include "InteropV3Protocol.h"
 #include "KnotLinkProtocol.h"
 #include "json.hpp"
 
@@ -238,7 +239,25 @@ void TestCapabilities() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    using namespace minebackup::interop;
+    Check(argc == 2,"The pinned cross-language wire fixture is required");
+    if (argc == 2) {
+        auto fixture = ReadRecord(argv[1]);
+        for (const auto& message : fixture.at("messages")) {
+            auto bytes = Encode(message);
+            Check(bytes.find('&') == std::string::npos && Decode(bytes) == message,"Wire compatibility sample");
+        }
+        for (const auto& sample : fixture.at("strings")) {
+            Json logical = {{"value",sample}};
+            Check(Decode(Encode(logical)) == logical, "Unicode and delimiter round trip");
+        }
+        for (const auto& invalid : fixture.at("invalid")) {
+            bool rejected = false;
+            try { Decode(invalid.get<std::string>()); } catch (const Error&) { rejected = true; }
+            Check(rejected, "Malformed or duplicate-key sample rejected");
+        }
+    }
     TestEncoding();
     TestStrictParsing();
     TestMetadataAndFormatting();
