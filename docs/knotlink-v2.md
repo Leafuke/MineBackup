@@ -1,5 +1,7 @@
 # MineBackup KnotLink v2 interoperability
 
+> Historical protocol. The Minecraft interop v3 candidate registers a distinct endpoint per process and binds the selected game world. Desktop and serve no longer register the shared v2 network responder or broadcast game actions on its signal key. Use the matching Fabric 26.1 candidate. Other maintained mod builds still speak v2. In Settings, select Check game link. For a running serve profile use `minebackup-cli --data-dir "<profile>" serve status`.
+
 MineBackup implements the FolderRewind v2 parameterized protocol only. There
 is no negotiation, positional-command migration, old alias, or free-text
 compatibility layer.

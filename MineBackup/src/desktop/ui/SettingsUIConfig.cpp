@@ -8,6 +8,7 @@
 #include "ExternalToolManager.h"
 #include "KnotLinkServerManager.h"
 #include "KnotLinkService.h"
+#include "json.hpp"
 #include "MainUI.h"
 #include "DesktopPlatform.h"
 #include "TaskCoordinator.h"
@@ -311,7 +312,25 @@ void DrawSystemIntegrationSettings() {
 		minebackup::knotlink::GetKnotLinkService().IsRunning()
 			? L("KNOTLINK_STATUS_READY")
 			: L("KNOTLINK_STATUS_STOPPED"));
-	ImGui::Text("%s: %s", L("KNOTLINK_SERVER_STATUS"),
+        static nlohmann::json linkStatus;
+        if (ImGui::Button(L("INTEROP_CHECK"))) {
+            linkStatus = nlohmann::json::parse(minebackup::knotlink::GetKnotLinkService().InteropStatus());
+        }
+        if (linkStatus.contains("domainId")) {
+            const auto domain = linkStatus.at("domainId").get<std::string>().substr(0, 8);
+            ImGui::TextWrapped("%s: MineBackup / %s", L("INTEROP_PROFILE"), domain.c_str());
+            for (const auto& item : linkStatus.at("pendingOperations")) {
+                const auto id = item.at("operationId").get<std::string>().substr(0, 8);
+                const auto reason =
+                    item.value("recoveryPending", false)                       ? "INTEROP_KEEP_CLOSED"
+                    : item.at("state") == "unresolved"                         ? "INTEROP_UNCONFIRMED"
+                    : item.value("followUp", std::string{}) == "unconfirmed"   ? "INTEROP_SCRIPT_UNKNOWN"
+                    : item.value("followUp", std::string{}) == "scriptStarted" ? "INTEROP_SCRIPT_STARTED"
+                                                                               : "INTEROP_RUNNING";
+                ImGui::TextWrapped("%s: %s", id.c_str(), L(reason));
+            }
+        }
+        ImGui::Text("%s: %s", L("KNOTLINK_SERVER_STATUS"),
 		minebackup::knotlink::KnotLinkServerManager::StateName(serverStatus.state));
 	ImGui::Text("%s: %s", L("KNOTLINK_SERVER_VERSION"),
 		serverStatus.version.empty() ? L("KNOTLINK_VERSION_UNKNOWN") : serverStatus.version.c_str());

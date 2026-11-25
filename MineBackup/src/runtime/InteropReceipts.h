@@ -18,6 +18,8 @@ class Receipts {
     Json Update(const std::string& id, const std::function<void(Json&)>& change);
     std::size_t Active() const;
     Json StatusRows() const;
+    Json Recent() const;
+    Json ActiveForSession(const std::string& session) const;
     std::string Owner(const std::string& op) const;
     bool LaunchReleased(const std::string& op) const;
     void ConfirmLaunch(const std::string& op);

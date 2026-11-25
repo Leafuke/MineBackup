@@ -79,23 +79,16 @@ struct RestoreResult {
 };
 
 struct RestoreServiceDependencies {
-	// Attempt existing cloud/migration repair once, only after identity and storage checks.
-	std::function<void(const RestoreRequest&, std::stop_token)> repairArchiveChain;
-	AppPaths paths;
-	std::function<bool(const std::filesystem::path&)> isWorldOccupied;
-	std::function<FileUseResult(const std::filesystem::path&)> probeWorldUse;
-	std::function<BackupResult(
-		const BackupRequest&,
-		std::stop_token,
-		BackupExecutionOptions)> backupBeforeRestore;
-	std::function<void(
-		const BackupRequest&,
-		const HistoryEntry&,
-		std::stop_token)> enforceRetention;
-	std::function<ArchiveRunner(
-		const std::filesystem::path&,
-		const AppPaths&,
-		std::stop_token)> archiveRunnerFactory;
+    bool coordinatePhysicalTargets = false;
+    // Attempt existing cloud/migration repair once, only after identity and storage checks.
+    std::function<void(const RestoreRequest&, std::stop_token)> repairArchiveChain;
+    AppPaths paths;
+    std::function<bool(const std::filesystem::path&)> isWorldOccupied;
+    std::function<FileUseResult(const std::filesystem::path&)> probeWorldUse;
+    std::function<BackupResult(const BackupRequest&, std::stop_token, BackupExecutionOptions)> backupBeforeRestore;
+    std::function<void(const BackupRequest&, const HistoryEntry&, std::stop_token)> enforceRetention;
+    std::function<ArchiveRunner(const std::filesystem::path&, const AppPaths&, std::stop_token)>
+        archiveRunnerFactory;
 };
 
 class RestoreService {

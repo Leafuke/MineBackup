@@ -78,6 +78,9 @@ set(MINEBACKUP_RUNTIME_SOURCES
     ${MINEBACKUP_SRC_DIR}/runtime/ProfileConfigCatalog.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ProfileConfigRepository.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/InteropReceipts.cpp
+    ${MINEBACKUP_SRC_DIR}/runtime/MinecraftInterop.cpp
+    ${MINEBACKUP_SRC_DIR}/runtime/InteropExecution.cpp
+    ${MINEBACKUP_SRC_DIR}/runtime/InteropListener.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ProfileKnotLinkCommands.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ProfileManifest.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ProfileRuntime.cpp

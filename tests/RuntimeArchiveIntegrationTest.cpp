@@ -2,6 +2,8 @@
 #include "FolderRewindFormat.h"
 #include "ProfileManifest.h"
 #include "ProfileRuntime.h"
+#include "MinecraftInterop.h"
+#include "InteropListener.h"
 #include "ProfileKnotLinkCommands.h"
 #include "KnotLinkCommandDispatcher.h"
 #include "KnotLinkProtocol.h"
@@ -90,7 +92,7 @@ struct Fixture {
             throw std::runtime_error(wstring_to_utf8(error));
         manifest = ProfileManifest::CreateTemplate();
         auto& config = manifest.configs.front();
-        config.saveRoot = (root / Utf8Path(saveName)).wstring();
+        config.saveRoot = (saveName == "." ? root : root / Utf8Path(saveName)).wstring();
         config.backupPath = (root / Utf8Path(backupName)).wstring();
         config.zipPath = sevenZip.wstring();
         config.zipFormat = L"7z";
@@ -149,6 +151,128 @@ struct Fixture {
         return request;
     }
 };
+
+// An explicit test harness for actual SDKs. It never registers a product route
+// on the installed relay, and it won't reuse or delete a caller's existing directory.
+int RunIsolatedListener(const fs::path& dir, const fs::path& sevenZip, const fs::path& portFile) {
+    using namespace minebackup::interop;
+    if (!dir.is_absolute() || !fs::create_directories(dir))
+        throw std::runtime_error("A fresh fixture directory is required");
+    auto mapping = ReadRecord(portFile);
+    Ports ports{mapping.at("6378").get<int>(), mapping.at("6376").get<int>(), mapping.at("6370").get<int>()};
+    for (int port : {ports.responder, ports.querier, ports.publisher, mapping.at("6372").get<int>()}) {
+        if (port <= 1024 || port > 65535 || port == 6370 || port == 6372 || port == 6376 || port == 6378)
+            throw std::runtime_error("Only private test ports are allowed");
+    }
+    ArchiveIntegrationTest checks;
+    Fixture fixture(dir, sevenZip, "source", ".");
+    if (!fixture.Apply(checks))
+        return 1;
+    WriteFile(dir / "acceptance-owner", "isolated interop fixture");
+    WriteFile(fixture.world / "marker.txt", "before");
+    WriteFile(fixture.world / "session.lock", "");
+    ProfileRuntime runtime(fixture.paths, {.noNetwork = true});
+    if (runtime.Reload().code != OperationCode::Success)
+        return 1;
+    auto backend = runtime.CreateMinecraftInteropBackend();
+    auto backup = backend.backup;
+    backend.backup = [&](const BackupRequest& r, BackupExecutionOptions options, std::stop_token stop) {
+        auto result = backup(r, std::move(options), stop);
+        if (!IsSuccessful(result.code)) {
+            std::cerr << "backup: " << ToString(result.code) << "\\n";
+            checks.Diagnostics(result.diagnostics);
+        }
+        return result;
+    };
+    Listener endpoint(std::move(backend), dir / "interop", ports);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    while (!endpoint.Online() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (!endpoint.Online())
+        throw std::runtime_error("Private relay did not respond");
+    Persist(dir / "ready.json", endpoint.Status());
+    deadline = std::chrono::steady_clock::now() + std::chrono::minutes(8);
+    while (!fs::exists(dir / "stop") && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    return 0;
+}
+
+void TestInteropArchive(ArchiveIntegrationTest& checks, Fixture& f) {
+    using namespace minebackup::interop;
+    if (!f.Apply(checks))
+        return;
+    ProfileRuntime runtime(f.paths, {.noNetwork = true});
+    if (runtime.Reload().code != OperationCode::Success)
+        throw std::runtime_error("V3 fixture failed to load");
+    MinecraftInterop api(runtime.CreateMinecraftInteropBackend(), f.paths.stateRoot / "isolated-discovery");
+    const auto session = NewId();
+    auto call = [&](const std::string& type, const Json& body) {
+        auto reply = Decode(api.Handle(
+            Encode({{"v", 3}, {"type", type}, {"rid", NewId()}, {"instanceId", api.Instance()}, {"body", body}})));
+        if (!reply.at("ok").get<bool>())
+            throw std::runtime_error(reply.dump());
+        return reply.at("body");
+    };
+    Json world = {{"sessionId", session}, {"worldRoot", PathUtf8(f.world)}, {"environment", "integrated"}};
+    auto match = call("match", world).at("targets").at(0);
+    world["targetRef"] = match.at("targetRef");
+    auto binding = call("bind", world);
+    auto perform = [&](const std::string& kind, Json options) {
+        auto op = NewId();
+        call("submit", {{"operationId", op},
+                        {"admissionRef", binding.at("admissionRef")},
+                        {"sessionId", session},
+                        {"bindingId", binding.at("bindingId")},
+                        {"kind", kind},
+                        {"targetRef", match.at("targetRef")},
+                        {"options", options}});
+        auto end = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+        std::string lastStep;
+        do {
+            auto snapshot = call("get", {{"operationId", op}, {"sessionId", session}});
+            if (snapshot.contains("step")) {
+                const auto& action = snapshot.at("step");
+                if (action.at("stepId") != lastStep) {
+                    lastStep = action.at("stepId").get<std::string>();
+                    auto k = action.at("kind").get<std::string>();
+                    Json reply = {
+                        {"operationId", op}, {"stepId", lastStep}, {"sessionId", session}, {"verb", "claim"}};
+                    call("step", reply);
+                    reply["verb"] = "ack";
+                    reply["outcome"] = k == "saveAndFreeze" ? "frozen"
+                                       : k == "thaw"        ? "thawed"
+                                       : k == "saveAndExit" ? "released"
+                                                            : "opened";
+                    if (k == "thaw")
+                        reply["continuous"] = true;
+                    call("step", reply);
+                }
+            } else if (snapshot.at("state") == "unresolved")
+                throw std::runtime_error(snapshot.dump());
+            else if (snapshot.at("state") == "finished" &&
+                     (kind != "restore" || snapshot.value("followUp", std::string{}) != "waiting")) {
+                if (snapshot.at("result").at("outcome") != "succeeded")
+                    throw std::runtime_error(snapshot.dump());
+                return snapshot;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        } while (std::chrono::steady_clock::now() < end);
+        throw std::runtime_error("Timed out awaiting isolated v3 operation");
+    };
+    WriteFile(f.world / "proof.txt", "before");
+    auto created = perform("backup", {{"protect", true}});
+    checks.Expect(created.at("result").at("important") && created.at("result").at("effect") == "created",
+                  "v3 protected 7-Zip backup");
+    auto reused = perform("backup", {{"protect", true}});
+    checks.Expect(reused.at("result").at("effect") == "reused" &&
+                      reused.at("result").at("backupRef") == created.at("result").at("backupRef"),
+                  "v3 reuses exact verified archive");
+    WriteFile(f.world / "proof.txt", "changed");
+    auto restored = perform("restore", {{"backupRef", created.at("result").at("backupRef")}});
+    checks.Expect(ReadFile(f.world / "proof.txt") == "before" && restored.at("disk") == "committed" &&
+                      restored.at("followUp") == "opened",
+                  "v3 real restore commits expected content");
+}
 
 void TestRoundTrip(ArchiveIntegrationTest& test, Fixture& fixture, bool unicodeFile) {
     if (unicodeFile) WriteFile(fixture.world / Utf8Path("你好世界.txt"), "Unicode fixture contents");
@@ -784,7 +908,15 @@ fs::path CreateFixtureRoot(const fs::path& requestedRoot) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3) {
+    if (argc == 5 && std::string(argv[3]) == "--interop-listen") {
+        try {
+            return RunIsolatedListener(fs::absolute(argv[2]), fs::absolute(argv[1]), fs::absolute(argv[4]));
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << "\\n";
+            return 1;
+        }
+    }
+    if (argc != 3 && argc != 4) {
         std::cerr << "usage: minebackup_runtime_archive_integration_tests <7zz-path> <temporary-work-root>\n";
         return 2;
     }
@@ -807,6 +939,13 @@ int main(int argc, char** argv) {
         std::cout << "[ENV] 7-Zip executable: " << sevenZip << '\n';
         std::cout << "[ENV] temporary fixture root: " << root << '\n';
         std::cout << "[ENV] requested work root: " << requestedRoot << '\n';
+        if (argc == 4 && std::string(argv[3]) == "--interop-only") {
+            Fixture interop(root / "interop", sevenZip);
+            TestInteropArchive(test, interop);
+            fs::remove_all(root);
+            std::cout << test.checks << " isolated v3 checks, " << test.failures << " failures\\n";
+            return test.failures ? 1 : 0;
+        }
         for (const auto& item : cases) {
             std::cout << "[SCENARIO] " << item.name << '\n';
             Fixture fixture(root / item.name, sevenZip, item.world, item.saves, item.backups);

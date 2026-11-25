@@ -395,6 +395,13 @@ if(BUILD_TESTING)
     add_test(NAME minebackup.knotlink_commands COMMAND minebackup_knotlink_command_tests)
     endif()
 
+    add_executable(minebackup_interop_v3_tests tests/MinecraftInteropV3Test.cpp)
+    target_link_libraries(minebackup_interop_v3_tests PRIVATE minebackup_runtime)
+    if(MSVC)
+        target_compile_options(minebackup_interop_v3_tests PRIVATE /utf-8 /FS)
+    endif()
+    add_test(NAME minebackup.minecraft_interop_v3 COMMAND minebackup_interop_v3_tests)
+
     add_executable(minebackup_knotlink_protocol_tests tests/KnotLinkProtocolTest.cpp)
     target_link_libraries(minebackup_knotlink_protocol_tests PRIVATE minebackup_runtime)
     if(MSVC)
@@ -464,6 +471,8 @@ if(BUILD_TESTING)
     if(MINEBACKUP_TEST_7ZZ)
         add_test(NAME minebackup.runtime.archive_integration
             COMMAND minebackup_runtime_archive_tests ${MINEBACKUP_TEST_7ZZ} ${CMAKE_CURRENT_BINARY_DIR}/test-work)
+        add_test(NAME minebackup.interop_v3_archive
+            COMMAND minebackup_runtime_archive_tests ${MINEBACKUP_TEST_7ZZ} ${CMAKE_CURRENT_BINARY_DIR}/test-work --interop-only)
         set_tests_properties(minebackup.runtime.archive_integration PROPERTIES TIMEOUT 180)
     endif()
 

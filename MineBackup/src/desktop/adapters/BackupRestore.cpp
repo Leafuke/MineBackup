@@ -46,6 +46,7 @@ namespace {
 
 RestoreServiceDependencies DesktopVerificationDependencies() {
     RestoreServiceDependencies dependencies; dependencies.paths = GetAppPaths();
+    dependencies.coordinatePhysicalTargets = true;
     dependencies.probeWorldUse = ProbeRuntimeWorldUse;
     dependencies.repairArchiveChain = [](const RestoreRequest& request, stop_token token) {
         if (token.stop_requested()) return;
@@ -65,18 +66,14 @@ RestoreServiceDependencies DesktopVerificationDependencies() {
     return dependencies;
 }
 
-bool RunSharedManagedRestore(
-	const Config& config,
-	const wstring& worldName,
-	const wstring& backupFile,
-	RestoreMode mode,
-	const vector<wstring>* restoreWhitelistOverride,
-	const string& requestId,
-	const RestoreSafetyBackup* safetyBackup,
-    const RestorePlan* preparedPlan,
-    const RestoreRequest* operationOptions,
-    RestoreVerificationMode verificationMode = RestoreVerificationMode::Managed,
-    vector<wstring> selectors = {}, bool standalone = false) {
+bool RunSharedManagedRestore(const Config& config, const wstring& worldName, const wstring& backupFile,
+                             RestoreMode mode, const vector<wstring>* restoreWhitelistOverride,
+                             const string& requestId, const RestoreSafetyBackup* safetyBackup,
+                             const RestorePlan* preparedPlan, const RestoreRequest* operationOptions,
+                             RestoreVerificationMode verificationMode = RestoreVerificationMode::Managed,
+                             vector<wstring> selectors = {}, bool standalone = false,
+                             RestoreResult* captured = nullptr,
+                             stop_token token = TaskCoordinator::CurrentStopToken()) {
     DesktopTaskNotice notice(L"restore",worldName);
 	const string operationId = requestId.empty()
 		? wstring_to_utf8(FolderRewindFormat::GenerateGuidString()) : requestId;
@@ -144,10 +141,13 @@ bool RunSharedManagedRestore(
 	RESTORE_INFO(L("LOG_RESTORE_PREPARE"), wstring_to_utf8(worldName).c_str());
 	RESTORE_INFO(L("LOG_RESTORE_USING_FILE"), wstring_to_utf8(backupFile).c_str());
 	RestoreService service(std::move(dependencies));
-	const auto restored = service.Run(
-		request, false, TaskCoordinator::CurrentStopToken(),
-		RestoreExecutionOptions{safetyBackup ? optional<RestoreSafetyBackup>(*safetyBackup) : nullopt, preparedPlan});
-	for (const auto& diagnostic : restored.diagnostics) {
+        const auto restored =
+            service.Run(request, false, token,
+                        RestoreExecutionOptions{
+                            safetyBackup ? optional<RestoreSafetyBackup>(*safetyBackup) : nullopt, preparedPlan});
+        if (captured)
+            *captured = restored;
+        for (const auto& diagnostic : restored.diagnostics) {
 		if (diagnostic.severity == DiagnosticSeverity::Error) {
 			RESTORE_ERROR("%s: %s", diagnostic.eventId.c_str(), diagnostic.detail.c_str());
 		}
@@ -172,6 +172,15 @@ bool RunSharedManagedRestore(
 }
 
 } // namespace
+
+RestoreResult ExecuteInteropDesktopRestore(const RestoreRequest& request, const RestorePlan& plan,
+                                           stop_token stop) {
+    RestoreResult result;
+    RunSharedManagedRestore(request.config, request.world.relativePath, request.archive.wstring(), request.mode,
+                            &request.restorePreserve, {}, nullptr, &plan, &request,
+                            RestoreVerificationMode::Managed, {}, false, &result, stop);
+    return result;
+}
 
 RestorePlan PreflightDesktopRestore(const Config& config, const wstring& worldName,
     const wstring& backupFile, int restoreMethod, stop_token token,

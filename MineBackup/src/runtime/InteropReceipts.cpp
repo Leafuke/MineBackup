@@ -106,6 +106,8 @@ Json Receipts::Update(const std::string& id, const std::function<void(Json&)>& c
     auto entry = entries_.at(id);
     auto& snap = entry.at("snapshot");
     change(snap);
+    if (snap.at("state") == "finished")
+        snap.erase("phase");
     snap["rev"] = snap.at("rev").get<std::int64_t>() + 1;
     if (Settled(snap))
         entry["settledAt"] = Now();
@@ -158,13 +160,39 @@ std::optional<std::string> Receipts::ProvenLaunch(const std::string& target, con
     }
     return {};
 }
+Json Receipts::Recent() const {
+    std::lock_guard lock(mutex_);
+    std::multimap<long long, const Json*> latest;
+    for (auto& [id, e] : entries_)
+        if (e.contains("settledAt")) {
+            latest.emplace(e.at("settledAt").get<long long>(), &e.at("snapshot"));
+            if (latest.size() > 16)
+                latest.erase(latest.begin());
+        }
+    Json rows = Json::array();
+    for (auto i = latest.rbegin(); i != latest.rend(); ++i)
+        rows.push_back(*i->second);
+    return rows;
+}
+Json Receipts::ActiveForSession(const std::string& session) const {
+    std::lock_guard lock(mutex_);
+    Json rows = Json::array();
+    for (const auto& [id, entry] : entries_) {
+        auto& snap = entry.at("snapshot");
+        if (entry.at("intent").at("sessionId") == session &&
+            (snap.at("state") == "running" || snap.at("state") == "queued" || snap.contains("step")))
+            rows.push_back({{"operationId", id}, {"rev", snap.at("rev")}});
+    }
+    return rows;
+}
 Json Receipts::StatusRows() const {
     std::lock_guard lock(mutex_);
     Json rows = Json::array();
     for (const auto& [id, entry] : entries_) {
         auto snap = entry.at("snapshot");
         if (snap.at("state") == "finished" && !snap.value("recoveryPending", false) &&
-            snap.value("followUp", std::string{}) != "unconfirmed")
+            snap.value("followUp", std::string{}) != "unconfirmed" &&
+            (!entry.contains("openEvidence") || entry.value("launchReleased", false)))
             continue;
         snap.erase("step");
         rows.push_back(std::move(snap));
@@ -207,6 +235,9 @@ void Receipts::RecordAck(const std::string& op, const Json& body) {
     std::lock_guard lock(mutex_);
     auto entry = entries_.at(op);
     entry["acks"][Id(body, "stepId")] = body;
+    auto& snapshot = entry.at("snapshot");
+    snapshot.erase("step");
+    snapshot["rev"] = snapshot.at("rev").get<std::int64_t>() + 1;
     Persist(directory_ / (op + ".json"), entry);
     entries_.at(op) = std::move(entry);
 }

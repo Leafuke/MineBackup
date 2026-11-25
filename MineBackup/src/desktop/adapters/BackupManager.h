@@ -19,6 +19,7 @@ BackupResult RunDesktopBackup(
 	std::stop_token stopToken,
 	BackupExecutionOptions options = {},
 	const BackupRequest* operationOverrides = nullptr);
+RestoreResult ExecuteInteropDesktopRestore(const RestoreRequest&, const RestorePlan&, std::stop_token);
 RestorePlan PreflightDesktopRestore(const Config& config, const std::wstring& worldName,
     const std::wstring& backupFile, int restoreMethod, std::stop_token token = {},
     const RestoreRequest* operationOptions = nullptr);

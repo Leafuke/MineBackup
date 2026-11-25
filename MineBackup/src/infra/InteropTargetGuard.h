@@ -8,12 +8,12 @@ namespace minebackup::interop {
 // evidence-based recovery after an incomplete rollback or uncertain launch.
 class TargetGuard {
   public:
-    TargetGuard(Path root, std::string operation, std::string domain, Path directory,bool readOnly=false);
+    TargetGuard(Path root, std::string operation, std::string domain, Path directory, bool readOnly = false);
     ~TargetGuard();
     TargetGuard(const TargetGuard&) = delete;
     TargetGuard& operator=(const TargetGuard&) = delete;
     void Retain() { retain_ = true; }
-    static std::unique_ptr<TargetGuard> Admit(const Path& target, const Path& stateRoot,bool readOnly=false);
+    static std::unique_ptr<TargetGuard> Admit(const Path& target, const Path& stateRoot, bool readOnly = false);
     static bool ReleaseLaunch(const Path& directory, const std::string& op, const std::string& domain,
                               const Path& target);
     bool Covers(const Path& target) const;

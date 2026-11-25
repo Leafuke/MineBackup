@@ -1,4 +1,6 @@
 #include "NativePath.h"
+#include "InteropListener.h"
+#include "AppPaths.h"
 #include "RuntimeFileLock.h"
 #include "Broadcast.h"
 #include "KnotLinkService.h"
@@ -199,62 +201,11 @@ bool SubmitUserRestore(
     for(const auto& diagnostic:verification.diagnostics) TASK_WARNING("%s: %s",diagnostic.eventId.c_str(),diagnostic.detail.c_str());
     return;
    }
-   optional<RestoreSafetyBackup> safety;
-   bool successfulHotPreBackup=false;
-   if(backupBeforeRestore) {
-    RestoreSafetyBackup prepared; prepared.request.config=restoreConfig; prepared.request.world={restoreConfig.configId,world.name}; prepared.request.sourcePath=world.path;
-    prepared.result=RunDesktopBackup(world,L"BeforeRestore",TaskCoordinator::CurrentStopToken(),BackupExecutionOptions{.deferRetention=true});
-    if(!IsSuccessful(prepared.result.code)) {TASK_WARNING(L("KNOTLINK_PRE_RESTORE_BACKUP_FAILED"));return;}
-    safety=std::move(prepared); successfulHotPreBackup=true;
+   if (minebackup::interop::Listener::Bound(GetAppPaths(), world.path) || !IsWorldOccupied(world.path)) {
+       DoRestore(restoreConfig, world.name, pinnedBackup, restoreMethod, customRestoreList, nullptr, {}, nullptr,
+                 &verification);
+   } else {
+       TASK_WARNING(L("INTEROP_WORLD_UNBOUND"));
    }
-   if(!IsWorldOccupied(world.path)) {
-    DoRestore(restoreConfig,world.name,pinnedBackup,restoreMethod,customRestoreList,nullptr,"",safety?&*safety:nullptr,&verification);return;
-   }
-
-			HotRestoreState expectedIdle = HotRestoreState::IDLE;
-			if (!g_appState.hotkeyRestoreState.compare_exchange_strong(
-				expectedIdle, HotRestoreState::WAITING_FOR_MOD)) {
-				TASK_WARNING(L("KNOTLINK_RESTORE_ALREADY_IN_PROGRESS"));
-				return;
-			}
-			g_appState.isRespond = false;
-
-
-			const string requestId = wstring_to_utf8(FolderRewindFormat::GenerateGuidString());
-			if (successfulHotPreBackup) {
-				// The mod resumes autosave on the server thread after receiving
-				// the terminal backup event. Give that task a bounded head start.
-				this_thread::sleep_for(chrono::milliseconds(250));
-			}
-			bool modAvailable = PerformModHandshake(
-				"restore", wstring_to_utf8(world.name), 3000, requestId);
-			if (!modAvailable && successfulHotPreBackup
-				&& !(g_appState.knotLinkMod.modDetected.load()
-					&& !g_appState.knotLinkMod.versionCompatible.load())) {
-				this_thread::sleep_for(chrono::milliseconds(250));
-				modAvailable = PerformModHandshake(
-					"restore", wstring_to_utf8(world.name), 3000, requestId);
-			}
-			this_thread::sleep_for(chrono::milliseconds(100));
-
-			if (!modAvailable) {
-				if (g_appState.knotLinkMod.modDetected.load()
-					&& !g_appState.knotLinkMod.versionCompatible.load()) {
-					TASK_WARNING(L("KNOTLINK_RESTORE_MOD_VERSION_INCOMPATIBLE"),
-						g_appState.knotLinkMod.modVersion.c_str(),
-						KnotLinkModInfo::MIN_MOD_VERSION);
-				}
-				else {
-					TASK_WARNING(L("KNOTLINK_RESTORE_MOD_REQUIRED"));
-				}
-				ResetHotRestoreState();
-				return;
-			}
-
-			TASK_INFO(L("KNOTLINK_RESTORE_MOD_OK"),
-				g_appState.knotLinkMod.modVersion.c_str());
-			MyFolder restoreWorld=world; restoreWorld.config=restoreConfig;
-			DoHotRestore(restoreWorld, false, pinnedBackup, restoreMethod, nullptr,
-				customRestoreList, requestId, safety?&*safety:nullptr,&verification);
 		});
 }

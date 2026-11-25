@@ -1,4 +1,6 @@
 #include "NativePath.h"
+#include "InteropTargetGuard.h"
+#include "InteropListener.h"
 #include "ProfileTransaction.h"
 #include "RestoreService.h"
 
@@ -625,7 +627,26 @@ RestoreResult RestoreService::Run(
         return result;
     }
 
-	optional<BackupRequest> safetyBackupRequest;
+    if (!dryRun && dependencies_.coordinatePhysicalTargets && !minebackup::interop::TargetGuard::Current()) {
+        try {
+            auto linked = minebackup::interop::Listener::LocalRestore(
+                dependencies_.paths, request,
+                [&](const RestorePlan& plan) {
+                    auto effective = options;
+                    effective.preparedPlan = &plan;
+                    return Run(request, false, stopToken, effective);
+                },
+                stopToken);
+            if (linked)
+                return *linked;
+        } catch (const std::exception& error) {
+            result.code = OperationCode::RestoreFailed;
+            result.diagnostics.push_back(Failure("restore.coordination_failed", error.what()));
+            return result;
+        }
+    }
+
+        optional<BackupRequest> safetyBackupRequest;
 	result.dryRun = dryRun;
 	result.plan = options.preparedPlan
         ? BuildAndVerify(request, true, stopToken, request.verificationMode, options.preparedPlan)
@@ -633,6 +654,17 @@ RestoreResult RestoreService::Run(
 	result.code = result.plan.code;
 	result.diagnostics = result.plan.diagnostics;
 	if (!IsSuccessful(result.plan.code) || dryRun) return result;
+        std::unique_ptr<minebackup::interop::TargetGuard> access;
+        if (dependencies_.coordinatePhysicalTargets) {
+            try {
+                access = minebackup::interop::TargetGuard::Admit(result.plan.targetWorld,
+                                                                 dependencies_.paths.stateRoot);
+            } catch (...) {
+                result.code = OperationCode::ProfileBusy;
+                result.diagnostics.push_back(Failure("restore.world.in_use"));
+                return result;
+            }
+        }
  if (options.preparedSafetyBackup) {
   const auto& safety=*options.preparedSafetyBackup;
   if (!IsSuccessful(safety.result.code) || safety.request.world.configId!=request.world.configId
@@ -745,8 +777,11 @@ RestoreResult RestoreService::Run(
 				result.diagnostics.push_back(Failure("restore.rollback.failed", errorText));
 			}
 		}
-        if (!RestoreWorkspace::Cleanup(workspace, errorText))
-            result.diagnostics.push_back({"restore.stage.cleanup_failed", DiagnosticSeverity::Warning, errorText});
+                if (access && result.rollbackAttempted && !result.rollbackSucceeded)
+                    access->Retain();
+                if (!RestoreWorkspace::Cleanup(workspace, errorText))
+                    result.diagnostics.push_back(
+                        {"restore.stage.cleanup_failed", DiagnosticSeverity::Warning, errorText});
 		return result;
 	}
 	if (safetyBackupRequest && result.safetyBackup->historyEntry

@@ -21,6 +21,7 @@ public:
     bool Start();
     void Stop();
     bool IsRunning() const noexcept;
+    std::string InteropStatus() const;
 
     std::string HandlePayload(std::string_view payload);
     void Broadcast(

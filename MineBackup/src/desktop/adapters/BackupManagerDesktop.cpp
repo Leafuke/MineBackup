@@ -36,36 +36,10 @@ HotBackupPreparation PrepareDesktopHotBackup(
 		return result;
 	}
 
-	const bool modAvailable = PerformModHandshake(
-		"backup", wstring_to_utf8(request.world.relativePath));
-	if (!modAvailable) {
-		result.status = HotBackupStatus::Degraded;
-		result.diagnostics.push_back({
-			"knotlink.hot_backup.unavailable", DiagnosticSeverity::Warning,
-			"KnotLink is unavailable; using the existing 7-Zip -ssw fallback."});
-		return result;
-	}
-
-	this_thread::sleep_for(chrono::milliseconds(100));
-	BroadcastEvent("pre_hot_backup", {
-		{"config", to_string(request.legacyConfigIndex)},
-		{"config_id", wstring_to_utf8(request.config.configId)},
-		{"folder", wstring_to_utf8(request.world.relativePath)},
-		{"world", wstring_to_utf8(request.world.relativePath)}});
-	const bool saved = g_appState.knotLinkMod.waitForFlag(
-		&KnotLinkModInfo::worldSaveComplete,
-		chrono::milliseconds(10000));
-	result.status = saved && !stopToken.stop_requested()
-		? HotBackupStatus::Coordinated
-		: stopToken.stop_requested()
-			? HotBackupStatus::Rejected
-			: HotBackupStatus::Degraded;
-	if (!saved && !stopToken.stop_requested()) {
-		result.diagnostics.push_back({
-			"knotlink.hot_backup.timeout", DiagnosticSeverity::Warning,
-			"The world-save handshake timed out; using the 7-Zip -ssw fallback."});
-	}
-	return result;
+        result.status = HotBackupStatus::Degraded;
+        result.diagnostics.push_back({"knotlink.hot_backup.unavailable", DiagnosticSeverity::Warning,
+                                      "No current-world v3 binding; automatic saving was not coordinated."});
+        return result;
 }
 
 } // namespace
@@ -107,10 +81,13 @@ BackupResult RunDesktopBackup(
 
 	BackupServiceDependencies dependencies;
 	dependencies.paths = GetAppPaths();
-    dependencies.history = &GetHistoryRepository();
-    dependencies.historyConfigs = SnapshotConfigState().configs;
-    dependencies.canPersistHistory = [] { return !g_appState.profileRecoveryRequired.load()
-        && !MigrationCoordinator::IsHistoryPersistenceBlocked(); };
+        dependencies.coordinatePhysicalTargets = true;
+        dependencies.history = &GetHistoryRepository();
+        dependencies.historyConfigs = SnapshotConfigState().configs;
+        dependencies.canPersistHistory = [] {
+            return !g_appState.profileRecoveryRequired.load() &&
+                   !MigrationCoordinator::IsHistoryPersistenceBlocked();
+        };
 	dependencies.ensureMigration = [configIndex](const BackupRequest& value) {
 		return MigrationCoordinator::EnsureWorldMigrated(
 			value.config,

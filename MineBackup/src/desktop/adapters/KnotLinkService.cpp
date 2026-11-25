@@ -4,6 +4,7 @@
 #include "GameSessionManager.h"
 
 #include "KnotLinkCommandDispatcher.h"
+#include "InteropListener.h"
 #include "Logging.h"
 #include "knotlink/OpenSocketResponser.hpp"
 #include "knotlink/SignalSender.hpp"
@@ -310,7 +311,35 @@ KnotLinkProtocolFormatter::Fields EventTargetFields(const ResolvedFolder& folder
 
 } // namespace
 
+namespace {
+interop::Backend DesktopBackend() {
+    interop::Backend b;
+    b.paths = GetAppPaths();
+    b.configs = [] { return SnapshotConfigState().configs; };
+    b.history = [](int index, const Config&) { return GetHistoryEntriesForConfig(index); };
+    b.backup = [](const BackupRequest& req, BackupExecutionOptions opts, std::stop_token token) {
+        MyFolder folder{req.sourcePath.wstring(), req.world.relativePath,
+                        req.displayName,          req.config,
+                        req.legacyConfigIndex,    -1};
+        return RunDesktopBackup(folder, req.comment, token, std::move(opts), &req);
+    };
+    b.verify = [](const RestoreRequest& r, std::stop_token st) {
+        return PreflightDesktopRestore(r.config, r.world.relativePath, r.archive.wstring(),
+                                       r.mode == RestoreMode::Clean ? 0 : 1, st, &r);
+    };
+    b.restore = ExecuteInteropDesktopRestore;
+    b.restoreWhitelist = [] { return SettingsState().restoreWhitelist; };
+    b.setImportance = [](const Config& c, const std::wstring& world, const std::wstring& file, bool flag) {
+        if (g_appState.profileRecoveryRequired.load() || MigrationCoordinator::IsHistoryPersistenceBlocked())
+            return ImportanceResult{};
+        return GetHistoryRepository().SetImportance(c, world, file, flag, GetAppPaths().HistoryFile(),
+                                                    SnapshotConfigState().configs);
+    };
+    return b;
+}
+} // namespace
 struct KnotLinkService::Implementation {
+    std::unique_ptr<interop::Listener> minecraft;
     std::unique_ptr<::knotlink::SignalSender> sender;
     std::unique_ptr<::knotlink::OpenSocketResponser> responder;
     KnotLinkCommandDispatcher dispatcher;
@@ -346,17 +375,9 @@ bool KnotLinkService::Start() {
         return true;
     }
     try {
-        implementation_->sender = std::make_unique<::knotlink::SignalSender>(
-            std::string(KnotLinkCapabilities::AppId),
-            std::string(KnotLinkCapabilities::SignalId));
-        implementation_->responder =
-            std::make_unique<::knotlink::OpenSocketResponser>(
-                std::string(KnotLinkCapabilities::AppId),
-                std::string(KnotLinkCapabilities::OpenSocketId));
-        implementation_->responder->setQuestionHandler(
-            [this](const std::string& payload) {
-                return HandlePayload(payload);
-            });
+        if (!implementation_->minecraft)
+            implementation_->minecraft =
+                std::make_unique<interop::Listener>(DesktopBackend(), interop::UserDirectory());
         running_.store(true);
         MB_LOG_INFO(logging::LogCategory::KnotLink,
             "knotlink.service.started", "KnotLink service started");
@@ -375,9 +396,11 @@ bool KnotLinkService::Start() {
 void KnotLinkService::Stop() {
     std::unique_ptr<::knotlink::OpenSocketResponser> responder;
     std::unique_ptr<::knotlink::SignalSender> sender;
+    std::unique_ptr<interop::Listener> minecraft;
     {
         std::lock_guard<std::mutex> lock(lifecycleMutex_);
         running_.store(false);
+        minecraft = std::move(implementation_->minecraft);
         responder = std::move(implementation_->responder);
         sender = std::move(implementation_->sender);
     }
@@ -386,7 +409,13 @@ void KnotLinkService::Stop() {
 }
 
 bool KnotLinkService::IsRunning() const noexcept {
-    return running_.load();
+    std::lock_guard lock(lifecycleMutex_);
+    return implementation_->minecraft && implementation_->minecraft->Online();
+}
+
+std::string KnotLinkService::InteropStatus() const {
+    std::lock_guard lock(lifecycleMutex_);
+    return implementation_->minecraft ? implementation_->minecraft->Status().dump() : "{}";
 }
 
 std::shared_ptr<KnotLinkCommandContext> KnotLinkService::CurrentCommandContext() {
@@ -402,6 +431,8 @@ void KnotLinkService::Broadcast(
     std::string_view eventName,
     const KnotLinkProtocolFormatter::Fields& fields,
     const std::shared_ptr<KnotLinkCommandContext>& context) {
+    if (running_.load())
+        return;
     const auto effectiveContext = context ? context : KnotLinkCommandScope::Current();
     if ((eventName == "command_completed" || eventName == "command_failed") && effectiveContext
         && effectiveContext->request.command == "BACKUP"

@@ -1,6 +1,7 @@
 #include "NativePath.h"
 #include "ProfileTransaction.h"
 #include "ProfileRuntime.h"
+#include "InteropListener.h"
 
 #include "ExternalToolManager.h"
 #include "JobDocument.h"
@@ -66,12 +67,14 @@ ProfileRuntime::ProfileRuntime(
 }
 
 ProfileRuntime::~ProfileRuntime() {
-	knotLinkRunning_.store(false, memory_order_release);
-	if (knotLinkCommands_) knotLinkCommands_->Stop();
-	if (implementation_ && implementation_->knotLink) {
-		implementation_->knotLink->SetCommandHandler({});
-		implementation_->knotLink->Stop();
-	}
+    interop_.reset();
+    knotLinkRunning_.store(false, memory_order_release);
+    if (knotLinkCommands_)
+        knotLinkCommands_->Stop();
+    if (implementation_ && implementation_->knotLink) {
+        implementation_->knotLink->SetCommandHandler({});
+        implementation_->knotLink->Stop();
+    }
 	knotLinkCommands_.reset();
 	implementation_.reset();
 }
@@ -114,26 +117,12 @@ ProfileRuntimeInitialization ProfileRuntime::Reload() {
 	next->retention = make_unique<RuntimeRetentionService>(
 		next->history, paths_.HistoryFile(), next->catalog.configs, paths_);
 	if (!dependencies_.noNetwork) {
-		if (implementation_ && implementation_->knotLink && implementation_->eventSink) {
-			next->knotLink = implementation_->knotLink;
-			next->hotBackup = next->knotLink;
-			next->eventSink = implementation_->eventSink;
-		}
-		else {
-			auto bridge = make_shared<HeadlessKnotLinkBridge>();
-			if (!bridge->Start()) {
-				result.diagnostics.push_back({
-					"knotlink.listener.unavailable", DiagnosticSeverity::Warning,
-					"The local KnotLink ports are unavailable; locked worlds use the live-file fallback."});
-			}
-			next->hotBackup = bridge;
-			next->knotLink = bridge;
-			next->eventSink = bridge;
-		}
-		next->cloudPost = make_shared<SynchronousRcloneCloudPostHook>(
-			paths_, next->history, [&catalog = next->catalog] {
-				return catalog.ConfigSnapshot();
-			});
+            // The game protocol owns a separate instance route. Never register the shared
+            // legacy responder key or broadcast file-control events to unrelated games.
+            next->hotBackup = make_shared<NoKnotLinkBridge>();
+            next->eventSink = make_shared<NoopRuntimeEventSink>();
+            next->cloudPost = make_shared<SynchronousRcloneCloudPostHook>(
+                paths_, next->history, [&catalog = next->catalog] { return catalog.ConfigSnapshot(); });
 	}
 
 	Implementation* state = next.get();
@@ -143,8 +132,9 @@ ProfileRuntimeInitialization ProfileRuntime::Reload() {
 		shared_ptr<ICloudPostHook> cloudPost) {
 		BackupServiceDependencies backupDependencies;
 		backupDependencies.paths = paths_;
-        backupDependencies.history = &state->history;
-        backupDependencies.historyConfigs = state->catalog.configs;
+                backupDependencies.coordinatePhysicalTargets = true;
+                backupDependencies.history = &state->history;
+                backupDependencies.historyConfigs = state->catalog.configs;
 		backupDependencies.ensureMigration = [](const BackupRequest&) {
 			MigrationUnitResult migration;
 			migration.status = MigrationStatus::NotNeeded;
@@ -211,7 +201,8 @@ ProfileRuntimeInitialization ProfileRuntime::Reload() {
 	auto createRestore = [this, state](BackupService* backup) {
 		RestoreServiceDependencies restoreDependencies;
 		restoreDependencies.paths = paths_;
-		restoreDependencies.probeWorldUse = ProbeRuntimeWorldUse;
+                restoreDependencies.coordinatePhysicalTargets = true;
+                restoreDependencies.probeWorldUse = ProbeRuntimeWorldUse;
 		restoreDependencies.backupBeforeRestore = [backup](
 			const BackupRequest& request,
 			stop_token stopToken,
@@ -231,26 +222,44 @@ ProfileRuntimeInitialization ProfileRuntime::Reload() {
 		next->onlineRestore = createRestore(next->onlineBackup.get());
 	}
 	implementation_ = std::move(next);
-	if (implementation_->knotLink) {
-		if (!knotLinkCommands_) {
-			knotLinkCommands_ = make_unique<ProfileKnotLinkCommands>(
-				*this, implementation_->knotLink);
-		}
-		else {
-			knotLinkCommands_->SetBridge(implementation_->knotLink);
-		}
-		implementation_->knotLink->SetCommandHandler(
-			[this](const auto& context) {
-				return knotLinkCommands_->Handle(context);
-			});
-	}
-	knotLinkRunning_.store(
+        if (dependencies_.publishGameEndpoint && !dependencies_.noNetwork && !interop_) {
+            try {
+                interop_ = make_unique<minebackup::interop::Listener>(CreateMinecraftInteropBackend(),
+                                                                      minebackup::interop::UserDirectory());
+            } catch (...) {
+                result.diagnostics.push_back(
+                    {"interop.unavailable", DiagnosticSeverity::Warning, "Minecraft link could not initialize."});
+            }
+        }
+        knotLinkRunning_.store(
 		implementation_->knotLink && implementation_->knotLink->IsRunning(),
 		memory_order_release);
 	result.code = OperationCode::Success;
 	return result;
 }
 
+minebackup::interop::Backend ProfileRuntime::CreateMinecraftInteropBackend() {
+    minebackup::interop::Backend b;
+    b.paths = paths_;
+    b.configs = [this] { return CatalogSnapshot().configs; };
+    b.history = [this](int, const Config& c) { return HistorySnapshot(c.configId); };
+    b.restoreWhitelist = [this] { return RestorePreserveSnapshot(); };
+    b.backup = [this](const BackupRequest& r, BackupExecutionOptions options, stop_token token) {
+        return RunBackupRequest(r, token, false, std::move(options));
+    };
+    b.verify = [this](const RestoreRequest& r, stop_token token) { return Verify(r, token); };
+    b.restore = [this](const RestoreRequest& r, const RestorePlan& plan, stop_token token) {
+        return Restore(r, false, token, false, &plan);
+    };
+    b.setImportance = [this](const Config& c, const wstring& w, const wstring& f, bool flag) {
+        return SetBackupImportanceResult(c.configId, w, f, flag);
+    };
+    return b;
+}
+
+std::string ProfileRuntime::MinecraftInteropStatus() const {
+    return interop_ ? interop_->Status().dump() : std::string("{}");
+}
 bool ProfileRuntime::IsReady() const noexcept {
 	return implementation_ != nullptr;
 }
@@ -259,12 +268,10 @@ bool ProfileRuntime::NetworkEnabled() const noexcept {
 	return !dependencies_.noNetwork;
 }
 
-bool ProfileRuntime::KnotLinkRunning() const {
-	return knotLinkRunning_.load(memory_order_acquire);
-}
+bool ProfileRuntime::KnotLinkRunning() const { return interop_ && interop_->Online(); }
 
 size_t ProfileRuntime::ActiveKnotLinkOperationCount() {
-	return knotLinkCommands_ ? knotLinkCommands_->ActiveOperationCount() : 0;
+    return interop_ ? interop_->Status().at("activeOperations").get<std::size_t>() : 0;
 }
 
 const AppPaths& ProfileRuntime::Paths() const noexcept { return paths_; }
@@ -490,24 +497,21 @@ RestorePlan ProfileRuntime::Verify(
 	return implementation_->offlineRestore->Verify(request, stopToken);
 }
 
-RestoreResult ProfileRuntime::Restore(
-	const RestoreRequest& request,
-	bool dryRun,
-	stop_token stopToken,
-	bool noNetwork) const {
-	scoped_lock lock(operationMutex_, stateMutex_);
-	const auto verified = Verify(request, stopToken);
-	if (!IsSuccessful(verified.code)) {
-		RestoreResult result;
-		result.code = verified.code == OperationCode::VerificationFailed
-			? OperationCode::RestoreFailed : verified.code;
-		result.plan = verified;
-		result.diagnostics = verified.diagnostics;
-		return result;
-	}
-	RestoreService* restore = !noNetwork && implementation_->onlineRestore
-		? implementation_->onlineRestore.get() : implementation_->offlineRestore.get();
-	return restore->Run(request, dryRun, stopToken);
+RestoreResult ProfileRuntime::Restore(const RestoreRequest& request, bool dryRun, stop_token stopToken,
+                                      bool noNetwork, const RestorePlan* pinned) const {
+    scoped_lock lock(operationMutex_, stateMutex_);
+    const auto verified = Verify(request, stopToken);
+    if (!IsSuccessful(verified.code)) {
+        RestoreResult result;
+        result.code =
+            verified.code == OperationCode::VerificationFailed ? OperationCode::RestoreFailed : verified.code;
+        result.plan = verified;
+        result.diagnostics = verified.diagnostics;
+        return result;
+    }
+    RestoreService* restore = !noNetwork && implementation_->onlineRestore ? implementation_->onlineRestore.get()
+                                                                           : implementation_->offlineRestore.get();
+    return restore->Run(request, dryRun, stopToken, RestoreExecutionOptions{.preparedPlan = pinned});
 }
 
 HotRestoreResult ProfileRuntime::RunHotRestore(

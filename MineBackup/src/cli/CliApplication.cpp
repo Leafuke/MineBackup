@@ -949,12 +949,11 @@ CliResult RunServeLoop(
 	const AppPaths& paths,
 	const CliOptions& options) {
 	CliResult result{"serve", OperationCode::Success};
-	ProfileRuntime runtime(paths, {
-		options.noNetwork,
-		[&paths](stop_token token, wstring& error) {
-			return EnsureCliSevenZip(paths, token, error);
-		}});
-	const auto initialized = runtime.Reload();
+        ProfileRuntime runtime(
+            paths,
+            {options.noNetwork,
+             [&paths](stop_token token, wstring& error) { return EnsureCliSevenZip(paths, token, error); }, true});
+        const auto initialized = runtime.Reload();
 	result.diagnostics = initialized.diagnostics;
 	if (!IsSuccessful(initialized.code)) {
 		result.code = initialized.code;
@@ -992,20 +991,21 @@ CliResult RunServeLoop(
 						{"cancellationRequested",
 							operation->cancellation.stop_requested()}});
 				}
-				status.data = {
-					{"role", "serve"},
-					{"accepting", !stopping},
-					{"activeOperationCount", operations.size()},
-					{"activeOperations", std::move(activeOperations)},
-					{"activeKnotLinkOperationCount",
-						runtime.ActiveKnotLinkOperationCount()},
-					{"uptimeSeconds", chrono::duration_cast<chrono::seconds>(
-						chrono::steady_clock::now() - started).count()},
-					{"profileIdentity", wstring_to_utf8(paths.profileIdentity)},
-					{"networkEnabled", runtime.NetworkEnabled()},
-					{"knotLinkRunning", runtime.KnotLinkRunning()},
-					{"capabilities", ServeCapabilities()}};
-				response.accepted = true;
+                                status.data = {
+                                    {"role", "serve"},
+                                    {"accepting", !stopping},
+                                    {"activeOperationCount", operations.size()},
+                                    {"activeOperations", std::move(activeOperations)},
+                                    {"minecraftInterop", nlohmann::json::parse(runtime.MinecraftInteropStatus())},
+                                    {"activeKnotLinkOperationCount", runtime.ActiveKnotLinkOperationCount()},
+                                    {"uptimeSeconds",
+                                     chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now() - started)
+                                         .count()},
+                                    {"profileIdentity", wstring_to_utf8(paths.profileIdentity)},
+                                    {"networkEnabled", runtime.NetworkEnabled()},
+                                    {"knotLinkRunning", runtime.KnotLinkRunning()},
+                                    {"capabilities", ServeCapabilities()}};
+                                response.accepted = true;
 				response.exitCode = 0;
 				response.payload = SerializeCliEnvelopeForControlChannel(status);
 				wstring replyError;

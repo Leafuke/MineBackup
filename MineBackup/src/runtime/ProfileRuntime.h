@@ -20,6 +20,7 @@
 struct ProfileRuntimeDependencies {
 	bool noNetwork = false;
 	std::function<bool(std::stop_token, std::wstring&)> ensureSevenZip;
+        bool publishGameEndpoint = false;
 };
 
 struct ProfileRuntimeInitialization {
@@ -32,6 +33,10 @@ struct ProfileRuntimePreflight {
 	std::vector<Diagnostic> diagnostics;
 };
 
+namespace minebackup::interop {
+class Listener;
+struct Backend;
+} // namespace minebackup::interop
 class ProfileKnotLinkCommands;
 
 // Owns the mutable services for one profile. A command-line invocation may
@@ -48,8 +53,10 @@ public:
 	bool NetworkEnabled() const noexcept;
 	bool KnotLinkRunning() const;
 	std::size_t ActiveKnotLinkOperationCount();
+        std::string MinecraftInteropStatus() const;
+        minebackup::interop::Backend CreateMinecraftInteropBackend();
 
-	const AppPaths& Paths() const noexcept;
+        const AppPaths& Paths() const noexcept;
 	const ProfileConfigCatalog& Catalog() const;
 	const JobDocument& Jobs() const;
 	const HistoryRepository& History() const;
@@ -91,12 +98,9 @@ public:
 	RestorePlan Verify(
 		const RestoreRequest& request,
 		std::stop_token stopToken = {}) const;
-	RestoreResult Restore(
-		const RestoreRequest& request,
-		bool dryRun,
-		std::stop_token stopToken = {},
-		bool noNetwork = false) const;
-	HotRestoreResult RunHotRestore(
+        RestoreResult Restore(const RestoreRequest& request, bool dryRun, std::stop_token stopToken = {},
+                              bool noNetwork = false, const RestorePlan* pinned = nullptr) const;
+        HotRestoreResult RunHotRestore(
 		const HotRestoreRequest& hotRequest,
 		const RestoreRequest& restoreRequest,
 		std::stop_token stopToken = {});
@@ -118,5 +122,6 @@ private:
 	mutable std::recursive_mutex stateMutex_;
 	std::unique_ptr<Implementation> implementation_;
 	std::unique_ptr<ProfileKnotLinkCommands> knotLinkCommands_;
-	std::atomic<bool> knotLinkRunning_{false};
+        std::unique_ptr<minebackup::interop::Listener> interop_;
+        std::atomic<bool> knotLinkRunning_{false};
 };

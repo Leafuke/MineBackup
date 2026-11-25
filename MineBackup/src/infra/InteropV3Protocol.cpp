@@ -137,7 +137,8 @@ Json ReadRecord(const Path& file) {
         throw Error("recovery_required");
     if (NativeFs::file_size(file) > 2 * MessageLimit)
         throw Error("recovery_required");
-    auto record = Json::parse(input);
+    std::string bytes((std::istreambuf_iterator<char>(input)), {});
+    auto record = Decode(bytes, 2 * MessageLimit);
     if (!record.is_object())
         throw Error("recovery_required");
     return record;

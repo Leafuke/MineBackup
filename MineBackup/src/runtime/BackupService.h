@@ -41,6 +41,11 @@ struct BackupExecutionOptions {
 	bool deferRetention = false;
     // Emitted only after durable protected local commit, before optional cloud I/O.
     std::function<void(const BackupResult&)> onProtectedCommit;
+    // A v3 operation coordinates its own exact world; do not enter the legacy broadcast path.
+    std::optional<bool> coordinatedRead;
+    std::function<bool()> finishLiveRead;
+    std::function<void(const BackupResult&)> onLocalCommit;
+    std::function<void(const HistoryEntry&, const std::filesystem::path&)> beforeNewHistoryEntry;
 };
 
 enum class HotBackupStatus {
@@ -61,9 +66,10 @@ struct BackupRuntimeEvent {
 };
 
 struct BackupServiceDependencies {
-	AppPaths paths;
-	HistoryRepository* history = nullptr;
-	std::map<int, Config> historyConfigs;
+    bool coordinatePhysicalTargets = false;
+    AppPaths paths;
+    HistoryRepository* history = nullptr;
+    std::map<int, Config> historyConfigs;
     // Desktop migration keeps legacy history write-blocked until safely mapped.
     std::function<bool()> canPersistHistory;
 	std::function<MigrationUnitResult(const BackupRequest&)> ensureMigration;

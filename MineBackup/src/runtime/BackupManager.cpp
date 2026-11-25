@@ -1,4 +1,6 @@
 #include "NativePath.h"
+#include "InteropTargetGuard.h"
+#include "InteropListener.h"
 #include "ProfileTransaction.h"
 #include "PathIdentity.h"
 #include "CompressionPolicy.h"
@@ -436,6 +438,33 @@ BackupResult BackupService::Run(
 	const BackupRequest& request,
 	stop_token stopToken,
 	BackupExecutionOptions options) const {
+    if (dependencies_.coordinatePhysicalTargets && !request.auxiliarySource &&
+        !minebackup::interop::TargetGuard::Current()) {
+        try {
+            auto linked = minebackup::interop::Listener::LocalBackup(
+                dependencies_.paths, request,
+                [&](BackupExecutionOptions coordinated) {
+                    coordinated.deferRetention = options.deferRetention;
+                    coordinated.onProtectedCommit = options.onProtectedCommit;
+                    return Run(request, stopToken, std::move(coordinated));
+                },
+                stopToken);
+            if (linked)
+                return *linked;
+        } catch (const std::exception& error) {
+            return MakeBackupFailure(OperationCode::BackupFailed, BackupOutcome::Failed,
+                                     "backup.coordination_failed", error.what());
+        }
+    }
+    std::unique_ptr<minebackup::interop::TargetGuard> access;
+    if (dependencies_.coordinatePhysicalTargets) {
+        try {
+            access =
+                minebackup::interop::TargetGuard::Admit(request.sourcePath, dependencies_.paths.stateRoot, true);
+        } catch (...) {
+            return MakeBackupFailure(OperationCode::ProfileBusy, BackupOutcome::Rejected, "backup.target.busy");
+        }
+    }
     unique_lock operation(HistoryRepository::ArchiveMutationMutex(), try_to_lock);
     if (!operation.owns_lock()) return MakeBackupFailure(OperationCode::ProfileBusy,
         BackupOutcome::Rejected, "backup.archive.busy");
@@ -663,10 +692,13 @@ BackupResult BackupService::RunCore(
 			|| dependencies_.isFileLocked(NativeFs::path(sourcePath) / L"session.lock"));
 	if (sourceLocked) {
 		HotBackupPreparation preparation;
-		if (dependencies_.hotBackup) {
-			preparation = dependencies_.hotBackup->Prepare(request, stopToken);
-		}
-		if (preparation.status == HotBackupStatus::Rejected
+                if (options.coordinatedRead.has_value()) {
+                    preparation.status =
+                        *options.coordinatedRead ? HotBackupStatus::Coordinated : HotBackupStatus::Degraded;
+                } else if (dependencies_.hotBackup) {
+                    preparation = dependencies_.hotBackup->Prepare(request, stopToken);
+                }
+                if (preparation.status == HotBackupStatus::Rejected
             || (request.protect && preparation.status != HotBackupStatus::Coordinated)) {
 			BackupResult rejected = MakeBackupFailure(
 				cancelled() ? OperationCode::Cancelled : OperationCode::BackupFailed,
@@ -768,6 +800,8 @@ BackupResult BackupService::RunCore(
             || !MatchesCompleteSource(request.sourcePath, staged, currentState,
                 [&](const NativeFs::path& relative) { return backupRules.Matches(
                     request.sourcePath / relative, sourcePath, originalSourcePath); }, error, stopToken)) return reject(error);
+        if (options.finishLiveRead && !options.finishLiveRead())
+            return reject("World freeze continuity could not be confirmed.");
         if (cancelled()) return reject("Cancelled before protection commit.");
         if (!historyWritable()) return MakeBackupFailure(OperationCode::MigrationRequired, BackupOutcome::Failed,
             "backup.protection.history_blocked", "History migration blocks the protection commit.");
@@ -778,6 +812,8 @@ BackupResult BackupService::RunCore(
         result.code = OperationCode::NoChanges; result.outcome = BackupOutcome::NoChanges;
         result.archivePath = destinationFolder / pinned.file; result.historyEntry = pinned.entry;
         result.diagnostics.push_back(MakeDiagnostic("backup.protection.reused", DiagnosticSeverity::Info));
+        if (options.onLocalCommit)
+            options.onLocalCommit(result);
         if (options.onProtectedCommit) options.onProtectedCommit(result);
         return result;
     };
@@ -988,6 +1024,10 @@ execute_backup:
 			backupSucceeded = runArchiveCommand(command);
 		}
 
+        // Ordinary backups have sealed their live input once the archiver returns.
+        if (backupSucceeded && !request.protect && options.finishLiveRead && !options.finishLiveRead())
+            deferredDiagnostics.push_back(MakeDiagnostic("backup.coordination_lost", DiagnosticSeverity::Warning));
+
         if (backupSucceeded)
         {
 			BACKUP_INFO("Backup archive completed.");
@@ -1023,54 +1063,97 @@ execute_backup:
 					wstring_to_utf8(createdArchivePath.filename().wstring()));
 			}
 
+                        HistoryEntry historyEntry;
+                        {
+                            if (archiveRunner.Execute({L"t", archivePath}, {}, config.useLowPriority).status !=
+                                ProcessStatus::Succeeded)
+                                return MakeBackupFailure(
+                                    cancelled() ? OperationCode::Cancelled : OperationCode::BackupFailed,
+                                    BackupOutcome::Failed,
+                                    cancelled() ? "backup.cancelled" : "backup.archive.verify_failed");
 
-   {
-    if (archiveRunner.Execute({L"t", archivePath}, {}, config.useLowPriority).status != ProcessStatus::Succeeded)
-     return MakeBackupFailure(cancelled() ? OperationCode::Cancelled : OperationCode::BackupFailed,
-         BackupOutcome::Failed, cancelled() ? "backup.cancelled" : "backup.archive.verify_failed");
+                            if (request.protect) {
+                                string error;
+                                auto reject = [&]() {
+                                    return MakeBackupFailure(
+                                        cancelled() ? OperationCode::Cancelled : OperationCode::VerificationFailed,
+                                        BackupOutcome::Failed, "backup.protection.verify_failed", error);
+                                };
+                                const auto staged = stagingRoot / L"verify-created";
+                                if (backupTypeStr == L"Smart") {
+                                    RestoreRequest previous;
+                                    previous.config = config;
+                                    previous.world = request.world;
+                                    previous.archive = previousLastBackupFile;
+                                    RestoreServiceDependencies restoreDependencies;
+                                    restoreDependencies.paths = dependencies_.paths;
+                                    restoreDependencies.archiveRunnerFactory =
+                                        [&archiveRunner](const auto&, const auto&, auto) { return archiveRunner; };
+                                    if (!RestoreService(std::move(restoreDependencies))
+                                             .StageVerifiedSnapshot(previous, staged, error, stopToken))
+                                        return reject();
+                                    for (const auto& deleted : changeSet.deletedFiles) {
+                                        error_code ec;
+                                        NativeFs::remove(staged / deleted, ec);
+                                        if (ec) {
+                                            error = ec.message();
+                                            return reject();
+                                        }
+                                    }
+                                }
+                                if (!archiveRunner.ValidateMembers(archivePath, error, config.useLowPriority) ||
+                                    archiveRunner
+                                            .Execute({L"x", archivePath, L"-o" + staged.wstring(), L"-y"}, {},
+                                                     config.useLowPriority)
+                                            .status != ProcessStatus::Succeeded)
+                                    return reject();
+                                if (!RestoreWorkspace::ValidateSafeTree(staged, error, stopToken))
+                                    return reject();
+                                error_code ec;
+                                NativeFs::remove_all(
+                                    staged / FolderRewindFormat::kInternalRestoreMarkerDirectoryName, ec);
+                                if (ec) {
+                                    error = ec.message();
+                                    return reject();
+                                }
+                                if (!MatchesCompleteSource(
+                                        request.sourcePath, staged, currentState,
+                                        [&](const NativeFs::path& relative) {
+                                            return backupRules.Matches(request.sourcePath / relative, sourcePath,
+                                                                       originalSourcePath);
+                                        },
+                                        error, stopToken))
+                                    return reject();
+                                if (cancelled())
+                                    return MakeBackupFailure(OperationCode::Cancelled, BackupOutcome::Failed,
+                                                             "backup.cancelled");
+                            }
 
-    if (request.protect) {
-        string error;
-        auto reject = [&]() {
-            return MakeBackupFailure(cancelled() ? OperationCode::Cancelled : OperationCode::VerificationFailed,
-                BackupOutcome::Failed, "backup.protection.verify_failed", error);
-        };
-        const auto staged = stagingRoot / L"verify-created";
-        if (backupTypeStr == L"Smart") {
-            RestoreRequest previous;
-            previous.config = config; previous.world = request.world; previous.archive = previousLastBackupFile;
-            RestoreServiceDependencies restoreDependencies;
-            restoreDependencies.paths = dependencies_.paths;
-            restoreDependencies.archiveRunnerFactory = [&archiveRunner](const auto&, const auto&, auto) { return archiveRunner; };
-            if (!RestoreService(std::move(restoreDependencies)).StageVerifiedSnapshot(previous, staged, error, stopToken))
-                return reject();
-            for (const auto& deleted : changeSet.deletedFiles) {
-                error_code ec;
-                NativeFs::remove(staged / deleted, ec);
-                if (ec) { error = ec.message(); return reject(); }
-            }
-        }
-        if (!archiveRunner.ValidateMembers(archivePath, error, config.useLowPriority)
-            || archiveRunner.Execute({L"x", archivePath, L"-o" + staged.wstring(), L"-y"},
-                {}, config.useLowPriority).status != ProcessStatus::Succeeded) return reject();
-        if (!RestoreWorkspace::ValidateSafeTree(staged, error, stopToken)) return reject();
-        error_code ec;
-        NativeFs::remove_all(staged / FolderRewindFormat::kInternalRestoreMarkerDirectoryName, ec);
-        if (ec) { error = ec.message(); return reject(); }
-        if (!MatchesCompleteSource(request.sourcePath, staged, currentState,
-                [&](const NativeFs::path& relative) { return backupRules.Matches(
-                    request.sourcePath / relative, sourcePath, originalSourcePath); }, error, stopToken)) return reject();
-        if (cancelled()) return MakeBackupFailure(OperationCode::Cancelled, BackupOutcome::Failed, "backup.cancelled");
-    }
-
-    while (NativeFs::exists(finalArchivePath)) {
-     finalArchivePath = destinationFolder / FolderRewindFormat::GenerateArchiveFileName(
-      backupTypeStr, storageFolderName, comment, config.zipFormat);
-    }
-    if (backupTypeStr != L"Smart") basedOnBackupFile = finalArchivePath.filename().wstring();
-    NativeFs::rename(archivePath, finalArchivePath);
-    archivePath = finalArchivePath.wstring();
-   }
+                            if (request.protect && options.finishLiveRead && !options.finishLiveRead())
+                                return MakeBackupFailure(OperationCode::VerificationFailed, BackupOutcome::Failed,
+                                                         "backup.protection.freeze_unconfirmed");
+                            while (NativeFs::exists(finalArchivePath)) {
+                                finalArchivePath = destinationFolder / FolderRewindFormat::GenerateArchiveFileName(
+                                                                           backupTypeStr, storageFolderName,
+                                                                           comment, config.zipFormat);
+                            }
+                            if (backupTypeStr != L"Smart")
+                                basedOnBackupFile = finalArchivePath.filename().wstring();
+                            historyEntry.configId = config.configId;
+                            historyEntry.timestamp_str = FolderRewindFormat::MakeLocalHistoryTimestampString();
+                            historyEntry.worldPath = request.sourcePath.wstring();
+                            historyEntry.worldName = storageFolderName;
+                            historyEntry.backupFile = finalArchivePath.filename().wstring();
+                            historyEntry.backupType = backupTypeStr;
+                            historyEntry.isPartialBackup =
+                                independentPartial || FolderRewindFormat::IsSmartBackupType(backupTypeStr);
+                            historyEntry.comment = comment;
+                            historyEntry.isImportant = request.protect;
+                            if (options.beforeNewHistoryEntry)
+                                options.beforeNewHistoryEntry(historyEntry, NativeFs::path(archivePath));
+                            NativeFs::rename(archivePath, finalArchivePath);
+                            archivePath = finalArchivePath.wstring();
+                        }
    if (backupTypeStr == L"Smart" && previousLastBackupFile == NativeFs::path(archivePath).filename().wstring())
     return MakeBackupFailure(OperationCode::BackupFailed, BackupOutcome::Failed, "backup.chain.self_reference");
 		wstring completedBackupFile = NativeFs::path(archivePath).filename().wstring();
@@ -1126,16 +1209,6 @@ execute_backup:
 			publish("backup.metadata.committed_not_durable");
 		}
 
-		HistoryEntry historyEntry;
-		historyEntry.configId = config.configId;
-		historyEntry.timestamp_str = FolderRewindFormat::MakeLocalHistoryTimestampString();
-		historyEntry.worldPath = request.sourcePath.wstring();
-		historyEntry.worldName = storageFolderName;
-		historyEntry.backupFile = completedBackupFile;
-		historyEntry.backupType = backupTypeStr;
-		historyEntry.isPartialBackup = independentPartial || FolderRewindFormat::IsSmartBackupType(backupTypeStr);
-		historyEntry.comment = comment;
-        historyEntry.isImportant = request.protect;
         bool historyCommitted = false;
         if (request.protect && !metadataDurabilityWarning && historyWritable() && !cancelled()) {
             const auto mutation = dependencies_.history->Mutate(config.configId, dependencies_.paths.HistoryFile(),
@@ -1181,11 +1254,8 @@ execute_backup:
 			publish("backup.failed", {{"error", "history_commit_failed"}});
 			return failure;
 		}
-		if (dependencies_.enforceRetention && !options.deferRetention && !independentPartial) {
-			dependencies_.enforceRetention(request, historyEntry, stopToken);
-		}
 
-		publish("backup.completed", {
+                publish("backup.completed", {
 			{"config_id", wstring_to_utf8(config.configId)},
 			{"world", wstring_to_utf8(storageFolderName)},
 			{"file", wstring_to_utf8(completedBackupFile)}});
@@ -1216,16 +1286,30 @@ execute_backup:
 		}
 		result.diagnostics.insert(result.diagnostics.end(),
 			deferredDiagnostics.begin(), deferredDiagnostics.end());
-        if (request.protect && options.onProtectedCommit) options.onProtectedCommit(result);
-		if (dependencies_.cloudPost && !cancelled()) {
+                if (options.onLocalCommit)
+                    options.onLocalCommit(result);
+                if (request.protect && options.onProtectedCommit)
+                    options.onProtectedCommit(result);
+                if (dependencies_.enforceRetention && !options.deferRetention && !independentPartial) {
+                    try {
+                        dependencies_.enforceRetention(request, historyEntry, stopToken);
+                    } catch (...) {
+                        result.code = OperationCode::PartialSuccess;
+                        result.diagnostics.push_back(
+                            MakeDiagnostic("backup.retention.failed", DiagnosticSeverity::Warning));
+                    }
+                }
+                if (dependencies_.cloudPost && !cancelled()) {
             try {
                 result.cloud = dependencies_.cloudPost->Run(request, historyEntry, stopToken);
             } catch (const exception& error) {
-                if (!request.protect) throw;
+                if (!request.protect && !options.onLocalCommit)
+                    throw;
                 result.cloud.status = CloudPostStatus::Failed;
                 result.cloud.diagnostics.push_back(MakeDiagnostic("backup.cloud.post_failed", DiagnosticSeverity::Warning, error.what()));
             } catch (...) {
-                if (!request.protect) throw;
+                if (!request.protect && !options.onLocalCommit)
+                    throw;
                 result.cloud.status = CloudPostStatus::Failed;
                 result.cloud.diagnostics.push_back(MakeDiagnostic("backup.cloud.post_failed", DiagnosticSeverity::Warning, "Unknown cloud post-processing failure."));
             }
@@ -1240,10 +1324,10 @@ execute_backup:
 			}
 		}
 		if (cancelled() && result.cloud.status != CloudPostStatus::Failed && !request.protect) {
-			result.code = OperationCode::Cancelled;
-			result.diagnostics.push_back(MakeDiagnostic(
-				"backup.cancelled", DiagnosticSeverity::Warning,
-				"Cancellation was requested after the local backup committed."));
+                    result.code = options.onLocalCommit ? OperationCode::PartialSuccess : OperationCode::Cancelled;
+                    result.diagnostics.push_back(
+                        MakeDiagnostic("backup.cancelled", DiagnosticSeverity::Warning,
+                                       "Cancellation was requested after the local backup committed."));
 		}
 		return result;
         }
