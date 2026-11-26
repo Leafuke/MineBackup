@@ -45,7 +45,8 @@ struct BackupExecutionOptions {
     std::optional<bool> coordinatedRead;
     std::function<bool()> finishLiveRead;
     std::function<void(const BackupResult&)> onLocalCommit;
-    std::function<void(const HistoryEntry&, const std::filesystem::path&)> beforeNewHistoryEntry;
+    std::function<void(const HistoryEntry&, const std::filesystem::path&, const std::vector<Diagnostic>&)>
+        beforeNewHistoryEntry;
 };
 
 enum class HotBackupStatus {

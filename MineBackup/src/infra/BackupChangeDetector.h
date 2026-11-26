@@ -35,8 +35,9 @@ struct BackupScanResult {
 	std::string failureDetail;
 	BackupScanStatus status = BackupScanStatus::NoChange;
 	std::map<std::wstring, FolderRewindFormat::FileState> currentState;
+	std::map<std::wstring, FolderRewindFormat::FileState> previousState;
 	BackupChangeSet changes;
-	std::vector<std::filesystem::path> changedFiles;
+	std::vector<std::wstring> needsRecapture;
 	std::wstring previousLastBackupFileName;
 	std::wstring previousBasedOnFullBackup;
 };

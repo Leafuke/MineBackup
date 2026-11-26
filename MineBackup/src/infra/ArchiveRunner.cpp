@@ -77,12 +77,12 @@ ArchiveInventory ArchiveRunner::ParseMemberListing(const string& listing) {
         bool members = false;
         map<string, string> record;
         map<wstring, bool> paths;
+        set<wstring> explicitDirectories;
         auto addPath = [&](const wstring& path, bool directory) {
             auto [position, inserted] = paths.emplace(path, directory);
             if (!inserted && (!directory || !position->second))
                 throw runtime_error("Duplicate or conflicting archive member: " + wstring_to_utf8(path));
             if (paths.size() > 1000000) throw runtime_error("Archive inventory exceeds the safety limit.");
-            return inserted;
         };
         auto finish = [&] {
             if (record.empty()) return;
@@ -133,13 +133,14 @@ ArchiveInventory ArchiveRunner::ParseMemberListing(const string& listing) {
                 addPath(path.substr(0, slash), true);
                 start = slash + 1;
             }
-            // An implicit parent followed by one explicit directory is valid.
-            // Duplicate files and file/directory conflicts are never valid.
-            if (addPath(path, directory) || directory)
+            addPath(path, directory);
+            // A parent implied by a child is distinct from an explicit directory record.
+            if (directory && !explicitDirectories.insert(path).second)
+                inventory.hasDuplicateDirectories = true;
+            else
                 inventory.members.push_back({std::move(path), directory, size});
             record.clear();
         };
-        set<wstring> explicitDirectories;
         while (getline(input, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line == "----------" && !members) { members = true; continue; }
@@ -153,11 +154,6 @@ ArchiveInventory ArchiveRunner::ParseMemberListing(const string& listing) {
         }
         finish();
         if (!members || inventory.members.empty()) throw runtime_error("Archive member listing is missing or unrecognized.");
-        vector<ArchiveMember> unique;
-        for (auto& member : inventory.members) {
-            if (!member.directory || explicitDirectories.insert(member.path).second) unique.push_back(std::move(member));
-        }
-        inventory.members = std::move(unique);
     } catch (const exception& exception) {
         inventory.members.clear();
         inventory.status = ProcessStatus::ExitedWithError;

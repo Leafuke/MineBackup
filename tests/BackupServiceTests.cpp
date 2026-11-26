@@ -47,29 +47,59 @@ string ReadFixture(const filesystem::path& path) {
 	return string((istreambuf_iterator<char>(input)), istreambuf_iterator<char>());
 }
 
+string FileListingEntry(const string& path, uintmax_t size) {
+	return "Path = " + path + "\nFolder = -\nSize = " + to_string(size) + "\n\n";
+}
+
 ArchiveRunner MakeFakeArchiveRunner(
 	const shared_ptr<int>& processCount,
 	stop_token stopToken,
 	size_t archiveSize = 128 * 1024,
 	bool createArchive = true,
-	function<void(const ProcessSpec&)> inspect = {}) {
+	function<void(const ProcessSpec&)> inspect = {},
+	function<void(ProcessResult&)> inspectListing = {}) {
 	ExternalToolResolution resolution;
 	resolution.available = true;
 	resolution.executable = filesystem::path(L"fake-7zz");
 	resolution.source = ExternalToolSource::Managed;
+	auto listing = make_shared<string>();
 	return ArchiveRunner(
 		std::move(resolution),
 		stopToken,
-		[processCount, archiveSize, createArchive, inspect](const ProcessSpec& spec, stop_token token) {
+		[processCount, archiveSize, createArchive, inspect, inspectListing, listing](const ProcessSpec& spec, stop_token token) {
 			ProcessResult result;
 			if (token.stop_requested()) {
 				result.status = ProcessStatus::Cancelled;
 				return result;
 			}
-			if (!spec.arguments.empty() && spec.arguments.front() == L"t") { result.status=ProcessStatus::Succeeded; return result; }
+			result.status = ProcessStatus::Succeeded;
+			result.exitCode = 0;
+			if (spec.arguments.front() == L"t") return result;
+			if (spec.arguments.front() == L"l") {
+				result.standardOutput = *listing;
+				if (inspectListing) inspectListing(result);
+				return result;
+			}
 			++*processCount;
 			if (inspect) inspect(spec);
 			if (createArchive) {
+				*listing = "----------\n";
+				for (const auto& argument : spec.arguments) {
+					if (!argument.starts_with(L"@")) continue;
+					istringstream input(ReadFixture(filesystem::path(argument.substr(1))));
+					string line;
+					while (getline(input, line)) {
+						const auto relative = filesystem::path(utf8_to_wstring(line));
+						*listing += FileListingEntry(wstring_to_utf8(relative.generic_wstring()),
+							filesystem::file_size(spec.workingDirectory / relative));
+					}
+				}
+				if (spec.arguments.back() == L"*") {
+					const auto markerPath = filesystem::path(FolderRewindFormat::kInternalRestoreMarkerDirectoryName)
+						/ FolderRewindFormat::kInternalRestoreMarkerFileName;
+					*listing += FileListingEntry(wstring_to_utf8(markerPath.generic_wstring()),
+						filesystem::file_size(spec.workingDirectory / markerPath));
+				}
 				for (const auto& argument : spec.arguments) {
 					const filesystem::path candidate(argument);
 					if (candidate.extension() != L".7z") continue;
@@ -79,8 +109,6 @@ ArchiveRunner MakeFakeArchiveRunner(
 					break;
 				}
 			}
-			result.status = ProcessStatus::Succeeded;
-			result.exitCode = 0;
 			return result;
 		});
 }
@@ -217,6 +245,133 @@ void RunScanReuseContracts(TestContext& test, const filesystem::path& temporaryR
 				"Full and Forced Full must establish a new complete checkpoint");
 		}
 	}
+}
+
+void RunCaptureEvidenceContracts(TestContext& test, const filesystem::path& temporaryRoot) {
+	const auto root = temporaryRoot / "capture-evidence";
+	const auto world = root / "saves" / "world";
+	const auto changing = world / "region" / "r.0.0.mca";
+	WriteFixture(changing, "baseline");
+	WriteFixture(world / "inherited.dat", "parent payload");
+	WriteFixture(world / "deleted.dat", "removed in the delta");
+
+	BackupRequest request;
+	request.config.configId = L"capture";
+	request.config.saveRoot = (root / "saves").wstring();
+	request.config.backupPath = (root / "backups").wstring();
+	request.config.backupMode = 2;
+	request.config.maxSmartBackupsPerFull = 0;
+	request.world = {request.config.configId, L"world"};
+	request.sourcePath = world;
+
+	BackupServiceDependencies dependencies;
+	dependencies.paths.runtimeRoot = root / "runtime";
+	vector<HistoryEntry> history;
+	dependencies.addHistory = [&](const HistoryEntry& entry) { history.push_back(entry); return true; };
+	bool growDuringCapture = false;
+	function<void(ProcessResult&)> alterListing;
+	dependencies.archiveRunnerFactory = [&](const auto&, const auto&, stop_token token) {
+		return MakeFakeArchiveRunner(make_shared<int>(0), token, 1, true, [&](const ProcessSpec&) {
+			if (growDuringCapture) {
+				const auto time = filesystem::last_write_time(changing);
+				WriteFixture(changing, "grew after the initial inventory");
+				filesystem::last_write_time(changing, time);
+			}
+		}, alterListing);
+	};
+
+	const auto initial = BackupService(dependencies).Run(request);
+	test.Expect(initial.code == OperationCode::Success, "capture evidence fixture establishes a Full parent");
+	if (!initial.historyEntry) return;
+	FolderRewindFormat::StoragePaths storage;
+	if (!FolderRewindFormat::TryResolveStoragePaths(request.config.backupPath, L"world", world.wstring(), storage))
+		return;
+
+	WriteFixture(changing, "next");
+	WriteFixture(world / "added.dat", "new payload");
+	filesystem::remove(world / "deleted.dat");
+	growDuringCapture = true;
+	BackupExecutionOptions driftOptions;
+	int liveReadFinishes = 0;
+	int memberListings = 0;
+	driftOptions.finishLiveRead = [&] { ++liveReadFinishes; return true; };
+	alterListing = [&](ProcessResult&) {
+		++memberListings;
+		test.Expect(liveReadFinishes == 1, "ordinary live read finishes before offline listing");
+	};
+	const auto drifted = BackupService(dependencies).Run(request, {}, driftOptions);
+	alterListing = {};
+	growDuringCapture = false;
+	FolderRewindFormat::MetadataState state;
+	FolderRewindFormat::ChangeRecord record;
+	auto load = [&](const BackupResult& result) {
+		return result.historyEntry
+			&& FolderRewindMetadataStore::LoadState(storage.metadataDir, state)
+			&& FolderRewindMetadataStore::LoadRecord(storage.metadataDir, result.historyEntry->backupFile, record);
+	};
+	const bool loadedDrift = load(drifted);
+	test.Expect(drifted.code == OperationCode::Success && loadedDrift && memberListings == 1
+		&& ranges::any_of(drifted.diagnostics, [](const Diagnostic& d) {
+			return d.eventId == "capture.source_size_drift" && d.severity == DiagnosticSeverity::Warning;
+		}), "ordinary size drift commits with a warning");
+	if (!loadedDrift) return;
+	const wstring path = L"region/r.0.0.mca";
+	const bool matchingStats = state.fileStates.contains(path)
+		&& state.fileStates.at(path).size == filesystem::file_size(changing)
+		&& state.fileStates.at(path).lastWriteTimeUtc
+			== FolderRewindFormat::FormatFileTimeUtc(filesystem::last_write_time(changing));
+	test.Expect(matchingStats && state.hasRecapturePaths && state.fileStates.contains(L"inherited.dat")
+		&& state.fileStates.contains(L"added.dat") && !state.fileStates.contains(L"deleted.dat")
+		&& record.backupType == L"Smart" && record.captureSizeDrift && record.needsRecapture == vector<wstring>{path}
+		&& record.addedFiles == vector<wstring>{L"added.dat"} && record.modifiedFiles == vector<wstring>{path}
+		&& record.deletedFiles == vector<wstring>{L"deleted.dat"},
+		"Smart persists the actual delta size, inherited files, deletions and recapture requirement");
+
+	request.config.blacklist = {L"region"};
+	WriteFixture(world / "added.dat", "included change");
+	const auto excluded = BackupService(dependencies).Run(request);
+	test.Expect(load(excluded) && state.fileStates.contains(path) && state.hasRecapturePaths
+		&& record.needsRecapture == vector<wstring>{path} && !record.captureSizeDrift,
+		"Smart carries an excluded path's parent state and recapture requirement");
+
+	request.config.blacklist.clear();
+	const auto recaptured = BackupService(dependencies).Run(request);
+	test.Expect(recaptured.code == OperationCode::Success && load(recaptured)
+		&& record.modifiedFiles == vector<wstring>{path} && record.needsRecapture.empty()
+		&& !state.hasRecapturePaths, "a fresh service re-reads a marked file with identical size and timestamp");
+
+	BackupExecutionOptions options;
+	int finishes = 0;
+	options.finishLiveRead = [&] { ++finishes; return false; };
+	const auto unchanged = BackupService(dependencies).Run(request, {}, options);
+	test.Expect(unchanged.code == OperationCode::NoChanges && finishes == 1
+		&& ranges::any_of(unchanged.diagnostics, [](const Diagnostic& d) {
+			return d.eventId == "backup.coordination_lost";
+		}), "NoChanges finishes live reading and keeps its coordination warning");
+
+	WriteFixture(world / "dir" / "extra.dat", "one more file");
+	WriteFixture(world / "second.dat", "another file");
+	const auto parentState = ReadFixture(storage.statePath);
+	const auto originalHistoryCount = history.size();
+	const string validEntries = FileListingEntry("dir/extra.dat", 13) + FileListingEntry("second.dat", 12);
+	const string parentDirectory = "Path = dir\nFolder = +\nSize = 0\n\n";
+	for (const auto& badListing : {
+		FileListingEntry("dir/extra.dat", 13),
+		validEntries + FileListingEntry("unplanned.dat", 10),
+		validEntries + FileListingEntry("dir/extra.dat", 13),
+		validEntries + FileListingEntry("../escaped.dat", 10),
+		validEntries + "Path = unrelated\nFolder = +\nSize = 0\n\n",
+		validEntries + parentDirectory + parentDirectory}) {
+		alterListing = [&](ProcessResult& listing) { listing.standardOutput = "----------\n" + badListing; };
+		const auto rejected = BackupService(dependencies).Run(request);
+		test.Expect(rejected.code == OperationCode::VerificationFailed && !rejected.historyEntry
+			&& history.size() == originalHistoryCount && ReadFixture(storage.statePath) == parentState,
+			"invalid candidate inventory fails without changing history or the baseline");
+	}
+	alterListing = [&](ProcessResult& listing) { listing.standardOutput += parentDirectory; };
+	const auto withParentDirectory = BackupService(dependencies).Run(request);
+	test.Expect(withParentDirectory.code == OperationCode::Success,
+		"an explicit directory that is also an implied parent is accepted once");
 }
 
 void RunOneShotSelectionContracts(TestContext& test, const filesystem::path& temporaryRoot) {
@@ -785,6 +940,7 @@ void RunBackupServiceTests(
 	}
 
 	RunScanReuseContracts(test, temporaryRoot);
+	RunCaptureEvidenceContracts(test, temporaryRoot);
 	RunOneShotSelectionContracts(test, temporaryRoot);
 	const filesystem::path root = temporaryRoot / "backup-service";
 	const filesystem::path world = root / "saves" / "world";

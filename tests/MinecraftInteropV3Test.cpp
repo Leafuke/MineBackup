@@ -6,6 +6,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <mutex>
 #include <thread>
 using namespace minebackup::interop;
 using namespace std::chrono_literals;
@@ -134,6 +135,150 @@ void Lifecycle(const Path& root) {
     }
     Require(blocked, "Ancestor restore escaped reservation");
 }
+void CompleteBackupSteps(MinecraftInterop& api, const std::string& op, const std::string& session) {
+    std::string frozen;
+    for (const std::string kind : {"saveAndFreeze", "thaw"}) {
+        auto step = Until([&]() -> Json {
+            const auto snapshot = Request(api, "get", {{"operationId", op}, {"sessionId", session}});
+            return snapshot.contains("step") && snapshot.at("step").at("kind") == kind
+                ? snapshot.at("step") : Json(nullptr);
+        });
+        Json action = {{"operationId", op}, {"sessionId", session},
+                       {"stepId", step.at("stepId")}, {"verb", "claim"}};
+        Request(api, "step", action);
+        action["verb"] = "ack";
+        if (kind == "saveAndFreeze") {
+            frozen = step.at("stepId").get<std::string>();
+            action["outcome"] = "frozen";
+        } else {
+            Require(step.at("releasesStepId") == frozen, "Thaw references the original freeze");
+            action["outcome"] = "thawed";
+            action["continuous"] = true;
+        }
+        Request(api, "step", action);
+    }
+}
+
+void CaptureReceipt(const Path& root, bool interrupted) {
+    const auto op = NewId(), session = NewId();
+    const auto world = root / "saves" / "world";
+    std::filesystem::create_directories(world);
+    Config config;
+    config.configId = L"capture";
+    config.saveRoot = world.parent_path().wstring();
+    config.backupPath = (root / "backups").wstring();
+    config.worlds = {{L"world", L"World"}};
+    FolderRewindFormat::StoragePaths storage;
+    Require(FolderRewindFormat::TryResolveStoragePaths(config.backupPath, L"world", world.wstring(), storage),
+            "Capture receipt storage binding");
+    std::filesystem::create_directories(storage.backupSubDir);
+    HistoryEntry entry;
+    entry.configId = config.configId;
+    entry.worldPath = world.wstring();
+    entry.worldName = storage.folderName;
+    entry.backupType = L"Full";
+    entry.backupFile = L"[Full]-capture.7z";
+    entry.timestamp_str = FolderRewindFormat::MakeLocalHistoryTimestampString();
+    const auto staged = root / "staged.7z", committed = storage.backupSubDir / entry.backupFile;
+    const auto warningCodes = Json::array({"capture.source_size_drift"});
+    const std::vector<Diagnostic> diagnostics{{"capture.source_size_drift", DiagnosticSeverity::Warning, {}}};
+
+    Backend backend;
+    backend.paths.stateRoot = root / "state";
+    backend.configs = [config] { return std::map<int, Config>{{1, config}}; };
+    std::vector<HistoryEntry> history;
+    backend.history = [&](int, const Config&) { return history; };
+    MinecraftInterop* current = nullptr;
+    bool firstTerminalHadWarning = false;
+    backend.backup = [&](const BackupRequest&, BackupExecutionOptions options, std::stop_token) {
+        Require(options.finishLiveRead(), "Capture receipt requires expected thaw");
+        std::ofstream(staged).put('x');
+        options.beforeNewHistoryEntry(entry, staged, diagnostics);
+        std::filesystem::rename(staged, committed);
+        history.push_back(entry);
+        if (interrupted) throw Error("result_unknown");
+        BackupResult created;
+        created.code = OperationCode::Success;
+        created.outcome = BackupOutcome::Created;
+        created.historyEntry = entry;
+        created.archivePath = committed;
+        created.diagnostics = diagnostics;
+        options.onLocalCommit(created);
+        const auto snapshot = Request(*current, "get", {{"operationId", op}});
+        firstTerminalHadWarning = snapshot.value("warningCodes", Json::array()) == warningCodes;
+        return created;
+    };
+    {
+        MinecraftInterop api(backend, root / "discovery");
+        current = &api;
+        Json target = {{"sessionId", session}, {"worldRoot", PathUtf8(world)}, {"environment", "integrated"}};
+        target["targetRef"] = Request(api, "match", target).at("targets").at(0).at("targetRef");
+        auto binding = Request(api, "bind", target);
+        Request(api, "submit", {{"operationId", op}, {"kind", "backup"}, {"targetRef", target.at("targetRef")},
+                               {"sessionId", session}, {"bindingId", binding.at("bindingId")},
+                               {"admissionRef", binding.at("admissionRef")}, {"options", Json::object()}});
+        CompleteBackupSteps(api, op, session);
+        Until([&]() -> Json {
+            const auto snapshot = Request(api, "get", {{"operationId", op}});
+            return snapshot.at("state") == (interrupted ? "unresolved" : "finished") ? snapshot : Json(nullptr);
+        });
+    }
+    if (!interrupted)
+        Require(firstTerminalHadWarning, "The first terminal backup snapshot includes capture warnings");
+    MinecraftInterop restarted(backend, root / "discovery");
+    const auto recovered = Request(restarted, "get", {{"operationId", op}});
+    Require(recovered.at("result").at("outcome") == "succeeded"
+            && recovered.at("result").at("effect") == "created"
+            && recovered.at("warningCodes") == warningCodes,
+            "Committed capture warning survives terminal receipt recovery");
+}
+
+void CancelledBackupThaws(const Path& root) {
+    const auto world = root / "saves" / "world";
+    std::filesystem::create_directories(world);
+    Config config;
+    config.configId = L"cancelled-read";
+    config.saveRoot = world.parent_path().wstring();
+    config.backupPath = (root / "backups").wstring();
+    config.worlds = {{L"world", L"World"}};
+    Backend backend;
+    backend.paths.stateRoot = root / "state";
+    backend.configs = [config] { return std::map<int, Config>{{1, config}}; };
+    const auto session = NewId();
+    std::promise<std::string> operation;
+    auto operationId = operation.get_future();
+    std::once_flag notified;
+    MinecraftInterop api(backend, root / "discovery", [&](const std::string&, const std::string& frame) {
+        std::call_once(notified, [&] {
+            operation.set_value(Decode(frame).at("operationId").get<std::string>());
+        });
+    });
+    Json target = {{"sessionId", session}, {"worldRoot", PathUtf8(world)}, {"environment", "integrated"}};
+    target["targetRef"] = Request(api, "match", target).at("targets").at(0).at("targetRef");
+    Request(api, "bind", target);
+    BackupRequest request;
+    request.config = config;
+    request.world = {config.configId, L"world"};
+    request.sourcePath = world;
+    std::stop_source stop;
+    auto backup = std::async(std::launch::async, [&] {
+        return api.LocalBackup(request, [&](BackupExecutionOptions options) {
+            Require(options.coordinatedRead == true, "Cancellation fixture acquired a freeze");
+            stop.request_stop();
+            BackupResult cancelled;
+            cancelled.code = OperationCode::Cancelled;
+            return cancelled;
+        }, stop.get_token());
+    });
+    Require(operationId.wait_for(4s) == std::future_status::ready, "Local backup did not report its operation");
+    const auto op = operationId.get();
+    CompleteBackupSteps(api, op, session);
+    const auto result = backup.get();
+    Require(result && result->code == OperationCode::Cancelled
+            && Request(api, "get", {{"operationId", op}}).at("result").at("outcome") == "cancelled",
+            "Cancelled operation thawed without losing its cancellation result");
+}
+
 void RestoreDecision(const Path& root, bool safeRollback) {
     Backend backend;
     backend.paths.stateRoot = root / "profile";
@@ -296,6 +441,9 @@ int main() {
     auto root = std::filesystem::temp_directory_path() / NewId();
     try {
         Lifecycle(root);
+        CaptureReceipt(root / "capture-terminal", false);
+        CaptureReceipt(root / "capture-recovery", true);
+        CancelledBackupThaws(root / "cancelled-backup");
         ReadAdmission(root / "guard-admission");
         Capacity(root / "capacity");
         RestoreDecision(root / "unsafe", false);

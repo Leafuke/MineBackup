@@ -152,8 +152,12 @@ void MinecraftInterop::ReconcileBackups() {
                                                {"backupRef", item.at("backupRef")}};
                                 if (candidate.at("protect") == true)
                                     s["result"]["important"] = true;
-                                if (candidate.value("degraded", false))
+                                if (candidate.contains("warningCodes"))
+                                    s["warningCodes"] = candidate.at("warningCodes");
+                                else if (candidate.value("degraded", false))
                                     s["warningCodes"] = {"coordination_lost"};
+                                else
+                                    s.erase("warningCodes");
                             });
                             break;
                         }

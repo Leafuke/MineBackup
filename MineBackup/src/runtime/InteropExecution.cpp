@@ -9,6 +9,18 @@ namespace minebackup::interop {
 using namespace std::chrono_literals;
 namespace {
 std::wstring W(const Json& j) { return utf8_to_wstring(j.get<std::string>()); }
+void AppendBackupWarnings(Json& codes, const std::vector<Diagnostic>& diagnostics, bool coordinationLost) {
+    auto append = [&](const std::string& code) {
+        if (std::find(codes.begin(), codes.end(), code) == codes.end())
+            codes.push_back(code);
+    };
+    if (coordinationLost) append("coordination_lost");
+    for (const auto& diagnostic : diagnostics) {
+        if (diagnostic.severity == DiagnosticSeverity::Warning)
+            append(diagnostic.eventId == "backup.coordination_lost" ? "coordination_lost" : diagnostic.eventId);
+    }
+}
+
 BackupRequest BuildBackup(const Target& t, const Json& opts) {
     BackupRequest b;
     b.config = t.config;
@@ -364,6 +376,7 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
         s["phase"] = "preflight";
     });
     Json counts = {{"created", 0}, {"unchanged", 0}, {"failed", 0}, {"cancelled", 0}};
+    Json batchWarnings = Json::array();
     Json failures = Json::array();
     for (const auto& t : w.targets) {
         if (kind == "backupAll" && stop.stop_requested()) {
@@ -526,9 +539,9 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
                 if (frozen.empty())
                     return !actor;
                 try {
-                    auto finished = now_();
-                    auto ack = Ask(op, actor->session, t.ref, "thaw", stop, frozen);
-                    Update(op, origin, [](Json& s) { s["phase"] = "processing"; });
+                    const auto finished = now_();
+                    // Cleanup uses the existing finite step budgets even after an operation is cancelled.
+                    const auto ack = Ask(op, actor->session, t.ref, "thaw", {}, frozen);
                     continuous = ack.at("continuous") == true && finished < end;
                 } catch (...) {
                     continuous = false;
@@ -545,14 +558,26 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
                         throw;
                 }
                 options.coordinatedRead = !frozen.empty();
-                options.finishLiveRead = thaw;
+                options.finishLiveRead = [&] {
+                    const bool sealed = thaw();
+                    try {
+                        Update(op, origin, [](Json& s) { s["phase"] = "processing"; });
+                    } catch (const std::exception& error) {
+                        MB_LOG_WARNING(logging::LogCategory::KnotLink, "interop.backup.phase_update_failed",
+                                       "Could not publish the processing phase for {}: {}", op, error.what());
+                    }
+                    return sealed;
+                };
             }
             if (kind == "backup")
-                options.beforeNewHistoryEntry = [&](const HistoryEntry& e, const Path& p) {
-                    receipts_.RememberBackup(op, {{"targetRef", t.ref},
-                                                  {"backupRef", ArchiveRef(t, e, p, true)},
-                                                  {"protect", request.protect},
-                                                  {"degraded", actor.has_value() && !continuous}});
+                options.beforeNewHistoryEntry = [&](const HistoryEntry& e, const Path& p,
+                                                    const std::vector<Diagnostic>& diagnostics) {
+                    Json candidate = {{"targetRef", t.ref}, {"backupRef", ArchiveRef(t, e, p, true)},
+                                      {"protect", request.protect}};
+                    Json warnings = Json::array();
+                    AppendBackupWarnings(warnings, diagnostics, actor.has_value() && !continuous);
+                    if (!warnings.empty()) candidate["warningCodes"] = std::move(warnings);
+                    receipts_.RememberBackup(op, std::move(candidate));
                 };
             Update(op, origin, [](Json& s) { s["phase"] = "reading"; });
             options.onLocalCommit = [&](const BackupResult& r) {
@@ -574,11 +599,12 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
                 }
                 if ((request.protect || r.outcome == BackupOutcome::Created) && !result.contains("backupRef"))
                     throw Error("result_unknown");
+                Json warnings = Json::array();
+                AppendBackupWarnings(warnings, r.diagnostics, actor.has_value() && !continuous);
                 Update(op, origin, [&](Json& s) {
                     s["state"] = "finished";
                     s["result"] = result;
-                    if (actor && !continuous)
-                        s["warningCodes"] = {"coordination_lost"};
+                    if (!warnings.empty()) s["warningCodes"] = warnings;
                 });
             };
             BackupResult r;
@@ -589,19 +615,15 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
                 throw;
             }
             thaw();
-            if (kind == "backup" && receipts_.Get(op).at("state") == "finished") {
-                Json warnings = Json::array();
-                if (actor && !continuous)
-                    warnings.push_back("coordination_lost");
-                for (const auto& d : r.diagnostics)
-                    if (d.severity == DiagnosticSeverity::Warning &&
-                        std::find(warnings.begin(), warnings.end(), d.eventId) == warnings.end())
-                        warnings.push_back(d.eventId);
-                if (!warnings.empty())
-                    Update(op, origin, [&](Json& s) { s["warningCodes"] = warnings; });
-            }
-            if (kind == "backup" && receipts_.Get(op).at("state") != "finished") {
-                if (!IsSuccessful(r.code)) {
+            if (kind == "backup") {
+                const auto saved = receipts_.Get(op);
+                if (saved.at("state") == "finished") {
+                    const auto previous = saved.value("warningCodes", Json::array());
+                    auto warnings = previous;
+                    AppendBackupWarnings(warnings, r.diagnostics, actor.has_value() && !continuous);
+                    if (warnings != previous)
+                        Update(op, origin, [&](Json& s) { s["warningCodes"] = warnings; });
+                } else if (!IsSuccessful(r.code)) {
                     Update(op, origin, [&](Json& s) {
                         s["state"] = "finished";
                         s["result"] = {{"outcome", r.code == OperationCode::Cancelled ? "cancelled" : "failed"},
@@ -622,6 +644,8 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
                 counts[key] = counts[key].get<int>() + 1;
                 if (r.code != OperationCode::Cancelled && !IsSuccessful(r.code) && failures.size() < 32)
                     failures.push_back(t.ref);
+                if (IsSuccessful(r.code))
+                    AppendBackupWarnings(batchWarnings, r.diagnostics, actor.has_value() && !continuous);
             }
         } catch (const std::exception&) {
             if (kind != "backupAll")
@@ -641,6 +665,8 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
                            {"failedTargets", failures}};
             if (!failures.empty())
                 s["result"]["code"] = "operation_failed";
+            if (!batchWarnings.empty())
+                s["warningCodes"] = batchWarnings;
         });
 }
 } // namespace minebackup::interop

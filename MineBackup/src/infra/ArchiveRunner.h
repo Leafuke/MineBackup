@@ -21,6 +21,7 @@ struct ArchiveInventory {
     std::vector<ArchiveMember> members;
     ProcessStatus status = ProcessStatus::FailedToStart;
     std::string error;
+    bool hasDuplicateDirectories = false;
     bool IsValid() const noexcept { return status == ProcessStatus::Succeeded && error.empty(); }
 };
 

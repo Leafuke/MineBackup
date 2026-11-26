@@ -142,6 +142,7 @@ bool WriteStateJson(
         || !sink(JsonStringLiteral(state.lastBackupFileName))
         || !sink(",\n  \"BasedOnFullBackup\": ")
         || !sink(JsonStringLiteral(state.basedOnFullBackup))
+        || (state.hasRecapturePaths && !sink(",\n  \"HasRecapturePaths\": true"))
         || !sink(",\n  \"FileStates\": {")) {
         return false;
     }
@@ -189,6 +190,11 @@ bool WriteRecordJson(
         || !WriteStringArrayJson(sink, "FullFileList", record.fullFileList)) {
         return false;
     }
+    if (!record.needsRecapture.empty()
+        && (!sink(",\n") || !WriteStringArrayJson(sink, "NeedsRecapture", record.needsRecapture))) {
+        return false;
+    }
+    if (record.captureSizeDrift && !sink(",\n  \"CaptureSizeDrift\": true")) return false;
     return sink("\n}\n");
 }
 
@@ -211,7 +217,14 @@ public:
     }
 
     bool null() override { return Primitive(); }
-    bool boolean(bool) override { return Primitive(); }
+    bool boolean(bool value) override {
+        if (!frames_.empty() && frames_.back().kind == Kind::Root
+            && frames_.back().key == "HasRecapturePaths") {
+            state_.hasRecapturePaths = value;
+            return true;
+        }
+        return Primitive();
+    }
     bool number_integer(number_integer_t value) override {
         if (frames_.empty()) return false;
         Frame& frame = frames_.back();
@@ -221,7 +234,7 @@ public:
             frame.fileState.size = static_cast<uintmax_t>(value);
             frame.sizeSeen = true;
         }
-        return true;
+        return Primitive();
     }
     bool number_unsigned(number_unsigned_t value) override {
         if (frames_.empty()) return false;
@@ -232,13 +245,14 @@ public:
             frame.fileState.size = static_cast<uintmax_t>(value);
             frame.sizeSeen = true;
         }
-        return true;
+        return Primitive();
     }
     bool number_float(number_float_t, const string_t&) override { return Primitive(); }
     bool string(string_t& value) override {
         if (frames_.empty()) return false;
         Frame& frame = frames_.back();
         if (frame.kind == Kind::FileStates) return false;
+        if (frame.kind == Kind::Root && frame.key == "HasRecapturePaths") return false;
         const wstring converted = utf8_to_wstring(value);
         if (frame.kind == Kind::Root) {
             if (frame.key == "Version") state_.version = converted;
@@ -261,6 +275,7 @@ public:
         }
 
         Frame& parent = frames_.back();
+        if (parent.kind == Kind::Root && parent.key == "HasRecapturePaths") return false;
         if (parent.kind == Kind::Root && parent.key == "FileStates") {
             state_.fileStates.clear();
             sawFileStates_ = true;
@@ -315,7 +330,8 @@ public:
         if (frames_.empty()) return false;
         const Frame& parent = frames_.back();
         if (parent.kind == Kind::FileStates
-            || (parent.kind == Kind::Root && parent.key == "FileStates")) {
+            || (parent.kind == Kind::Root
+                && (parent.key == "FileStates" || parent.key == "HasRecapturePaths"))) {
             return false;
         }
         frames_.push_back({Kind::IgnoredArray});
@@ -342,7 +358,8 @@ private:
         if (frames_.empty()) return false;
         const Frame& frame = frames_.back();
         return frame.kind != Kind::FileStates
-            && !(frame.kind == Kind::Root && frame.key == "FileStates");
+            && !(frame.kind == Kind::Root
+                && (frame.key == "FileStates" || frame.key == "HasRecapturePaths"));
     }
 
     vector<Frame> frames_;
@@ -378,7 +395,14 @@ public:
     }
 
     bool null() override { return Primitive(); }
-    bool boolean(bool) override { return Primitive(); }
+    bool boolean(bool value) override {
+        if (!frames_.empty() && frames_.back().kind == Kind::Root
+            && frames_.back().key == "CaptureSizeDrift") {
+            record_.captureSizeDrift = value;
+            return true;
+        }
+        return Primitive();
+    }
     bool number_integer(number_integer_t) override { return Primitive(); }
     bool number_unsigned(number_unsigned_t) override { return Primitive(); }
     bool number_float(number_float_t, const string_t&) override { return Primitive(); }
@@ -475,7 +499,7 @@ public:
 
 private:
     enum class Kind { Root, KnownArray, IgnoredObject, IgnoredArray };
-    enum class ArrayKind { Added, Modified, Deleted, Full };
+    enum class ArrayKind { Added, Modified, Deleted, Full, Recapture };
     struct Frame {
         Kind kind;
         std::string key;
@@ -487,6 +511,7 @@ private:
         else if (key == "ModifiedFiles") outKind = ArrayKind::Modified;
         else if (key == "DeletedFiles") outKind = ArrayKind::Deleted;
         else if (key == "FullFileList") outKind = ArrayKind::Full;
+        else if (key == "NeedsRecapture") outKind = ArrayKind::Recapture;
         else return false;
         return true;
     }
@@ -500,6 +525,7 @@ private:
         case ArrayKind::Modified: return record_.modifiedFiles;
         case ArrayKind::Deleted: return record_.deletedFiles;
         case ArrayKind::Full: return record_.fullFileList;
+        case ArrayKind::Recapture: return record_.needsRecapture;
         }
         return record_.fullFileList;
     }

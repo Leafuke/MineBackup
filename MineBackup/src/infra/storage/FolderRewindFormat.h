@@ -42,6 +42,8 @@ struct MetadataState {
     std::wstring lastBackupFileName;
     std::wstring basedOnFullBackup;
     std::map<std::wstring, FileState> fileStates;
+    // The paths themselves live in the record for lastBackupFileName.
+    bool hasRecapturePaths = false;
 };
 
 struct ChangeRecord {
@@ -56,6 +58,8 @@ struct ChangeRecord {
     // Complete snapshots belong to Full/Overwrite checkpoints. Smart records
     // keep this field empty and reconstruct state from their deltas.
     std::vector<std::wstring> fullFileList;
+    std::vector<std::wstring> needsRecapture;
+    bool captureSizeDrift = false;
 };
 
 struct ActiveHistoryEntry {

@@ -178,6 +178,18 @@ BackupScanResult BackupChangeDetector::Scan(
 		return result;
 	}
 
+	if (metadata.hasRecapturePaths) {
+		FolderRewindFormat::ChangeRecord record;
+		if (!FolderRewindMetadataStore::LoadRecord(metadataDirectory, metadata.lastBackupFileName, record)
+			|| record.needsRecapture.empty()
+			|| any_of(record.needsRecapture.begin(), record.needsRecapture.end(),
+				[&](const wstring& path) { return !metadata.fileStates.contains(path); })) {
+			collectOrFail(BackupScanStatus::MetadataInvalid);
+			return result;
+		}
+		result.needsRecapture = std::move(record.needsRecapture);
+	}
+
 	if (!CollectCurrentState(sourceRoot, result.currentState, excludePath, result.failureDetail)) {
 		result.status = BackupScanStatus::ScanFailed;
 		return result;
@@ -187,12 +199,11 @@ BackupScanResult BackupChangeDetector::Scan(
 		const auto previous = metadata.fileStates.find(path);
 		if (previous == metadata.fileStates.end()) {
 			result.changes.addedFiles.push_back(path);
-			result.changedFiles.push_back(sourceRoot / NativeFs::path(path));
 		}
 		else if (previous->second.size != state.size
-			|| previous->second.lastWriteTimeUtc != state.lastWriteTimeUtc) {
+			|| previous->second.lastWriteTimeUtc != state.lastWriteTimeUtc
+			|| binary_search(result.needsRecapture.begin(), result.needsRecapture.end(), path)) {
 			result.changes.modifiedFiles.push_back(path);
-			result.changedFiles.push_back(sourceRoot / NativeFs::path(path));
 		}
 	}
 	for (const auto& [path, ignored] : metadata.fileStates) {
@@ -205,5 +216,6 @@ BackupScanResult BackupChangeDetector::Scan(
 	result.status = result.changes.HasChanges()
 		? BackupScanStatus::ChangesDetected
 		: BackupScanStatus::NoChange;
+	result.previousState = std::move(metadata.fileStates);
 	return result;
 }
