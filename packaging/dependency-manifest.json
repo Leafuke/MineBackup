@@ -17,6 +17,16 @@
       "distribution": "selected sources vendored and statically linked"
     },
     {
+      "name": "stb_image",
+      "version": "2.34",
+      "source": "https://raw.githubusercontent.com/nothings/stb/1da9ade1e66195252114f5da497f244704a6c58d/stb_image.h",
+      "sourceCommit": "1da9ade1e66195252114f5da497f244704a6c58d",
+      "sha256": "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020",
+      "license": "Public domain or MIT",
+      "vendoredPath": "MineBackup/third_party/stb/stb_image.h",
+      "distribution": "header vendored and compiled into the desktop application"
+    },
+    {
       "name": "spdlog",
       "version": "1.17.0",
       "source": "https://github.com/gabime/spdlog/releases/tag/v1.17.0",
