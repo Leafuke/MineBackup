@@ -39,7 +39,7 @@ namespace ExternalToolManager {
 
 inline constexpr wchar_t SevenZipVersion[] = L"26.05-zs-v1.5.7-r1";
 inline constexpr char SevenZipWindowsSha256[] = "d9f8d3eaaa5324ed7dddeecf1222fd64b172263db61564569ed0909832808f6c";
-inline constexpr wchar_t RcloneVersion[] = L"1.74.4";
+inline constexpr wchar_t RcloneVersion[] = L"1.76.0";
 
 ExternalToolProbe ProbeSevenZip(const std::filesystem::path& executable, std::stop_token stopToken = {});
 ExternalToolProbe ProbeRclone(

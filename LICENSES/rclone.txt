@@ -7,8 +7,8 @@ published SHA-256, probe the executable version, and install it in that
 profile's managed tools directory.
 
 Upstream project: https://rclone.org/
-Pinned downloads: https://downloads.rclone.org/v1.74.4/
-License source: https://github.com/rclone/rclone/blob/master/COPYING
+Pinned downloads: https://downloads.rclone.org/v1.76.0/
+License source: https://github.com/rclone/rclone/blob/v1.76.0/COPYING
 
 Copyright (C) 2012 Nick Craig-Wood.
 

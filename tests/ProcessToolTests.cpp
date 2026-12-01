@@ -153,8 +153,8 @@ void TestExternalToolManager(TestContext& test, const std::filesystem::path& roo
     const auto manifestPath = asset.parent_path() / "tool-manifest.json";
     const std::string manifestText = ReadText(manifestPath);
     test.Expect(manifestText.find(ExternalToolManager::SevenZipWindowsSha256) != std::string::npos
-        && manifestText.find("1.74.4") != std::string::npos
-        && manifestText.find("ef097ef9de37a57feb7d9f9c7afb34148ad3c65be8025f1d8f7f521554a701ea") != std::string::npos,
+        && manifestText.find(wstring_to_utf8(ExternalToolManager::RcloneVersion)) != std::string::npos
+        && manifestText.find("8b4fd2737ade4e70c057ef4a49deb7cffe94b0fb9d7587c189d149823f21a1dc") != std::string::npos,
         "the auditable tool manifest should match compiled Windows pins");
     std::string assetHash;
     std::wstring hashError;
@@ -207,10 +207,23 @@ void TestExternalToolManager(TestContext& test, const std::filesystem::path& roo
     const auto userRclone = root / "user-rclone.exe";
     const auto managedRclone = paths.toolsRoot / L"rclone" / L"versions"
         / ExternalToolManager::RcloneVersion / L"rclone.exe";
+    const auto previousRclone = paths.toolsRoot / L"rclone" / L"versions" / L"1.74.4" / L"rclone.exe";
+    std::filesystem::create_directories(previousRclone.parent_path());
+    std::filesystem::copy_file(testExecutable, previousRclone);
+    auto rclone = ExternalToolManager::ResolveRclone({}, paths);
+    test.Expect(rclone.available && rclone.source == ExternalToolSource::Managed
+        && rclone.executable == previousRclone,
+        "the existing managed rclone should remain available before the upgrade");
+
     std::filesystem::create_directories(managedRclone.parent_path());
-    std::filesystem::copy_file(testExecutable, userRclone);
     std::filesystem::copy_file(testExecutable, managedRclone);
-    auto rclone = ExternalToolManager::ResolveRclone(userRclone, paths);
+    rclone = ExternalToolManager::ResolveRclone({}, paths);
+    test.Expect(rclone.available && rclone.source == ExternalToolSource::Managed
+        && rclone.executable == managedRclone,
+        "the new managed rclone should take priority once installed");
+
+    std::filesystem::copy_file(testExecutable, userRclone);
+    rclone = ExternalToolManager::ResolveRclone(userRclone, paths);
     test.Expect(rclone.available && rclone.source == ExternalToolSource::User
         && rclone.executable == userRclone,
         "an absolute verified user rclone should take priority over a managed version");
@@ -220,8 +233,7 @@ void TestExternalToolManager(TestContext& test, const std::filesystem::path& roo
         "an invalid user rclone should visibly fall back to the managed pinned version");
 
     std::filesystem::remove_all(managedRclone.parent_path());
-    const auto previousVersion = paths.toolsRoot / "rclone" / "versions" / "1.70.0" / "sentinel.txt";
-    std::filesystem::create_directories(previousVersion.parent_path());
+    const auto previousVersion = previousRclone.parent_path() / "sentinel.txt";
     std::ofstream(previousVersion) << "current-version-remains";
     auto backend = std::make_shared<FakeNetworkBackend>();
     backend->body = "not-the-pinned-rclone-archive";

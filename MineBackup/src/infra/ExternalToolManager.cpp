@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <sstream>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -32,21 +33,21 @@ struct RcloneManifest {
 RcloneManifest CurrentRcloneManifest() {
 #ifdef _WIN32
     return {
-        "https://downloads.rclone.org/v1.74.4/rclone-v1.74.4-windows-amd64.zip",
-        "ef097ef9de37a57feb7d9f9c7afb34148ad3c65be8025f1d8f7f521554a701ea",
-        L"rclone-v1.74.4-windows-amd64",
+        "https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-windows-amd64.zip",
+        "8b4fd2737ade4e70c057ef4a49deb7cffe94b0fb9d7587c189d149823f21a1dc",
+        L"rclone-v1.76.0-windows-amd64",
         L"rclone.exe"};
 #elif defined(__APPLE__)
     return {
-        "https://downloads.rclone.org/v1.74.4/rclone-v1.74.4-osx-arm64.zip",
-        "c2100e2d4a4b3be04c55cd45380cafe7647e1ad772bb055f52f00876ed701167",
-        L"rclone-v1.74.4-osx-arm64",
+        "https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-osx-arm64.zip",
+        "e72dc90b70f4947a7b72b61bde4a4fbba5777b2874fb448951ffdde67ebd0ab7",
+        L"rclone-v1.76.0-osx-arm64",
         L"rclone"};
 #else
     return {
-        "https://downloads.rclone.org/v1.74.4/rclone-v1.74.4-linux-amd64.zip",
-        "fe435e0c36228e7c2f116a8701f01127bb1f694005fc11d1f27186c8bca4115d",
-        L"rclone-v1.74.4-linux-amd64",
+        "https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.zip",
+        "b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7",
+        L"rclone-v1.76.0-linux-amd64",
         L"rclone"};
 #endif
 }
@@ -141,20 +142,26 @@ vector<NativeFs::path> RcloneSystemCandidates() {
 #endif
 }
 
-NativeFs::path ManagedRcloneExecutable(const AppPaths& paths) {
+NativeFs::path ManagedRcloneExecutable(const AppPaths& paths, const wchar_t* version) {
     const auto manifest = CurrentRcloneManifest();
-    return paths.toolsRoot / L"rclone" / L"versions" / ExternalToolManager::RcloneVersion / manifest.executableName;
+    return paths.toolsRoot / L"rclone" / L"versions" / version / manifest.executableName;
 }
+
+struct ToolCandidate {
+    ExternalToolSource source;
+    NativeFs::path executable;
+    wstring expectedRcloneVersion;
+};
 
 ExternalToolResolution ResolveFromCandidates(
     const NativeFs::path& userPath,
-    const vector<pair<ExternalToolSource, NativeFs::path>>& candidates,
+    const vector<ToolCandidate>& candidates,
     bool sevenZip,
     stop_token stopToken) {
     ExternalToolResolution result;
     result.fellBackFromUserPath = !userPath.empty();
     wstring firstFailure;
-    for (const auto& [source, candidate] : candidates) {
+    for (const auto& [source, candidate, expectedRcloneVersion] : candidates) {
         if (stopToken.stop_requested()) {
             result.diagnostic = L"Tool resolution was cancelled.";
             return result;
@@ -167,10 +174,7 @@ ExternalToolResolution ResolveFromCandidates(
         }
         auto probe = sevenZip
             ? ExternalToolManager::ProbeSevenZip(candidate, stopToken)
-            : ExternalToolManager::ProbeRclone(
-                candidate,
-                source == ExternalToolSource::Managed ? ExternalToolManager::RcloneVersion : L"",
-                stopToken);
+            : ExternalToolManager::ProbeRclone(candidate, expectedRcloneVersion, stopToken);
         if (!probe.available) {
             if (firstFailure.empty()) firstFailure = probe.diagnostic;
             continue;
@@ -250,11 +254,16 @@ ExternalToolProbe ProbeRclone(const NativeFs::path& executable, const wstring& r
         return FailedProbe(executable, process.error.empty() ? L"rclone version probe failed." : process.error);
     }
     const string output = process.standardOutput + "\n" + process.standardError;
-    const string required = NarrowAscii(requiredVersion);
-    if (output.find("rclone v") == string::npos || (!required.empty() && output.find("rclone v" + required) == string::npos)) {
-        return FailedProbe(executable, requiredVersion.empty()
-            ? L"The executable did not identify itself as rclone."
-            : L"The downloaded rclone version does not match the pinned manifest.");
+    constexpr string_view versionPrefix = "rclone v";
+    const auto banner = output.find(versionPrefix);
+    if (banner == string::npos) {
+        return FailedProbe(executable, L"The executable did not identify itself as rclone.");
+    }
+    if (!requiredVersion.empty()) {
+        const auto version = string_view(output).substr(banner + versionPrefix.size());
+        if (version.substr(0, version.find_first_of(" \t\r\n")) != NarrowAscii(requiredVersion)) {
+            return FailedProbe(executable, L"The managed rclone version does not match the pinned version.");
+        }
     }
     ExternalToolProbe result;
     result.available = true;
@@ -265,18 +274,21 @@ ExternalToolProbe ProbeRclone(const NativeFs::path& executable, const wstring& r
 }
 
 ExternalToolResolution ResolveSevenZip(const NativeFs::path& userPath, const AppPaths& paths, stop_token stopToken) {
-    vector<pair<ExternalToolSource, NativeFs::path>> candidates;
-    if (!userPath.empty()) candidates.emplace_back(ExternalToolSource::User, userPath);
-    for (const auto& path : SevenZipBundledCandidates(paths)) candidates.emplace_back(ExternalToolSource::Bundled, path);
-    for (const auto& path : SevenZipSystemCandidates()) candidates.emplace_back(ExternalToolSource::System, path);
+    vector<ToolCandidate> candidates;
+    if (!userPath.empty()) candidates.push_back({ExternalToolSource::User, userPath, {}});
+    for (const auto& path : SevenZipBundledCandidates(paths)) candidates.push_back({ExternalToolSource::Bundled, path, {}});
+    for (const auto& path : SevenZipSystemCandidates()) candidates.push_back({ExternalToolSource::System, path, {}});
     return ResolveFromCandidates(userPath, candidates, true, stopToken);
 }
 
 ExternalToolResolution ResolveRclone(const NativeFs::path& userPath, const AppPaths& paths, stop_token stopToken) {
-    vector<pair<ExternalToolSource, NativeFs::path>> candidates;
-    if (!userPath.empty()) candidates.emplace_back(ExternalToolSource::User, userPath);
-    candidates.emplace_back(ExternalToolSource::Managed, ManagedRcloneExecutable(paths));
-    for (const auto& path : RcloneSystemCandidates()) candidates.emplace_back(ExternalToolSource::System, path);
+    vector<ToolCandidate> candidates;
+    if (!userPath.empty()) candidates.push_back({ExternalToolSource::User, userPath, {}});
+    constexpr wchar_t previousManagedVersion[] = L"1.74.4";
+    candidates.push_back({ExternalToolSource::Managed, ManagedRcloneExecutable(paths, RcloneVersion), RcloneVersion});
+    candidates.push_back({ExternalToolSource::Managed,
+        ManagedRcloneExecutable(paths, previousManagedVersion), previousManagedVersion});
+    for (const auto& path : RcloneSystemCandidates()) candidates.push_back({ExternalToolSource::System, path, {}});
     return ResolveFromCandidates(userPath, candidates, false, stopToken);
 }
 
@@ -333,7 +345,7 @@ ManagedToolInstallResult InstallPinnedRclone(
     }
 
     const auto manifest = CurrentRcloneManifest();
-    const NativeFs::path finalExecutable = ManagedRcloneExecutable(paths);
+    const NativeFs::path finalExecutable = ManagedRcloneExecutable(paths, RcloneVersion);
     const auto existing = ProbeRclone(finalExecutable, RcloneVersion, stopToken);
     if (existing.available) {
         result.success = true;
