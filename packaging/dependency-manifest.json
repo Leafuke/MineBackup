@@ -11,9 +11,13 @@
     },
     {
       "name": "Dear ImGui",
-      "version": "1.93.0-docking",
-      "source": "https://github.com/ocornut/imgui/releases/tag/v1.93.0-docking",
-      "sourceCommit": "b916186e66aa3c02b72c6ca17455516512ed8049",
+      "version": "1.93.1-docking",
+      "source": "https://github.com/ocornut/imgui/releases/tag/v1.93.1-docking",
+      "sourceCommit": "144727fad6ded3055d388dadc4072c9c25ee1891",
+      "sourceArchive": "https://codeload.github.com/ocornut/imgui/zip/144727fad6ded3055d388dadc4072c9c25ee1891",
+      "sourceArchiveSha256": "a246cf3d961e295d2a1ab0c46fbe98fddbc10c594a6b49890d5b37789f630fe8",
+      "license": "MIT",
+      "vendoredPath": "MineBackup/third_party/imgui",
       "distribution": "selected sources vendored and statically linked"
     },
     {
