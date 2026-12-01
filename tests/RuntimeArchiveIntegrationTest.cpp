@@ -330,7 +330,7 @@ void TestRoundTrip(ArchiveIntegrationTest& test, Fixture& fixture, bool unicodeF
     request.mode = RestoreMode::Overwrite;
     const auto overwritten = runtime.Restore(request, false, {}, true);
     test.Expect(overwritten.code == OperationCode::Success
-            && ReadFile(fixture.world / "level.dat") == expected.at("level.dat")
+            && expected.at("level.dat") == ReadFile(fixture.world / "level.dat")
             && ReadFile(fixture.world / "extra.txt") == "keep during overwrite",
         "overwrite restore recovers data while retaining unarchived files");
     test.Diagnostics(overwritten.diagnostics);

@@ -144,7 +144,7 @@ Json MinecraftInterop::GameStep(const Json& b) {
     if (verb == "claim") {
         if (b.contains("outcome") || b.contains("continuous"))
             throw Error("invalid_message");
-        if (!bindings_.contains(s) || bindings_.at(s).target != a.value.at("targetRef"))
+        if (!bindings_.contains(s) || a.value.at("targetRef") != bindings_.at(s).target)
             throw Error("stale_binding");
         if (k == "open" && a.value.at("status") == "pending") {
             const auto& root = bindings_.at(s).root;

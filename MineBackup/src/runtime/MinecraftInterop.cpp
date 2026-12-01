@@ -140,7 +140,7 @@ void MinecraftInterop::ReconcileBackups() {
     for (const auto& [op, candidate] : receipts_.PendingBackups()) {
         try {
             for (auto& t : Targets())
-                if (t.ref == candidate.at("targetRef")) {
+                if (candidate.at("targetRef") == t.ref) {
                     for (auto& [item, entry] : Archives(t))
                         if (item.at("local") == true && item.at("backupRef") == candidate.at("backupRef") &&
                             (!candidate.at("protect").get<bool>() || entry.isImportant)) {
