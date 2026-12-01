@@ -41,6 +41,8 @@ install -m 0644 "$repo_root/LICENSES/7zip-zstd.txt" \
   "$app/Contents/Resources/licenses/7zip-zstd.txt"
 install -m 0644 "$repo_root/LICENSES/rclone.txt" \
   "$app/Contents/Resources/licenses/rclone.txt"
+install -m 0644 "$repo_root/LICENSES/nlohmann-json.txt" \
+  "$app/Contents/Resources/licenses/nlohmann-json.txt"
 
 # Sign from the innermost executable outward. Deliberately never use --deep.
 codesign --force --sign "$identity" --timestamp=none \

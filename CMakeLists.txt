@@ -330,6 +330,7 @@ if(MINEBACKUP_BUILD_CLI)
         ${CMAKE_CURRENT_SOURCE_DIR}/LICENSES/spdlog.txt
         ${CMAKE_CURRENT_SOURCE_DIR}/LICENSES/fmt.txt
         ${CMAKE_CURRENT_SOURCE_DIR}/LICENSES/knotlink-sdk-cpp.txt
+        ${CMAKE_CURRENT_SOURCE_DIR}/LICENSES/nlohmann-json.txt
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/minebackup-cli/LICENSES
         COMPONENT cli)
     install(FILES

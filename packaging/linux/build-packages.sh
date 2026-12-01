@@ -63,6 +63,8 @@ stage_common() {
     "$root/usr/share/doc/minebackup/7zip-zstd.txt"
   install -Dm0644 "$repo_root/LICENSES/rclone.txt" \
     "$root/usr/share/doc/minebackup/rclone.txt"
+  install -Dm0644 "$repo_root/LICENSES/nlohmann-json.txt" \
+    "$root/usr/share/doc/minebackup/nlohmann-json.txt"
 }
 
 deb_root="$work/deb-root"

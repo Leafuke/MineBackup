@@ -36,7 +36,7 @@ New-Item -ItemType Directory -Path $packageRoot -Force | Out-Null
 Copy-Item -LiteralPath $binary -Destination (Join-Path $packageRoot 'minebackup-cli.exe')
 Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE.txt') -Destination $packageRoot
 New-Item -ItemType Directory -Path (Join-Path $packageRoot 'LICENSES') -Force | Out-Null
-foreach ($license in @('7zip-zstd.txt', 'spdlog.txt', 'fmt.txt', 'knotlink-sdk-cpp.txt')) {
+foreach ($license in @('7zip-zstd.txt', 'spdlog.txt', 'fmt.txt', 'knotlink-sdk-cpp.txt', 'nlohmann-json.txt')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot "LICENSES\$license") `
         -Destination (Join-Path $packageRoot "LICENSES\$license")
 }

@@ -342,7 +342,8 @@ public:
         frames_.pop_back();
         return true;
     }
-    bool parse_error(size_t, const std::string&, const nlohmann::detail::exception&) override { return false; }
+    bool binary(nlohmann::json::binary_t&) override { return false; }
+    bool parse_error(size_t, const std::string&, const nlohmann::json::exception&) override { return false; }
 
 private:
     enum class Kind { Root, FileStates, FileState, IgnoredObject, IgnoredArray };
@@ -495,7 +496,8 @@ public:
         }
         return true;
     }
-    bool parse_error(size_t, const std::string&, const nlohmann::detail::exception&) override { return false; }
+    bool binary(nlohmann::json::binary_t&) override { return false; }
+    bool parse_error(size_t, const std::string&, const nlohmann::json::exception&) override { return false; }
 
 private:
     enum class Kind { Root, KnownArray, IgnoredObject, IgnoredArray };

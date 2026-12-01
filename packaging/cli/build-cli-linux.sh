@@ -39,6 +39,7 @@ stage_common() {
   install -Dm0644 "$repo_root/LICENSES/spdlog.txt" "$root/LICENSES/spdlog.txt"
   install -Dm0644 "$repo_root/LICENSES/fmt.txt" "$root/LICENSES/fmt.txt"
   install -Dm0644 "$repo_root/LICENSES/knotlink-sdk-cpp.txt" "$root/LICENSES/knotlink-sdk-cpp.txt"
+  install -Dm0644 "$repo_root/LICENSES/nlohmann-json.txt" "$root/LICENSES/nlohmann-json.txt"
   install -Dm0644 "$repo_root/packaging/cli/server-manifest.example.json" \
     "$root/examples/server-manifest.json"
   install -Dm0644 "$repo_root/packaging/cli/systemd/minebackup-backup@.service" \
@@ -72,6 +73,8 @@ install -Dm0644 "$repo_root/LICENSE.txt" \
   "$deb_root/usr/share/doc/minebackup-cli/LICENSE.txt"
 install -Dm0644 "$repo_root/LICENSES/7zip-zstd.txt" \
   "$deb_root/usr/share/doc/minebackup-cli/7zip-zstd.txt"
+install -Dm0644 "$repo_root/LICENSES/nlohmann-json.txt" \
+  "$deb_root/usr/share/doc/minebackup-cli/nlohmann-json.txt"
 install -Dm0644 "$repo_root/packaging/cli/server-manifest.example.json" \
   "$deb_root/usr/share/doc/minebackup-cli/examples/server-manifest.json"
 install -Dm0644 "$repo_root/packaging/cli/systemd/minebackup-backup@.service" \

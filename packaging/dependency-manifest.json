@@ -27,6 +27,16 @@
       "distribution": "header vendored and compiled into the desktop application"
     },
     {
+      "name": "nlohmann/json",
+      "version": "3.12.0",
+      "source": "https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp",
+      "sourceCommit": "55f93686c01528224f448c19128836e7df245f72",
+      "sha256": "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63",
+      "license": "MIT",
+      "vendoredPath": "MineBackup/third_party/json/json.hpp",
+      "distribution": "header vendored and compiled into the desktop application and CLI"
+    },
+    {
       "name": "spdlog",
       "version": "1.17.0",
       "source": "https://github.com/gabime/spdlog/releases/tag/v1.17.0",
