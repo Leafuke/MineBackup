@@ -24,7 +24,7 @@ function Get-Sha256Hex {
     }
 }
 
-$expectedSha256 = 'd8d92a77b6b34b07deafdac6e0845076eac5bf76bf026b554d101e81363cd052'
+$expectedSha256 = 'd9f8d3eaaa5324ed7dddeecf1222fd64b172263db61564569ed0909832808f6c'
 $target = [System.IO.Path]::GetFullPath($TargetPath)
 if (-not [System.IO.File]::Exists($target)) {
     throw "The tracked Windows 7-Zip resource is missing: $target"

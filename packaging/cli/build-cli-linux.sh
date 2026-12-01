@@ -11,8 +11,8 @@ binary="$(realpath "$1")"
 output_dir="$(mkdir -p "$2" && realpath "$2")"
 seven_zip_archive="$(realpath "$3")"
 version="$4"
-seven_zip_version=26.02-zs-v1.5.7-r2
-expected_seven_zip=be246e5a284d3b5e738bad5cbb24c2662996ddb9776e09575b5099ab53fa0ba3
+seven_zip_version=26.05-zs-v1.5.7-r1
+expected_seven_zip=8a1f14a39a99324c714ca028fcc6cba004622cf259287cd81240095c7b7ac37e
 work="$output_dir/.cli-package-work"
 
 [[ -x "$binary" ]] || { echo "minebackup-cli is missing: $binary" >&2; exit 3; }

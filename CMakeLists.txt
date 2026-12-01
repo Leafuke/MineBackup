@@ -48,7 +48,7 @@ set(MINEBACKUP_STB_DIR ${MINEBACKUP_THIRD_PARTY_DIR}/stb)
 if(WIN32)
     set(MINEBACKUP_WINDOWS_7ZIP "${MINEBACKUP_SOURCE_DIR}/Assets/7za.exe")
     set(MINEBACKUP_WINDOWS_7ZIP_SHA256
-        "d8d92a77b6b34b07deafdac6e0845076eac5bf76bf026b554d101e81363cd052")
+        "d9f8d3eaaa5324ed7dddeecf1222fd64b172263db61564569ed0909832808f6c")
     if(NOT EXISTS "${MINEBACKUP_WINDOWS_7ZIP}")
         message(FATAL_ERROR "The tracked MineBackup/Assets/7za.exe resource is missing.")
     endif()

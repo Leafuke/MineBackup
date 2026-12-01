@@ -43,13 +43,13 @@
     },
     {
       "name": "7-Zip ZS",
-      "version": "26.02-v1.5.7-R2",
-      "source": "https://github.com/mcmilk/7-Zip-zstd/releases/tag/v26.02-v1.5.7-R2",
-      "sourceCommit": "2dcb6815c0e6877988171c47e1824b86172ff3b2",
+      "version": "26.05-v1.5.7-R1",
+      "source": "https://github.com/mcmilk/7-Zip-zstd/releases/tag/v26.05-v1.5.7-R1",
+      "sourceCommit": "07f03a46ef7642bf9ace70070d8874d2b92b4e70",
       "artifacts": {
-        "windowsInstaller": "22dc4608d911d7c831437b969db66a42d0477cd3f5d93987cae9f59774857fc1",
-        "windowsEmbedded7za": "d8d92a77b6b34b07deafdac6e0845076eac5bf76bf026b554d101e81363cd052",
-        "linuxGccX64Zip": "be246e5a284d3b5e738bad5cbb24c2662996ddb9776e09575b5099ab53fa0ba3"
+        "windowsInstaller": "430e398037520a52a35dedf45472eb3ea62073b7bf53bfdd37d2b663f50f5530",
+        "windowsEmbedded7za": "d9f8d3eaaa5324ed7dddeecf1222fd64b172263db61564569ed0909832808f6c",
+        "linuxGccX64Zip": "8a1f14a39a99324c714ca028fcc6cba004622cf259287cd81240095c7b7ac37e"
       },
       "distribution": "bundled command-line executable"
     },
