@@ -85,8 +85,6 @@ v1.15 reader/adapter 保持原有开关与行为，本轮不修改云端旧元�
 | `MineBackup/src/desktop/app/MineBackup.cpp` | desktop |
 | `MineBackup/src/desktop/legacy/LegacyServiceCleanup.cpp` | desktop |
 | `MineBackup/src/desktop/legacy/LegacyServiceCleanup.h` | desktop |
-| `MineBackup/src/desktop/legacy/V15MigrationAdapter.cpp` | desktop |
-| `MineBackup/src/desktop/legacy/V15MigrationAdapter.h` | desktop |
 | `MineBackup/src/desktop/platform/DesktopPlatform.h` | desktop |
 | `MineBackup/src/desktop/platform/DesktopServices.h` | desktop |
 | `MineBackup/src/desktop/platform/LinuxDesktopPortal.cpp` | desktop |
@@ -115,8 +113,6 @@ v1.15 reader/adapter 保持原有开关与行为，本轮不修改云端旧元�
 | `MineBackup/src/desktop/ui/LogPanel.h` | desktop |
 | `MineBackup/src/desktop/ui/MainUI.cpp` | desktop |
 | `MineBackup/src/desktop/ui/MainUiController.h` | desktop |
-| `MineBackup/src/desktop/ui/MigrationReportUI.cpp` | desktop |
-| `MineBackup/src/desktop/ui/MigrationReportUI.h` | desktop |
 | `MineBackup/src/desktop/ui/MinecraftSetupUI.cpp` | desktop |
 | `MineBackup/src/desktop/ui/MinecraftSetupUI.h` | desktop |
 | `MineBackup/src/desktop/ui/SettingsAutoSave.h` | desktop |
@@ -176,12 +172,6 @@ v1.15 reader/adapter 保持原有开关与行为，本轮不修改云端旧元�
 | `MineBackup/src/infra/KnotLinkProtocol.h` | infra |
 | `MineBackup/src/infra/KnownUserFolders.cpp` | infra |
 | `MineBackup/src/infra/KnownUserFolders.h` | infra |
-| `MineBackup/src/infra/legacy/LegacyMineBackup15Reader.cpp` | infra |
-| `MineBackup/src/infra/legacy/LegacyMineBackup15Reader.h` | infra |
-| `MineBackup/src/infra/LegacyLocationDiscovery.cpp` | infra |
-| `MineBackup/src/infra/LegacyLocationDiscovery.h` | infra |
-| `MineBackup/src/infra/LegacyLocationMigration.cpp` | infra |
-| `MineBackup/src/infra/LegacyLocationMigration.h` | infra |
 | `MineBackup/src/infra/LegacyServicePolicy.cpp` | infra |
 | `MineBackup/src/infra/LegacyServicePolicy.h` | infra |
 | `MineBackup/src/infra/Logging.cpp` | infra |
@@ -249,8 +239,6 @@ v1.15 reader/adapter 保持原有开关与行为，本轮不修改云端旧元�
 | `MineBackup/src/runtime/KnownMinecraftLocationProvider.h` | runtime |
 | `MineBackup/src/runtime/LauncherDiscoveryUtils.cpp` | runtime |
 | `MineBackup/src/runtime/LauncherDiscoveryUtils.h` | runtime |
-| `MineBackup/src/runtime/MigrationCoordinator.cpp` | runtime |
-| `MineBackup/src/runtime/MigrationCoordinator.h` | runtime |
 | `MineBackup/src/runtime/MinecraftDiscovery.h` | runtime |
 | `MineBackup/src/runtime/MinecraftInstanceDiscoveryService.cpp` | runtime |
 | `MineBackup/src/runtime/MinecraftInstanceDiscoveryService.h` | runtime |

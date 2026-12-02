@@ -86,9 +86,7 @@ read-only mapped pages can still appear in total working-set measurements.
 
 ## Validation
 
-- Both Windows Release presets completed their full test suites: 9/9 tests for
-  `windows-msvc-x64-release` and 9/9 for
-  `windows-msvc-x64-no-v15-release`.
+- Both Windows Release variants available at the time passed all 9 tests.
 - Automated tests cover mapped-file success and failure, move and repeated-close
   behavior, ImGui/context lifetime ordering, history filtering and invalidation,
   deletion-safe indices, and the exact 9.9/10-second UI lifecycle boundary.

@@ -54,3 +54,21 @@ unknown/old version, refused connection, remote disconnect, repeated stop and
 application exit must remain bounded. A server that does not expose ports 6370
 and 6378 within 10 seconds must leave MineBackup interactive and display the
 failure reason.
+
+
+### Product-chain migration gate (phase three)
+
+`release.yml` retains the simple codec smoke but additionally receives real
+Full→Smart fixtures, history exports, state and records from Windows, Linux and
+macOS. Each receiving OS runs `tests/cross_platform_product_restore.py`: explicit
+shared-service history rebinding, packaged CLI verify/restore, path/byte comparison,
+importance preservation and continuation of the imported Smart chain. Both LZMA2
+and zstd are required for each of the three source OSes. Windows/Linux consume
+an extracted CLI package; macOS consumes its same-build internal CLI and bundled
+7zz, with no new public server asset. Fixture archives below `product-*` are
+consumed by this gate, not the top-level ASCII codec loop.
+
+The complete CTest suite remains a separate gate for Partial restores,
+preservation, unsupported objects, locks and rollback. A local Windows harness
+run is not a substitute for the three receiving-platform jobs or manual desktop
+acceptance. See [phase-three evidence](phase-three-implementation-report-2026-11-15.md).

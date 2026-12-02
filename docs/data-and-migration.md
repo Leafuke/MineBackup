@@ -1,4 +1,4 @@
-# Data locations, portable mode and 1.15 migration
+# Data locations, portable mode and upgrading from 1.15
 
 MineBackup does not depend on the current working directory and does not require
 `config.ini` beside the executable. A profile owns separate `config`, `data`,
@@ -21,20 +21,17 @@ On Windows and AppImage only, an adjacent `portable.flag` selects
 executable/AppImage. macOS applications never write inside `.app`. AppImage
 uses normal XDG locations unless the marker exists.
 
-## Migrating from 1.15
+## Upgrading from 1.15
 
-Startup order is parameters → AppPaths → per-profile single-instance lock → old
-location discovery and confirmation → transactional 1.15 conversion → 1.16
-data load → desktop, task and network services. Source files are not deleted,
-moved, renamed or recompressed. Recovery snapshots are retained below
-`state/migration-snapshots/1.15/<transaction-id>` and the UI reports their
-location and size.
+Use MineBackup 1.16 on the original profile to convert configuration, history,
+world metadata and any cloud repositories you still use. Check the 1.16
+migration report and resolve incomplete items before opening the profile in
+1.17. MineBackup 1.17 expects a stable `ConfigId` for each configuration and
+FolderRewind v3 history and metadata, including for manual history import.
 
-The permanent Migration Coordinator owns transactions, reports and write gates.
-The 1.16-only V15 Migration Adapter and read-only legacy reader interpret old
-formats. Failed dependent units remain pending and block only their dangerous
-writes. Run 1.16 to migrate old data before upgrading to a future 1.17 release,
-where the v1.15 reader and adapter are removed.
+Keep existing archive files, migration reports and recovery snapshots with
+your backup data. The old local snapshots can be found under
+`data/migration-snapshots/1.15` in a profile that 1.16 migrated.
 
 ## Portable cloud configuration and rclone
 
@@ -65,4 +62,3 @@ inspection guidance. The compatibility fields are removed in 1.17.
 失败后完整回滚才返回 NotCommitted；回滚失败保留快照并返回 RecoveryRequired，禁止后续依赖写入。
 CommittedNotDurable 表示已提交但持久性未完全确认，不允许回滚内存。恢复兼容原有 v1 事务日志。
 GUI 和独占写入入口在加载前恢复；只读 CLI 只检查日志，不修改配置档。
-此事务整理不改变云端 v1.15 元数据迁移流程。

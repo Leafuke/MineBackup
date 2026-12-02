@@ -381,3 +381,5 @@ superpowers/
 # CMake out-of-source build directories
 /build/
 /build-*/
+
+AGENTS.md

@@ -155,7 +155,13 @@ Job 是一次性工作流，不包含时间触发器。Stage 按数组顺序执�
   --latest --mode clean --confirm
 ```
 
-`clean` 先把现有世界切换为同文件系统快照，成功后恢复 preserve 规则并删除快照；解压、提交或取消失败时尝试回滚。Smart clean 缺少完整 metadata 或 Full 基线时会安全拒绝。`overwrite` 逐链覆盖目标，不删除归档中不存在的现有文件，也不承诺完整回滚。配置启用 `restore.backupBefore` 时，实际还原前先执行安全备份。普通 CLI restore 仍是冷还原：检测到世界占用会拒绝，必须先停止服务器并用 `doctor` 确认 `coldRestoreReady=true`。
+`clean` 和 `overwrite` 均先在目标同一文件系统的独占兄弟目录中准备完整结果，解压和保留规则不会直接写入正式世界。`clean` 从空树开始；`overwrite` 先复制当前树，再按原链覆盖，保留归档中不存在的当前文件。Smart clean 缺少完整 metadata 或 Full 基线时会安全拒绝。
+
+恢复会检查结构化成员清单，并按实际目标目录的名称规则拒绝重复成员、名称别名冲突及不能原样恢复的名称；解压后核对路径、类型、大小和多余输出，应用保留规则后再次核对。`verify` 与 `restore --dry-run` 可能创建并清理独占的目录语义探测项，但不执行世界复制、解压或正式目录切换。
+
+仅在准备成功、目标身份未变且世界确认空闲后，才将旧目录改名为旧副本，再安装准备结果。无法整体切换时拒绝恢复，保留原世界与已就绪的准备结果，不退回逐文件原位写入。安装失败会执行进程内回滚；回滚失败的诊断包含旧副本和准备目录位置。安装成功后清理旧副本失败属于成功附带警告，不能再回滚。本阶段不提供断电或进程强制结束后的自动恢复。
+
+配置启用 `restore.backupBefore` 时，实际还原前先执行安全备份，成功提交后才收敛安全备份 retention。普通 CLI restore 仍是冷还原：根世界和受影响的嵌套世界占用或无法确定是否占用时均拒绝；必须先停止服务器并用 `doctor` 确认 `coldRestoreReady=true`。
 
 ### KnotLink 查询、备份与热还原
 
@@ -203,7 +209,7 @@ Windows ZIP 的 `scheduling/windows/MineBackup-Serve.xml` 提供开机常驻模�
 | 2 | `invalid_arguments` | 参数错误或缺少显式确认 |
 | 3 | `profile_busy` | GUI/另一 CLI 占用 profile |
 | 4 | `target_not_found` | Config、World、Job 或备份不存在 |
-| 5 | `migration_required` / `invalid_profile` | 需迁移、schema/引用/路径配置无效 |
+| 5 | `migration_required` / `invalid_profile` | 导入配置待绑定本机路径，或配置档格式、引用及路径无效 |
 | 6 | `backup_failed` / `job_failed` / `verification_failed` / `retention_failed` | 备份、Job 或校验失败，或显式整理失败 |
 | 7 | `restore_failed` | 还原失败 |
 | 8 | `tool_unavailable` | 7-Zip/rclone 不可用 |
@@ -212,8 +218,17 @@ Windows ZIP 的 `scheduling/windows/MineBackup-Serve.xml` 提供开机常驻模�
 
 ## 兼容性与边界
 
-- CLI-only 不迁移 v1.15 普通 profile；用支持版本的 GUI 导出 manifest，或新建服务器 profile。
+- 1.15 数据请先用 MineBackup 1.16 转换。CLI 读取包含稳定 ConfigId 与 FolderRewind v3 历史的配置档，也可从服务器 manifest 建立新配置档。
 - `run-special`、SpecialConfig、内置 interval/scheduled 和 Script Step 已移除；遗留数据不迁移、不删除、不读取。
 - GUI 与 `serve` 对同一 profile 严格互斥；GUI 不作为 `serve` 控制客户端。一次性 CLI 在 `serve` 存在时透明转发，在 GUI 或另一普通 CLI 占用时返回 `profile_busy`。
 - 不支持 Restore 云补链、手动云分析/下载、历史删除/评论编辑、Agent、Pack Mode、容器镜像或原生 Windows Service 安装器。
 - CLI 不弹窗、不读 stdin、不打开浏览器或目录，也不运行更新/公告服务。
+
+
+## 跨平台历史与第三阶段验收
+
+Windows GUI/CLI 使用统一 native I/O 路径转换，历史、配置和 Profile 身份仍保存逻辑路径。长本地工作目录启动工具时使用调用级临时 junction，需要短且可写的临时目录；长 UNC 工作目录还需要创建目录符号链接的权限。失败会明确返回，不修改系统注册表。
+
+从另一台机器导入历史时，在 GUI 中选择源 JSON，逐组明确绑定到已配置的本地世界，先查看新增、已有、跳过和缺失归档提示，再确认。仅替换本机身份字段；原导出、重要标记、评论和云位置保留。重复导入幂等，冲突拒绝，预览后源文件/配置/目标历史发生变化必须重新预览。没有新增公共 CLI import/rebind 命令；CLI 恢复使用完成绑定后的本机历史。
+
+发布门禁通过共享历史导入服务和接收平台 CLI 执行产品生成的 LZMA2/zstd Full→Smart 迁移、verify、restore、字节比对和后续备份。Windows/Linux 使用 CLI 发行包；macOS 使用同构建内部 CLI。本机 Windows 的通过结果不能代表 Linux/macOS 实际运行。参见 [第三阶段实施报告](phase-three-implementation-report-2026-11-15.md)。F14 同大小/同修改时间判变仍暂缓。

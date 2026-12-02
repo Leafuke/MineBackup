@@ -118,7 +118,7 @@ cmake --build --preset windows-msvc-x64-release  # Windows
 # Linux/macOS: cmake --build build/<preset> --parallel
 ```
 
-配置不再要求与 EXE 同目录；默认数据目录、便携模式与 1.15 迁移说明见
+配置不再要求与 EXE 同目录；默认数据目录、便携模式与 1.15 升级说明见
 [数据与迁移文档](docs/data-and-migration.md)。Windows Service Mode 已弃用，
 不能再安装或启动。rclone 不随包分发，只会在用户确认后下载固定版本并验证哈希。
 日志默认以 Info 级别实时轮转写入配置档的 `logs/minebackup.log`；可在设置中

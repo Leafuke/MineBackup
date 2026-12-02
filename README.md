@@ -127,7 +127,7 @@ cmake --build --preset windows-msvc-x64-release  # Windows
 ```
 
 MineBackup stores data in a platform profile, not beside the executable. Read
-[data locations, portable mode and 1.15 migration](docs/data-and-migration.md)
+[data locations, portable mode and upgrade instructions](docs/data-and-migration.md)
 before moving an existing installation. Windows Service Mode is deprecated and
 cannot be newly installed or started. rclone is optional, not bundled, and is
 downloaded only after explicit confirmation with version/hash validation.
