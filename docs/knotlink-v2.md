@@ -2,6 +2,8 @@
 
 > Historical protocol. The Minecraft interop v3 candidate registers a distinct endpoint per process and binds the selected game world. Desktop and serve no longer register the shared v2 network responder or broadcast game actions on its signal key. Use the matching Fabric 26.1 candidate. Other maintained mod builds still speak v2. In Settings, select Check game link. For a running serve profile use `minebackup-cli --data-dir "<profile>" serve status`.
 
+In Minecraft interop v3, `storage_conflict` means two configured targets resolve to the same archive directory. A failed directory check returns `target_unverified` for targets whose storage cannot be verified. Other verified targets remain usable, including in a batch backup. A world can be backed up before its archive directory exists.
+
 MineBackup implements the FolderRewind v2 parameterized protocol only. There
 is no negotiation, positional-command migration, old alias, or free-text
 compatibility layer.
@@ -388,3 +390,9 @@ Windows 读取注册表和文件版本，Linux 读取 dpkg 包信息，macOS 读
 向导和设置页可以从
 [KnotLinkService 官方发布](https://github.com/KnotLink-Protocol/KnotLinkService/releases)
 下载对应安装包，官方地址失败后尝试 `gh-proxy.org`，随后交给系统安装器。
+
+### Minecraft interop v3 cloud extensions
+
+The desktop and network-enabled profile runtimes expose `cloudUpload` and `cloudHistoryPull` through v3 hello and target-specific match flags. Both require the current source binding and the project's configured cloud connection. Submit `kind=cloudUpload` with `options.backupRef` for one local archive. Results distinguish `archive`, `metadata` and `index`. A Smart archive may require earlier archives to restore. The configured post-upload history publication policy determines whether another device can discover the record.
+
+Submit `kind=cloudHistoryPull` with empty options to merge mapped remote metadata for the bound project. The result reports imported, duplicate, unmatched and conflicting records. The same operation ID can be observed with the existing v3 receipt protocol. Neither operation requests a game step.

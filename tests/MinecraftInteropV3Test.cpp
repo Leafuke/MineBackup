@@ -391,6 +391,61 @@ void CancelledBackupThaws(const Path& root) {
             "Cancelled operation thawed without losing its cancellation result");
 }
 
+void CloudHistoryAndUpload(const Path& root) {
+    Config config;
+    config.configId = L"cloud"; config.name = "Cloud";
+    config.saveRoot = (root / "saves").wstring(); config.backupPath = (root / "archives").wstring();
+    config.worlds = {{L"level", L"Level"}}; config.cloudSyncEnabled = true; config.rcloneRemotePath = L"fixture:cloud";
+    const auto world = root / "saves" / "level";
+    std::filesystem::create_directories(world);
+    FolderRewindFormat::StoragePaths storage;
+    Require(FolderRewindFormat::TryResolveStoragePaths(config.backupPath, L"level", world.wstring(), storage), "Storage");
+    std::filesystem::create_directories(storage.backupSubDir);
+    std::ofstream(storage.backupSubDir / "one.7z").put('a');
+    HistoryEntry entry;
+    entry.configId = config.configId; entry.worldName = L"level"; entry.worldPath = world.wstring(); entry.backupFile = L"one.7z";
+    Backend b;
+    b.paths.stateRoot = root / "state";
+    b.configs = [config] { return std::map<int,Config>{{0,config}}; };
+    b.history = [entry](int,const Config&) { return std::vector<HistoryEntry>{entry}; };
+    std::atomic<int> uploads{0};
+    b.cloudUpload = [&](const Config&, int, const HistoryEntry& archive, std::stop_token) {
+        Require(archive.backupFile == entry.backupFile, "Wrong backup");
+        uploads++;
+        CloudCommandResult r; r.success = true; r.metadataPresent = true; return r;
+    };
+    b.cloudHistoryPull = [](const Config&, int, std::stop_token) {
+        CloudSyncResult r; r.success = true; r.importedHistoryCount = 4; r.duplicateHistoryCount = 1; return r;
+    };
+    MinecraftInterop api(b, root / "endpoint");
+    auto session = NewId();
+    Json info = {{"sessionId",session},{"worldRoot",PathUtf8(world)},{"environment","dedicated"}};
+    const auto match = Request(api,"match",info).at("targets").at(0);
+    Require(match.at("cloudUpload") && match.at("cloudHistoryPull"), "Configured target advertises both commands");
+    info["targetRef"] = match.at("targetRef");
+    auto bound = Request(api,"bind",info);
+    auto ref = Request(api,"catalog",{{"view","latest"},{"targetRef",info["targetRef"]}}).at("backupRef");
+    Json intent = {{"operationId",NewId()},{"kind","cloudUpload"},{"targetRef",info["targetRef"]},{"sessionId",session},
+        {"bindingId",bound.at("bindingId")},{"admissionRef",bound.at("admissionRef")},{"options",{{"backupRef",ref}}}};
+    auto run = [&] {
+        Request(api,"submit",intent);
+        return Until([&]() -> Json {
+            auto s = Request(api,"get",{{"operationId",intent["operationId"]}});
+            Require(!s.contains("step"), "Cloud tasks never request world actions");
+            return s["state"] == "finished" ? s.at("result") : Json(nullptr);
+        });
+    };
+    auto uploaded = run();
+    Require(uploaded.at("backupRef") == ref && uploaded.at("archive") == "uploaded" && uploaded.at("metadata") == "partial"
+        && uploaded.at("index") != "published", "Cloud publication outcomes are independent");
+    Require(run() == uploaded && uploads == 1, "Duplicate upload is observed, not repeated");
+    intent["operationId"] = NewId(); intent["options"]["backupRef"] = "missing";
+    Require(Request(api,"submit",intent,false).at("code") == "stale_ref", "Missing archive rejected");
+    intent["kind"] = "cloudHistoryPull"; intent["options"] = Json::object();
+    auto pulled = run();
+    Require(pulled.at("unit") == "records" && pulled.at("imported") == 4 && pulled.at("duplicates") == 1, "History pull counts");
+}
+
 void RestoreDecision(const Path& root, bool safeRollback) {
     Backend backend;
     backend.paths.stateRoot = root / "profile";
@@ -574,6 +629,7 @@ int main() {
     auto root = std::filesystem::temp_directory_path() / NewId();
     try {
         Lifecycle(root);
+        CloudHistoryAndUpload(root / "cloud");
         ScopedArchiveChecks(root / "scoped-archive-checks");
         CaptureReceipt(root / "capture-terminal", false);
         CaptureReceipt(root / "capture-recovery", true);

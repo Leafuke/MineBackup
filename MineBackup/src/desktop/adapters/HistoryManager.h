@@ -19,6 +19,8 @@ std::vector<HistoryEntry> GetHistoryEntriesForWorld(int configIndex, const std::
 HistoryRepository::EntriesView GetHistoryEntriesViewForConfig(int configIndex);
 std::shared_ptr<const HistorySnapshot> GetHistorySnapshot();
 bool TryGetHistoryEntry(int configIndex, const std::wstring& worldName, const std::wstring& backupFile, HistoryEntry& outEntry);
+bool ImportMappedCloudHistory(const Config& config, int configIndex, const std::vector<HistoryEntry>& mapped,
+                              int& imported, int& duplicates);
 bool UpsertHistoryEntry(int configIndex, const HistoryEntry& entry, bool overwriteExisting = false);
 bool UpdateHistoryEntry(
 	int configIndex,

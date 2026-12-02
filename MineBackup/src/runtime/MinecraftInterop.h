@@ -18,8 +18,8 @@ struct Backend {
     std::function<RestoreResult(const RestoreRequest&, const RestorePlan&, std::stop_token)> restore;
     std::function<ImportanceResult(const Config&, const std::wstring&, const std::wstring&, bool)> setImportance;
     std::function<std::vector<std::wstring>()> restoreWhitelist;
-    std::function<CloudCommandResult(const Config&, int, const HistoryEntry&)> cloudUpload;
-    std::function<CloudSyncResult(const Config&, int)> cloudHistoryPull;
+    std::function<CloudCommandResult(const Config&, int, const HistoryEntry&, std::stop_token)> cloudUpload;
+    std::function<CloudSyncResult(const Config&, int, std::stop_token)> cloudHistoryPull;
 };
 struct Target {
     enum class ArchiveState { DirectoryOrMissing, Obstructed, Unverified };

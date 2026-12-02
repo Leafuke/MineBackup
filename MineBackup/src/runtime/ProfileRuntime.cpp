@@ -52,7 +52,7 @@ struct ProfileRuntime::Implementation {
 	shared_ptr<IHotBackupBridge> hotBackup;
 	shared_ptr<HeadlessKnotLinkBridge> knotLink;
 	shared_ptr<IRuntimeEventSink> eventSink;
-	shared_ptr<ICloudPostHook> cloudPost;
+	shared_ptr<SynchronousRcloneCloudPostHook> cloudPost;
 	unique_ptr<BackupService> onlineBackup;
 	unique_ptr<BackupService> offlineBackup;
 	unique_ptr<RestoreService> onlineRestore;
@@ -247,6 +247,29 @@ minebackup::interop::Backend ProfileRuntime::CreateMinecraftInteropBackend() {
     b.configs = [this] { return CatalogSnapshot().configs; };
     b.history = [this](int, const Config& c) { return HistorySnapshot(c.configId); };
     b.restoreWhitelist = [this] { return RestorePreserveSnapshot(); };
+    // The selected configuration is rechecked under the same locks used by profile reload.
+    auto cloudReady = [this](const Config& selected, int index) {
+        if (!implementation_ || !implementation_->cloudPost) return false;
+        const auto& configs = implementation_->catalog.configs;
+        auto found = configs.find(index);
+        std::vector<Diagnostic> diagnostics;
+        return found != configs.end() && found->second.configId == selected.configId && found->second.cloudSyncEnabled
+            && found->second.rcloneRemotePath == selected.rcloneRemotePath && found->second.rclonePath == selected.rclonePath
+            && found->second.cloudWorkingDirectory == selected.cloudWorkingDirectory && found->second.backupPath == selected.backupPath
+            && ProfileTransaction::Inspect(paths_.ConfigFile(), diagnostics);
+    };
+    if (!dependencies_.noNetwork) {
+        b.cloudUpload = [this, cloudReady](const Config& c, int index, const HistoryEntry& entry, stop_token stop) {
+            scoped_lock lock(operationMutex_, stateMutex_);
+            if (!cloudReady(c,index)) return CloudCommandResult{};
+            return implementation_->cloudPost->UploadEntry(implementation_->catalog.configs.at(index), entry, stop);
+        };
+        b.cloudHistoryPull = [this, cloudReady](const Config& c, int index, stop_token stop) {
+            scoped_lock lock(operationMutex_, stateMutex_);
+            if (!cloudReady(c,index)) return CloudSyncResult{};
+            return implementation_->cloudPost->PullHistory(implementation_->catalog.configs.at(index), stop);
+        };
+    }
     b.backup = [this](const BackupRequest& r, BackupExecutionOptions options, stop_token token) {
         return RunBackupRequest(r, token, false, std::move(options));
     };

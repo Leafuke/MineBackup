@@ -436,13 +436,13 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
                 Json result;
                 bool success;
                 if (kind == "cloudUpload") {
-                    const auto r = backend_.cloudUpload(t.config, t.index, *w.archive);
+                    const auto r = backend_.cloudUpload(t.config, t.index, *w.archive, stop);
                     success = r.success;
                     result = {{"backupRef", opts.at("backupRef")}, {"archive", success ? "uploaded" : "unconfirmed"},
                               {"metadata", !success ? "unconfirmed" : !r.metadataPresent ? "absent" : r.metadataComplete ? "published" : "partial"},
                               {"index", r.indexPublished ? "published" : t.config.cloudSyncHistoryAfterUpload ? "unconfirmed" : "disabled"}};
                 } else {
-                    const auto r = backend_.cloudHistoryPull(t.config, t.index);
+                    const auto r = backend_.cloudHistoryPull(t.config, t.index, stop);
                     success = r.success;
                     result = {{"unit", "records"}, {"imported", r.importedHistoryCount}, {"duplicates", r.duplicateHistoryCount},
                               {"unmatched", r.analysis.unmappedEntries}, {"conflicts", r.analysis.ambiguousEntries}};

@@ -1246,6 +1246,42 @@ void RunBackupServiceTests(
 			&& uploadedHistory->second.find("\"IsCloudArchived\": true") != string::npos,
 		"Cloud history upload should include the local cloud state committed by the same backup");
 
+    // Two portable runtimes share only an isolated simulated remote.
+    map<wstring, string> remoteObjects;
+    auto executeCloud = [&](const ProcessSpec& spec, stop_token) {
+        ProcessResult result;
+        const auto& from = spec.arguments.at(1);
+        const auto& to = spec.arguments.at(2);
+        if (from.starts_with(L"fixture:")) {
+            auto object = remoteObjects.find(from);
+            if (object == remoteObjects.end()) { result.exitCode = 4; return result; }
+            WriteFixture(filesystem::path(to), object->second);
+        } else remoteObjects[to] = ReadFixture(filesystem::path(from));
+        result.status = ProcessStatus::Succeeded; result.exitCode = 0;
+        return result;
+    };
+    auto tool = [](const filesystem::path&, const AppPaths&, stop_token) {
+        ExternalToolResolution result; result.available = true; result.executable = L"fake-rclone"; return result;
+    };
+    auto remoteHistory = FolderRewindFormat::BuildGlobalHistoryRemotePath(cloudConfig);
+    auto other = cloudEntry;
+    other.configId = L"another-project";
+    remoteObjects[remoteHistory] = nlohmann::json::array({FolderRewindHistoryStore::SerializeHistoryItem(Config{}, other)}).dump();
+    SynchronousRcloneCloudPostHook sender(AppPaths{.dataRoot=cloudRoot,.runtimeRoot=cloudRoot/"runtime"},
+        cloudHistory, [cloudConfigs] { return cloudConfigs; }, executeCloud, tool);
+    auto manualConfig = cloudConfig;
+    manualConfig.cloudSyncMode = static_cast<int>(CloudSyncMode::HistoryOnly);
+    auto published = sender.UploadEntry(manualConfig, cloudEntry, {});
+    test.Expect(published.success && published.metadataComplete && published.indexPublished && remoteObjects[remoteHistory].find("another-project") != string::npos,
+        "Manual upload publishes the selected archive and preserves unrelated remote history");
+    const auto receiverRoot = cloudRoot/"receiving-device";
+    HistoryRepository receivingHistory;
+    SynchronousRcloneCloudPostHook receiver(AppPaths{.dataRoot=receiverRoot,.runtimeRoot=receiverRoot/"runtime"},
+        receivingHistory, [cloudConfigs] { return cloudConfigs; }, executeCloud, tool);
+    const auto pulled = receiver.PullHistory(cloudConfig, {});
+    test.Expect(pulled.success && pulled.importedHistoryCount == 1 && receiver.PullHistory(cloudConfig, {}).duplicateHistoryCount == 1,
+        "History-only pull imports once and reports a duplicate on repeat");
+
 	cloudUploads.clear();
 	Config noRemoteHistoryConfig = cloudConfig;
 	noRemoteHistoryConfig.cloudSyncHistoryAfterUpload = false;

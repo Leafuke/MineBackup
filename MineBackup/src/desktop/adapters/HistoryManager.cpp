@@ -1,5 +1,6 @@
 #include "NativePath.h"
 #include "HistoryManager.h"
+#include "CloudHistoryAnalysis.h"
 
 #include "AppPaths.h"
 #include "AppState.h"
@@ -210,6 +211,22 @@ bool TryGetHistoryEntry(
     return false;
 }
 
+bool ImportMappedCloudHistory(const Config& config, int configIndex, const vector<HistoryEntry>& mapped,
+                              int& imported, int& duplicates) {
+    const auto configs = SnapshotConfigs();
+    const auto match = configs.find(configIndex);
+    if (match == configs.end() || match->second.configId != config.configId) return false;
+    PrepareHistoryFileForWrite();
+    const auto result = g_historyRepository.Mutate(config.configId, GetAppPaths().HistoryFile(), configs, true,
+        [&](vector<HistoryEntry>& entries) {
+            MergeMappedCloudHistory(entries, mapped, imported, duplicates);
+            return imported != 0;
+        });
+    FinishHistoryFileWrite(result.persisted);
+    if (!result.persisted && !result.committed) imported = 0;
+    return result.persisted;
+}
+
 bool UpsertHistoryEntry(
     int configIndex,
     const HistoryEntry& entry,
@@ -225,35 +242,7 @@ bool UpsertHistoryEntry(
                     existing.configId = ResolveConfigId(configIndex);
                     return true;
                 }
-                bool changed = false;
-                auto fill = [&](wstring& target, const wstring& value) {
-                    if (target.empty() && !value.empty()) {
-                        target = value;
-                        changed = true;
-                    }
-                };
-                fill(existing.configId, entry.configId);
-                fill(existing.timestamp_str, entry.timestamp_str);
-                fill(existing.worldPath, entry.worldPath);
-                fill(existing.comment, entry.comment);
-                fill(existing.backupType, entry.backupType);
-                if (!existing.isPartialBackup && entry.isPartialBackup) {
-                    existing.isPartialBackup = true;
-                    changed = true;
-                }
-                if (!existing.isImportant && entry.isImportant) {
-                    existing.isImportant = true;
-                    changed = true;
-                }
-                if (!existing.isCloudArchived && entry.isCloudArchived) {
-                    existing.isCloudArchived = true;
-                    changed = true;
-                }
-                fill(existing.cloudArchivedAtUtc, entry.cloudArchivedAtUtc);
-                fill(existing.cloudArchiveRemotePath, entry.cloudArchiveRemotePath);
-                fill(existing.cloudMetadataRecordRemotePath, entry.cloudMetadataRecordRemotePath);
-                fill(existing.cloudMetadataStateRemotePath, entry.cloudMetadataStateRemotePath);
-                return changed;
+                return MergeMissingCloudHistoryFields(existing, entry);
             }
             HistoryEntry copy = entry;
             copy.configId = ResolveConfigId(configIndex);

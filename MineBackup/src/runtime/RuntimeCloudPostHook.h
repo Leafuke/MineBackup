@@ -28,7 +28,13 @@ public:
 		const HistoryEntry& historyEntry,
 		std::stop_token stopToken) override;
 
+    CloudCommandResult UploadEntry(const Config& config, const HistoryEntry& entry, std::stop_token stop);
+    CloudSyncResult PullHistory(const Config& config, std::stop_token stop);
+
 private:
+    CloudPostResult Transfer(const Config& config, const HistoryEntry& entry, std::stop_token stop,
+                             CloudCommandResult* manual);
+    RcloneClient MakeClient(const Config& config, std::stop_token stop) const;
 	AppPaths paths_;
 	HistoryRepository& history_;
 	ConfigSnapshot configSnapshot_;

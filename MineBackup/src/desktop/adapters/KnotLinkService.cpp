@@ -327,12 +327,12 @@ interop::Backend DesktopBackend() {
         return PreflightDesktopRestore(r.config, r.world.relativePath, r.archive.wstring(),
                                        r.mode == RestoreMode::Clean ? 0 : 1, st, &r);
     };
-    b.cloudUpload = [](const Config& c, int index, const HistoryEntry& entry) {
-        if (g_appState.profileRecoveryRequired.load() || !CanUseCloudActions(c)) return CloudCommandResult{};
+    b.cloudUpload = [](const Config& c, int index, const HistoryEntry& entry, std::stop_token stop) {
+        if (stop.stop_requested() || g_appState.profileRecoveryRequired.load() || !CanUseCloudActions(c)) return CloudCommandResult{};
         return UploadHistoryEntry(c, index, entry);
     };
-    b.cloudHistoryPull = [](const Config& c, int index) {
-        if (g_appState.profileRecoveryRequired.load() || !CanUseCloudActions(c)) return CloudSyncResult{};
+    b.cloudHistoryPull = [](const Config& c, int index, std::stop_token stop) {
+        if (stop.stop_requested() || g_appState.profileRecoveryRequired.load() || !CanUseCloudActions(c)) return CloudSyncResult{};
         return SyncConfigFromCloud(c, index, CloudSyncMode::HistoryOnly);
     };
     b.restore = ExecuteInteropDesktopRestore;

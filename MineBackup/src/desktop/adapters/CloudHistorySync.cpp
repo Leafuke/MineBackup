@@ -121,14 +121,14 @@ CloudSyncResult SyncConfigFromCloud(const Config& config, int configIndex, Cloud
 
 	int duplicates = 0;
 	int imported = 0;
-	for (const auto& entry : syncResult.analysis.mappedItems) {
-		if (UpsertHistoryEntry(configIndex, entry, false)) {
-			imported++;
-		}
-		else {
-			duplicates++;
-		}
-	}
+    if (!ImportMappedCloudHistory(config, configIndex, syncResult.analysis.mappedItems, imported, duplicates)) {
+        syncResult.success = false;
+        syncResult.importedHistoryCount = imported;
+        syncResult.duplicateHistoryCount = duplicates;
+        syncResult.message = utf8_to_wstring(L("CLOUD_HISTORY_IMPORT_FAILED"));
+        operation.Finish(syncResult.message, false, false);
+        return syncResult;
+    }
 
     const auto downloads = AggregateCloudDownloads(syncResult.analysis.mappedItems, mode,
         [&](const auto& entry) { return HasLocalBackupOrMetadata(config, entry); },

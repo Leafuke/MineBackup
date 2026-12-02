@@ -17,3 +17,7 @@ CloudSyncResult AggregateCloudDownloads(
     CloudSyncMode mode,
     const std::function<bool(const HistoryEntry&)>& alreadyAvailable,
     const std::function<CloudCommandResult(const HistoryEntry&)>& download);
+
+bool MergeMissingCloudHistoryFields(HistoryEntry& existing, const HistoryEntry& entry);
+void MergeMappedCloudHistory(std::vector<HistoryEntry>& local, const std::vector<HistoryEntry>& mapped,
+                             int& imported, int& duplicates);

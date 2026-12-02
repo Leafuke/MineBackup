@@ -87,6 +87,12 @@ CloudHistoryAnalysisResult AnalyzeRemoteHistory(
 			continue;
 		}
 
+        const NativeFs::path archiveName(remoteEntry.backupFile);
+        if (archiveName.empty() || archiveName.has_parent_path() || archiveName.has_root_name() ||
+            remoteEntry.backupFile.find_first_of(L"/\\") != wstring::npos || archiveName == "." || archiveName == "..") {
+            ++analysis.unmappedEntries;
+            continue;
+        }
 		vector<int> matches;
 		if (!remoteEntry.worldPath.empty()) {
 			auto pathIt = worldPathMap.find(NormalizeWorldPathKey(remoteEntry.worldPath));
@@ -107,6 +113,7 @@ CloudHistoryAnalysisResult AnalyzeRemoteHistory(
 		}
 
 		const int worldIndex = matches.front();
+		remoteEntry.configId = config.configId;
 		remoteEntry.worldName = config.worlds[worldIndex].first;
 		remoteEntry.worldPath =
 			(NativeFs::path(config.saveRoot) / config.worlds[worldIndex].first).wstring();
@@ -148,4 +155,48 @@ CloudSyncResult AggregateCloudDownloads(const vector<HistoryEntry>& entries, Clo
             entry.backupFile, code, result.timedOut, std::move(reason)});
     }
     return aggregate;
+}
+
+bool MergeMissingCloudHistoryFields(HistoryEntry& existing, const HistoryEntry& entry) {
+    bool changed = false;
+    auto fill = [&](wstring& target, const wstring& value) {
+        if (target.empty() && !value.empty()) {
+            target = value;
+            changed = true;
+        }
+    };
+    fill(existing.configId, entry.configId);
+    fill(existing.timestamp_str, entry.timestamp_str);
+    fill(existing.worldPath, entry.worldPath);
+    fill(existing.comment, entry.comment);
+    fill(existing.backupType, entry.backupType);
+    if (!existing.isPartialBackup && entry.isPartialBackup) {
+        existing.isPartialBackup = true;
+        changed = true;
+    }
+    if (!existing.isImportant && entry.isImportant) {
+        existing.isImportant = true;
+        changed = true;
+    }
+    if (!existing.isCloudArchived && entry.isCloudArchived) {
+        existing.isCloudArchived = true;
+        changed = true;
+    }
+    fill(existing.cloudArchivedAtUtc, entry.cloudArchivedAtUtc);
+    fill(existing.cloudArchiveRemotePath, entry.cloudArchiveRemotePath);
+    fill(existing.cloudMetadataRecordRemotePath, entry.cloudMetadataRecordRemotePath);
+    fill(existing.cloudMetadataStateRemotePath, entry.cloudMetadataStateRemotePath);
+    return changed;
+}
+
+void MergeMappedCloudHistory(vector<HistoryEntry>& local, const vector<HistoryEntry>& mapped,
+                             int& imported, int& duplicates) {
+    map<pair<wstring,wstring>, size_t> positions;
+    for (size_t i = 0; i < local.size(); ++i) positions.try_emplace({local[i].worldName, local[i].backupFile}, i);
+    for (const auto& entry : mapped) {
+        auto [it, added] = positions.try_emplace({entry.worldName, entry.backupFile}, local.size());
+        if (added) { local.push_back(entry); ++imported; }
+        else if (MergeMissingCloudHistoryFields(local[it->second], entry)) ++imported;
+        else ++duplicates;
+    }
 }
