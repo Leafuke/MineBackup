@@ -80,6 +80,7 @@ std::wstring GenerateGuidString();
 std::wstring EnsureConfigId(std::wstring currentValue);
 std::wstring MakeLocalTimestampString();
 std::wstring MakeLocalHistoryTimestampString();
+std::wstring HistoryTimestampToUtc(const std::wstring& timestamp);
 std::wstring FormatFileTimeUtc(std::filesystem::file_time_type fileTime);
 std::wstring MakeUtcTimestampString();
 std::wstring NormalizeRelativePath(std::filesystem::path relativePath);

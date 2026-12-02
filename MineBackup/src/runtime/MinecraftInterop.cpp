@@ -23,6 +23,17 @@ std::string Ref(const Json& fields) {
     sha.Update(bytes.data(), bytes.size());
     return sha.FinalHex();
 }
+void AddCatalogDetails(Json& item, const HistoryEntry& entry) {
+    if (auto createdAt = FolderRewindFormat::HistoryTimestampToUtc(entry.timestamp_str); !createdAt.empty())
+        item["createdAt"] = wstring_to_utf8(createdAt);
+    item["comment"] = wstring_to_utf8(entry.comment);
+    try {
+        Encode(item, MessageLimit - 1024);
+    } catch (const Error&) {
+        item.erase("comment");
+    }
+}
+
 Path ArchiveDirectory(const Config& config, const std::wstring& world, const Path& source) {
     FolderRewindFormat::StoragePaths storage;
     if (!FolderRewindFormat::TryResolveStoragePaths(config.backupPath, world, source.wstring(), storage))
@@ -511,11 +522,17 @@ Json MinecraftInterop::Catalog(const Json& body) {
             throw Error("target_not_found");
         if (const auto invalid = StorageProblem(*it, targets))
             throw Error(invalid);
-        for (auto& [item, e] : Archives(*it)) {
-            if (view == "latest" && item.at("local") == true)
+        for (auto& [item, entry] : Archives(*it)) {
+            if (view == "importance") {
+                if (item.at("backupRef") == Text(body, "backupRef"))
+                    return {{"backupRef", item.at("backupRef")}, {"important", item.at("important")}};
+                continue;
+            }
+            if (view == "latest" && item.at("local") != true)
+                continue;
+            AddCatalogDetails(item, entry);
+            if (view == "latest")
                 return item;
-            if (view == "importance" && item.at("backupRef") == Text(body, "backupRef"))
-                return {{"backupRef", item.at("backupRef")}, {"important", item.at("important")}};
             items.push_back(std::move(item));
         }
         if (view != "backups")
@@ -543,12 +560,13 @@ Json MinecraftInterop::Catalog(const Json& body) {
     }
     Json page = {{"items", Json::array()}};
     auto end = std::min(items.size(), offset + static_cast<std::size_t>(limit));
+    std::size_t used = 16; // The items key and enclosing JSON.
     for (; offset < end; ++offset) {
-        page["items"].push_back(items[offset]);
-        if (page.dump().size() > MessageLimit / 2 && page["items"].size() > 1) {
-            page["items"].erase(page["items"].end() - 1);
+        auto bytes = Encode(items[offset]).size() + 1;
+        if (!page["items"].empty() && used + bytes > MessageLimit / 2)
             break;
-        }
+        page["items"].push_back(items[offset]);
+        used += bytes;
     }
     if (offset < items.size())
         page["nextCursor"] = tag + "." + std::to_string(offset);

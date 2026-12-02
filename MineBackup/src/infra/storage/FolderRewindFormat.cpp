@@ -11,6 +11,8 @@
 #include <initializer_list>
 #include <iomanip>
 #include <iterator>
+#include <locale>
+#include <optional>
 #include <sstream>
 #include <array>
 #include <random>
@@ -266,6 +268,27 @@ wstring MakeLocalHistoryTimestampString() {
     localtime_r(&now, &localTime);
 #endif
     return FormatTime(localTime, L"%Y-%m-%dT%H:%M:%S");
+}
+
+wstring HistoryTimestampToUtc(const wstring& timestamp) {
+    if (timestamp.size() != 19) return {};
+    const auto* pattern = timestamp[10] == L'_' ? L"%Y-%m-%d_%H-%M-%S" : L"%Y-%m-%dT%H:%M:%S";
+    wistringstream input(timestamp);
+    input.imbue(locale::classic());
+    tm fields{};
+    if (!(input >> get_time(&fields, pattern))) return {};
+
+    optional<time_t> resolved;
+    // A repeated wall clock time at the end of daylight saving has two possible instants.
+    for (int daylight : {-1, 0, 1}) {
+        tm local = fields;
+        local.tm_isdst = daylight;
+        auto instant = mktime(&local);
+        if (instant == static_cast<time_t>(-1) || FormatTime(local, pattern) != timestamp) continue;
+        if (resolved && *resolved != instant) return {};
+        resolved = instant;
+    }
+    return resolved ? FormatSystemTimeUtc(chrono::system_clock::from_time_t(*resolved)) : wstring{};
 }
 
 wstring FormatFileTimeUtc(NativeFs::file_time_type fileTime) {

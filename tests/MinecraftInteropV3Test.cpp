@@ -412,8 +412,14 @@ void RestoreDecision(const Path& root, bool safeRollback) {
     entry.worldPath = world.wstring();
     entry.worldName = L"level";
     entry.backupFile = L"full.7z";
+    entry.timestamp_str = safeRollback ? L"2026-12-01_13-34-14" : L"2026-12-01T13:34:14";
+    entry.comment = L"Edited & \u6CE8\u91CA";
+    HistoryEntry older = entry;
+    older.backupFile = L"legacy.7z";
+    older.timestamp_str = L"2026-02-30T13:34:14";
+    older.comment.assign(MessageLimit / 5, L'&');
     backend.configs = [c] { return std::map<int, Config>{{0, c}}; };
-    backend.history = [entry](int, const Config&) { return std::vector<HistoryEntry>{entry}; };
+    backend.history = [entry, older](int, const Config&) { return std::vector<HistoryEntry>{older, entry}; };
     backend.restoreWhitelist = [] { return std::vector<std::wstring>{}; };
     backend.verify = [](const RestoreRequest&, std::stop_token) {
         RestorePlan p;
@@ -435,7 +441,22 @@ void RestoreDecision(const Path& root, bool safeRollback) {
     auto target = Request(api, "match", worldInfo)["targets"][0]["targetRef"];
     worldInfo["targetRef"] = target;
     auto bind = Request(api, "bind", worldInfo);
-    auto ref = Request(api, "catalog", {{"view", "latest"}, {"targetRef", target}})["backupRef"];
+    auto latest = Request(api, "catalog", {{"view", "latest"}, {"targetRef", target}});
+    auto ref = latest.at("backupRef");
+    const auto createdAt = latest.at("createdAt").get<std::string>();
+    Require(createdAt.size() == 20 && createdAt.ends_with(":14Z"), "History time was not returned as UTC");
+    Require(latest.at("label") == "full.7z" && latest.at("comment") == "Edited & \u6CE8\u91CA",
+            "Original comment must be independent of the archive name");
+    Json query = {{"view", "backups"}, {"targetRef", target}, {"limit", 1}};
+    auto first = Request(api, "catalog", query);
+    Require(first.at("items").size() == 1 && first.at("items").front() == latest,
+            "Latest and list views disagree about archive metadata");
+    query["cursor"] = first.at("nextCursor");
+    auto secondPage = Request(api, "catalog", query);
+    const auto& legacy = secondPage.at("items").front();
+    Require(legacy.at("label") == "legacy.7z" && legacy.contains("backupRef") &&
+                    !legacy.contains("createdAt") && !legacy.contains("comment") && !secondPage.contains("nextCursor"),
+            "Invalid time or oversized comment must not discard the archive");
     Json intent = {{"operationId", op},
                    {"admissionRef", bind.at("admissionRef")},
                    {"sessionId", session},
