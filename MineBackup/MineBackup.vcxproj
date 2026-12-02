@@ -116,6 +116,7 @@
     <ClCompile Include="src\infra\PlayerDataPreservation.cpp" />
     <ClCompile Include="src\infra\ArchiveRunner.cpp" />
     <ClCompile Include="src\runtime\ChainSafeRetention.cpp" />
+    <ClCompile Include="src\runtime\RetentionPlan.cpp" />
     <ClCompile Include="src\infra\BackupChangeDetector.cpp" />
     <ClCompile Include="src\desktop\adapters\BackupAuxiliary.cpp" />
     <ClCompile Include="src\infra\config\ConfigIniCodec.cpp" />
@@ -266,6 +267,7 @@
     <ClInclude Include="src\infra\ArchiveRunner.h" />
     <ClInclude Include="src\runtime\BatchReadinessService.h" />
     <ClInclude Include="src\runtime\ChainSafeRetention.h" />
+    <ClInclude Include="src\runtime\RetentionPlan.h" />
     <ClInclude Include="src\domain\CompressionPolicy.h" />
     <ClInclude Include="src\infra\BackupChangeDetector.h" />
     <ClInclude Include="src\infra\config\ConfigIniCodec.h" />

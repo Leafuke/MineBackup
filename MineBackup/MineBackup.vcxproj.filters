@@ -128,6 +128,9 @@
     <ClCompile Include="src\runtime\ChainSafeRetention.cpp">
       <Filter>src\runtime</Filter>
     </ClCompile>
+    <ClCompile Include="src\runtime\RetentionPlan.cpp">
+      <Filter>src\runtime</Filter>
+    </ClCompile>
     <ClCompile Include="src\infra\BackupChangeDetector.cpp">
       <Filter>src\infra</Filter>
     </ClCompile>
@@ -548,6 +551,9 @@
       <Filter>src\runtime</Filter>
     </ClInclude>
     <ClInclude Include="src\runtime\ChainSafeRetention.h">
+      <Filter>src\runtime</Filter>
+    </ClInclude>
+    <ClInclude Include="src\runtime\RetentionPlan.h">
       <Filter>src\runtime</Filter>
     </ClInclude>
     <ClInclude Include="src\domain\CompressionPolicy.h">

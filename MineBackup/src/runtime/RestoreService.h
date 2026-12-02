@@ -78,7 +78,21 @@ struct RestoreResult {
 	std::vector<Diagnostic> diagnostics;
 };
 
+// Operation-scoped evidence reused only while preparing a retention batch.
+struct RestoreVerificationCache {
+    struct Entry {
+        std::optional<RestoreTree::ObjectIdentity> identity;
+        std::uintmax_t size;
+        std::filesystem::file_time_type modified;
+        ArchiveInventory inventory;
+        std::string digest;
+    };
+    std::map<std::filesystem::path, Entry> archives;
+    std::size_t hits = 0;
+};
+
 struct RestoreServiceDependencies {
+    std::shared_ptr<RestoreVerificationCache> verificationCache;
     bool coordinatePhysicalTargets = false;
     // Attempt cloud repair once, only after identity and storage checks.
     std::function<void(const RestoreRequest&, std::stop_token)> repairArchiveChain;

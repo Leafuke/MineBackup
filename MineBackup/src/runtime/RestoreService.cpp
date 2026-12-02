@@ -1,3 +1,4 @@
+#include "RetentionPlan.h"
 #include "NativePath.h"
 #include "InteropTargetGuard.h"
 #include "InteropListener.h"
@@ -510,20 +511,36 @@ RestorePlan RestoreService::BuildAndVerify(
         group.archiveSize = NativeFs::file_size(archive);
         group.archiveModified = NativeFs::last_write_time(archive);
         if (!group.archiveIdentity) { plan.diagnostics.push_back(Failure("restore.archive.unreadable")); return plan; }
-        const auto tested = runner.Execute({L"t", archive.wstring(), L"-y"}, {}, request.config.useLowPriority);
-        if (tested.status != ProcessStatus::Succeeded) {
-            plan.code = tested.status == ProcessStatus::Cancelled ? OperationCode::Cancelled : OperationCode::VerificationFailed;
-            plan.diagnostics.push_back(Failure("restore.archive.corrupt", wstring_to_utf8(archive.wstring()))); return plan;
+        ArchiveInventory inventory;
+        const auto cache = dependencies_.verificationCache;
+        bool reused = false;
+        if (cache) {
+            const auto it = cache->archives.find(archive);
+            if (it != cache->archives.end() && it->second.identity == group.archiveIdentity
+                && it->second.size == group.archiveSize && it->second.modified == group.archiveModified) {
+                inventory = it->second.inventory;
+                reused = true;
+                ++cache->hits;
+            }
         }
-        const auto inventory = runner.InspectMembers(archive, request.config.useLowPriority);
+        if (!reused) {
+            const auto tested = runner.Execute({L"t", archive.wstring(), L"-y"}, {}, request.config.useLowPriority);
+            if (tested.status != ProcessStatus::Succeeded) {
+                plan.code = tested.status == ProcessStatus::Cancelled ? OperationCode::Cancelled : OperationCode::VerificationFailed;
+                plan.diagnostics.push_back(Failure("restore.archive.corrupt", wstring_to_utf8(archive.wstring()))); return plan;
+            }
+            inventory = runner.InspectMembers(archive, request.config.useLowPriority);
+        }
         if (!inventory.IsValid()) {
             plan.code = inventory.status == ProcessStatus::Cancelled ? OperationCode::Cancelled : OperationCode::VerificationFailed;
             plan.diagnostics.push_back(Failure("restore.archive.paths_unsupported", inventory.error)); return plan;
         }
+        const auto digest = cache && !reused ? retention::Digest(archive,stopToken) : string{};
         if (RestoreTree::Identity(archive) != group.archiveIdentity || NativeFs::file_size(archive) != group.archiveSize
             || NativeFs::last_write_time(archive) != group.archiveModified) {
             plan.diagnostics.push_back(Failure("restore.archive.changed")); return plan;
         }
+        if (cache && !reused) cache->archives[archive] = {group.archiveIdentity, group.archiveSize, group.archiveModified, inventory, digest};
         group.selectedOnly = plan.usesExactSmartPlan || !selectors.empty();
         set<wstring> owned;
         if (plan.usesExactSmartPlan) {
