@@ -2,6 +2,7 @@
 #include "InteropTargetGuard.h"
 #include "Logging.h"
 #include "NativePath.h"
+#include "PathIdentity.h"
 #include "RuntimeFileLock.h"
 #include "text_to_text.h"
 
@@ -245,11 +246,7 @@ std::optional<BackupResult> MinecraftInterop::LocalBackup(const BackupRequest& r
         return std::nullopt;
     BackupResult result;
     Work w;
-    for (auto& t : Targets())
-        if (t.config.configId == r.config.configId && t.world == r.world.relativePath)
-            w.targets.push_back(t);
-    if (w.targets.size() != 1)
-        throw Error("target_unverified");
+    w.targets.push_back(LocalTarget(r.config, r.world.relativePath, r.sourcePath));
     auto ref = w.targets[0].ref, op = NewId();
     std::string session;
     {
@@ -302,11 +299,7 @@ std::optional<RestoreResult> MinecraftInterop::LocalRestore(const RestoreRequest
     if (!HasBinding(root))
         return std::nullopt;
     Work w;
-    for (auto& t : Targets())
-        if (t.config.configId == r.config.configId && t.world == r.world.relativePath)
-            w.targets.push_back(t);
-    if (w.targets.size() != 1)
-        throw Error("target_unverified");
+    w.targets.push_back(LocalTarget(r.config, r.world.relativePath, root));
     auto ref = w.targets[0].ref, op = NewId();
     std::string session;
     {
@@ -378,6 +371,15 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
     Json counts = {{"created", 0}, {"unchanged", 0}, {"failed", 0}, {"cancelled", 0}};
     Json batchWarnings = Json::array();
     Json failures = Json::array();
+    std::string batchFailureCode;
+    auto recordBatchFailure = [&](const Target& target, std::string_view code) {
+        if (failures.size() < 32)
+            failures.push_back(target.ref);
+        if (batchFailureCode.empty())
+            batchFailureCode = code;
+        else if (batchFailureCode != code)
+            batchFailureCode = "operation_failed";
+    };
     for (const auto& t : w.targets) {
         if (kind == "backupAll" && stop.stop_requested()) {
             counts["cancelled"] = counts["cancelled"].get<int>() + 1;
@@ -385,9 +387,20 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
         }
         try {
             // Recheck the approved target and exact archive after waiting in the queue.
-            auto now = Targets();
-            if (std::find_if(now.begin(), now.end(), [&](auto& target) { return target.ref == t.ref; }) ==
-                now.end())
+            const auto current = Targets();
+            const auto selected = std::find_if(current.begin(), current.end(), [&](const auto& target) {
+                return target.ref == t.ref;
+            });
+            if (selected == current.end())
+                throw Error("stale_binding");
+            if (const auto problem = StorageProblem(*selected, current))
+                throw Error(problem);
+            if (t.archiveDirectory.empty())
+                throw Error("target_unverified");
+            const auto archive = PathIdentity::Compare(t.archiveDirectory, selected->archiveDirectory, true);
+            if (archive.relation == PathIdentity::Relation::Unknown)
+                throw Error("target_unverified");
+            if (archive.relation == PathIdentity::Relation::Different)
                 throw Error("stale_binding");
             std::optional<Binding> actor;
             {
@@ -642,17 +655,18 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
                                   : r.outcome == BackupOutcome::Created ? "created"
                                                                         : "unchanged";
                 counts[key] = counts[key].get<int>() + 1;
-                if (r.code != OperationCode::Cancelled && !IsSuccessful(r.code) && failures.size() < 32)
-                    failures.push_back(t.ref);
+                if (r.code != OperationCode::Cancelled && !IsSuccessful(r.code))
+                    recordBatchFailure(t, "operation_failed");
                 if (IsSuccessful(r.code))
                     AppendBackupWarnings(batchWarnings, r.diagnostics, actor.has_value() && !continuous);
             }
-        } catch (const std::exception&) {
+        } catch (const std::exception& error) {
             if (kind != "backupAll")
                 throw;
             counts["failed"] = counts["failed"].get<int>() + 1;
-            if (failures.size() < 32)
-                failures.push_back(t.ref);
+            const auto* rejection = dynamic_cast<const Error*>(&error);
+            const std::string_view code = rejection ? rejection->what() : "operation_failed";
+            recordBatchFailure(t, code == "storage_conflict" || code == "target_unverified" ? code : "operation_failed");
         }
     }
     if (kind == "backupAll")
@@ -663,8 +677,8 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
                                                                   : "succeeded"},
                            {"counts", counts},
                            {"failedTargets", failures}};
-            if (!failures.empty())
-                s["result"]["code"] = "operation_failed";
+            if (!batchFailureCode.empty())
+                s["result"]["code"] = batchFailureCode;
             if (!batchWarnings.empty())
                 s["warningCodes"] = batchWarnings;
         });

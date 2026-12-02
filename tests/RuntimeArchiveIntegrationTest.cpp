@@ -199,6 +199,14 @@ int RunIsolatedListener(const fs::path& dir, const fs::path& sevenZip, const fs:
 
 void TestInteropArchive(ArchiveIntegrationTest& checks, Fixture& f) {
     using namespace minebackup::interop;
+    auto second = f.Configuration();
+    second.configId = L"second-project";
+    second.name = "Second project";
+    second.backupPath = (fs::path(second.backupPath).parent_path() / "daily" / "second-store").wstring();
+    fs::create_directories(fs::path(f.Configuration().backupPath));
+    fs::create_directories(fs::path(second.backupPath));
+    const auto secondArchive = fs::path(second.backupPath) / f.WorldName();
+    f.manifest.configs.push_back(second);
     if (!f.Apply(checks))
         return;
     ProfileRuntime runtime(f.paths, {.noNetwork = true});
@@ -214,9 +222,19 @@ void TestInteropArchive(ArchiveIntegrationTest& checks, Fixture& f) {
         return reply.at("body");
     };
     Json world = {{"sessionId", session}, {"worldRoot", PathUtf8(f.world)}, {"environment", "integrated"}};
-    auto match = call("match", world).at("targets").at(0);
+    auto targets = call("match", world).at("targets");
+    checks.Expect(targets.size() == 2 && runtime.HistorySnapshot(f.Configuration().configId).empty()
+        && runtime.HistorySnapshot(second.configId).empty(), "Matching both projects has no archive side effects");
+    auto selected = std::find_if(targets.begin(), targets.end(), [](const Json& item) {
+        return item.at("label").get<std::string>().starts_with("Second project/");
+    });
+    if (selected == targets.end()) throw std::runtime_error("Second project is missing from match");
+    auto match = *selected;
     world["targetRef"] = match.at("targetRef");
     auto binding = call("bind", world);
+    checks.Expect(!fs::exists(secondArchive) &&
+                      call("catalog", {{"view", "backups"}, {"targetRef", match.at("targetRef")}}).at("items").empty(),
+                  "Discovery and catalog do not create the prospective archive directory");
     auto perform = [&](const std::string& kind, Json options) {
         auto op = NewId();
         call("submit", {{"operationId", op},
@@ -260,7 +278,11 @@ void TestInteropArchive(ArchiveIntegrationTest& checks, Fixture& f) {
         throw std::runtime_error("Timed out awaiting isolated v3 operation");
     };
     WriteFile(f.world / "proof.txt", "before");
-    auto created = perform("backup", {{"protect", true}});
+    auto created = perform("backup", {{"protect", true}, {"comment", "Before the city"}});
+    const auto history = runtime.HistorySnapshot(second.configId);
+    checks.Expect(runtime.HistorySnapshot(f.Configuration().configId).empty() && history.size() == 1 &&
+                      fs::is_regular_file(secondArchive / history.front().backupFile),
+                  "The first backup creates a real archive in the selected project's new directory");
     checks.Expect(created.at("result").at("important") && created.at("result").at("effect") == "created",
                   "v3 protected 7-Zip backup");
     auto reused = perform("backup", {{"protect", true}});

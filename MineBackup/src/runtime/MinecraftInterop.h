@@ -20,11 +20,14 @@ struct Backend {
     std::function<std::vector<std::wstring>()> restoreWhitelist;
 };
 struct Target {
+    enum class ArchiveState { DirectoryOrMissing, Obstructed, Unverified };
     int index;
     Config config;
     std::wstring world;
     Path root;
     std::string ref;
+    Path archiveDirectory;
+    ArchiveState archiveState;
 };
 class MinecraftInterop {
   public:
@@ -84,6 +87,8 @@ class MinecraftInterop {
     bool stopping_ = false;
     std::jthread worker_;
     std::vector<Target> Targets() const;
+    Target LocalTarget(const Config&, const std::wstring& world, const Path& source) const;
+    static const char* StorageProblem(const Target&, const std::vector<Target>&);
     void ReconcileBackups();
     static std::string ArchiveRef(const Target&, const HistoryEntry&, const Path& archive, bool local);
     std::vector<std::pair<Json, HistoryEntry>> Archives(const Target&) const;

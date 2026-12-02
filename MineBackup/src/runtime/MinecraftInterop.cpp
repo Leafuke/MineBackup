@@ -1,7 +1,9 @@
 #include "MinecraftInterop.h"
 #include "FolderRewindFormat.h"
+#include "JobDocument.h"
 #include "Logging.h"
 #include "NativePath.h"
+#include "PathIdentity.h"
 #include "Sha256.h"
 #include "InteropTargetGuard.h"
 #include "RuntimeFileLock.h"
@@ -21,6 +23,42 @@ std::string Ref(const Json& fields) {
     sha.Update(bytes.data(), bytes.size());
     return sha.FinalHex();
 }
+Path ArchiveDirectory(const Config& config, const std::wstring& world, const Path& source) {
+    FolderRewindFormat::StoragePaths storage;
+    if (!FolderRewindFormat::TryResolveStoragePaths(config.backupPath, world, source.wstring(), storage))
+        return {};
+    return PathIdentity::NormalizeExistingOrProspectivePath(storage.backupSubDir);
+}
+
+Target::ArchiveState InspectArchiveDirectory(Path path) {
+    using State = Target::ArchiveState;
+    if (path.empty())
+        return State::Obstructed;
+    while (!path.empty()) {
+        std::error_code ec;
+        const auto status = NativeFs::status(path, ec);
+        if (ec == std::errc::not_a_directory || (NativeFs::exists(status) && !NativeFs::is_directory(status)))
+            return State::Obstructed;
+        if (ec && ec != std::errc::no_such_file_or_directory)
+            return State::Unverified;
+        if (NativeFs::is_directory(status))
+            return State::DirectoryOrMissing;
+        // A dangling link is different from a directory that has yet to be created.
+        const auto link = NativeFs::symlink_status(path, ec);
+        if (NativeFs::is_symlink(link) || (ec && ec != std::errc::no_such_file_or_directory))
+            return State::Unverified;
+        auto parent = path.parent_path();
+        if (parent == path)
+            return State::Obstructed;
+        path = std::move(parent);
+    }
+    return State::Unverified;
+}
+
+const char* PreferStorageConflict(const char* problem, const char* next) {
+    return problem && std::string_view(next) != "storage_conflict" ? problem : next;
+}
+
 bool Flag(const Json& options, const char* key) {
     if (!options.contains(key))
         return false;
@@ -104,24 +142,69 @@ void MinecraftInterop::Stop() {
 std::vector<Target> MinecraftInterop::Targets() const {
     std::vector<Target> targets;
     const auto configs = backend_.configs();
-    if (!WorldIdentity::FindStorageConflicts(configs).empty())
-        throw Error("target_ambiguous");
     for (const auto& [index, config] : configs) {
-        if (config.pendingLocalBinding || config.configId.empty())
+        if (config.pendingLocalBinding || config.configId.empty() || config.saveRoot.empty())
+            continue;
+        const auto sourceRoot = PathIdentity::NormalizeExistingOrProspectivePath(config.saveRoot);
+        if (!sourceRoot.is_absolute())
             continue;
         for (const auto& [name, label] : config.worlds) {
-            WorldIdentity::Value identity;
-            if (!WorldIdentity::TryBuild(config, name, identity) || identity.relativeWorldPath != name)
-                throw Error("target_unverified");
-            const Path path = identity.sourcePath.lexically_normal();
-            if (!path.is_absolute())
-                throw Error("target_unverified");
-            auto ref =
-                Ref({wstring_to_utf8(config.configId), wstring_to_utf8(name), PathUtf8(path.lexically_normal())});
-            targets.push_back({index, config, name, path, std::move(ref)});
+            std::wstring relative;
+            if (!JobStorage::TryNormalizeWorldPath(name, relative) || relative != name)
+                continue;
+            auto source = PathIdentity::NormalizeExistingOrProspectivePath(sourceRoot / relative);
+            if (!source.is_absolute())
+                continue;
+            auto ref = Ref({wstring_to_utf8(config.configId), wstring_to_utf8(name), PathUtf8(source)});
+            auto archive = ArchiveDirectory(config, relative, source);
+            auto state = InspectArchiveDirectory(archive);
+            targets.push_back({index, config, name, std::move(source), std::move(ref), std::move(archive), state});
         }
     }
     return targets;
+}
+
+const char* MinecraftInterop::StorageProblem(const Target& target, const std::vector<Target>& targets) {
+    using State = Target::ArchiveState;
+    if (target.archiveState == State::Obstructed)
+        return "target_unverified";
+    bool unverified = target.archiveState == State::Unverified;
+    for (const auto& other : targets) {
+        if (&other == &target || other.archiveState == State::Obstructed)
+            continue;
+        // An unusable path cannot share a directory. An unverifiable comparison might.
+        const auto comparison = PathIdentity::Compare(target.archiveDirectory, other.archiveDirectory, true);
+        if (comparison.relation == PathIdentity::Relation::Same)
+            return "storage_conflict";
+        if (comparison.relation == PathIdentity::Relation::Unknown)
+            unverified = true;
+    }
+    return unverified ? "target_unverified" : nullptr;
+}
+
+Target MinecraftInterop::LocalTarget(const Config& config, const std::wstring& world, const Path& source) const {
+    const auto targets = Targets();
+    const Target* selected = nullptr;
+    for (const auto& target : targets) {
+        if (target.config.configId != config.configId || target.world != world)
+            continue;
+        if (selected)
+            throw Error("target_unverified");
+        selected = &target;
+    }
+    if (!selected)
+        throw Error("target_unverified");
+    if (const auto problem = StorageProblem(*selected, targets))
+        throw Error(problem);
+    const auto requestedArchive = ArchiveDirectory(config, world, source);
+    if (requestedArchive.empty())
+        throw Error("target_unverified");
+    const auto comparison = PathIdentity::Compare(requestedArchive, selected->archiveDirectory, true);
+    if (comparison.relation == PathIdentity::Relation::Unknown)
+        throw Error("target_unverified");
+    if (comparison.relation == PathIdentity::Relation::Different)
+        throw Error("stale_binding");
+    return *selected;
 }
 std::string MinecraftInterop::ArchiveRef(const Target& target, const HistoryEntry& entry, const Path& archive,
                                          bool local) {
@@ -139,8 +222,9 @@ std::string MinecraftInterop::ArchiveRef(const Target& target, const HistoryEntr
 void MinecraftInterop::ReconcileBackups() {
     for (const auto& [op, candidate] : receipts_.PendingBackups()) {
         try {
-            for (auto& t : Targets())
-                if (candidate.at("targetRef") == t.ref) {
+            const auto targets = Targets();
+            for (const auto& t : targets)
+                if (candidate.at("targetRef") == t.ref && !StorageProblem(t, targets)) {
                     for (auto& [item, entry] : Archives(t))
                         if (item.at("local") == true && item.at("backupRef") == candidate.at("backupRef") &&
                             (!candidate.at("protect").get<bool>() || entry.isImportant)) {
@@ -167,10 +251,6 @@ void MinecraftInterop::ReconcileBackups() {
     }
 }
 std::vector<std::pair<Json, HistoryEntry>> MinecraftInterop::Archives(const Target& target) const {
-    FolderRewindFormat::StoragePaths storage;
-    if (!FolderRewindFormat::TryResolveStoragePaths(target.config.backupPath, target.world, target.root.wstring(),
-                                                    storage))
-        throw Error("target_unverified");
     std::vector<std::pair<Json, HistoryEntry>> out;
     auto entries = backend_.history(target.index, target.config);
     for (auto i = entries.rbegin(); i != entries.rend(); ++i) {
@@ -179,7 +259,7 @@ std::vector<std::pair<Json, HistoryEntry>> MinecraftInterop::Archives(const Targ
         Path leaf(i->backupFile);
         if (leaf.empty() || leaf.has_parent_path() || leaf == "." || leaf == "..")
             continue;
-        auto p = storage.backupSubDir / leaf;
+        auto p = target.archiveDirectory / leaf;
         std::error_code ec;
         bool local = NativeFs::is_regular_file(p, ec);
         out.emplace_back(Json{{"backupRef", ArchiveRef(target, *i, p, local)},
@@ -310,26 +390,35 @@ Json MinecraftInterop::Match(const Json& body, bool bind) {
         throw Error("target_unverified");
     Json matches = Json::array();
     std::optional<Target> chosen;
-    for (auto& t : Targets()) {
-        auto exists = NativeFs::exists(t.root, ec);
-        if (ec)
-            throw Error("target_unverified");
-        if (!exists)
+    const auto wanted = bind ? Text(body, "targetRef") : std::string{};
+    const auto activeRoot = PathIdentity::NormalizeExistingOrProspectivePath(world);
+    const auto targets = Targets();
+    const char* problem = nullptr;
+    for (const auto& t : targets) {
+        if (bind && t.ref != wanted)
             continue;
-        bool same = NativeFs::equivalent(world, t.root, ec);
-        if (ec)
-            throw Error("target_unverified");
-        if (same) {
+        const bool same = NativeFs::exists(t.root, ec) && NativeFs::equivalent(world, t.root, ec);
+        if (!same || ec) {
+            if (ec && (bind || t.root == activeRoot))
+                problem = PreferStorageConflict(problem, "target_unverified");
+            continue;
+        }
+        if (const auto invalid = StorageProblem(t, targets)) {
+            problem = PreferStorageConflict(problem, invalid);
+            continue;
+        }
+        if (bind) {
+            if (chosen)
+                throw Error("target_ambiguous");
+            chosen = t;
+        } else {
             matches.push_back({{"targetRef", t.ref},
                                {"label", t.config.name + "/" + wstring_to_utf8(t.world)},
                                {"scope", "world"}});
-            if (bind && t.ref == Text(body, "targetRef")) {
-                if (chosen)
-                    throw Error("target_ambiguous");
-                chosen = t;
-            }
         }
     }
+    if (problem && (bind ? !chosen : matches.empty()))
+        throw Error(problem);
     if (!bind)
         return {{"targets", matches}};
     if (!chosen)
@@ -401,15 +490,27 @@ Json MinecraftInterop::Catalog(const Json& body) {
         if (view == "config")
             throw Error("target_not_found");
     } else if (view == "targets") {
-        for (auto& t : Targets())
-            if (wstring_to_utf8(t.config.configId) == Text(body, "configRef"))
+        const auto targets = Targets();
+        const auto config = Text(body, "configRef");
+        const char* problem = nullptr;
+        for (const auto& t : targets) {
+            if (wstring_to_utf8(t.config.configId) != config)
+                continue;
+            if (const auto invalid = StorageProblem(t, targets))
+                problem = PreferStorageConflict(problem, invalid);
+            else
                 items.push_back({{"targetRef", t.ref}, {"label", wstring_to_utf8(t.world)}, {"scope", "world"}});
+        }
+        if (items.empty() && problem)
+            throw Error(problem);
     } else if (view == "backups" || view == "latest" || view == "importance") {
         auto targets = Targets();
         auto ref = Text(body, "targetRef");
         auto it = std::find_if(targets.begin(), targets.end(), [&](auto& t) { return t.ref == ref; });
         if (it == targets.end())
             throw Error("target_not_found");
+        if (const auto invalid = StorageProblem(*it, targets))
+            throw Error(invalid);
         for (auto& [item, e] : Archives(*it)) {
             if (view == "latest" && item.at("local") == true)
                 return item;
@@ -494,9 +595,16 @@ Json MinecraftInterop::Submit(const Json& b) {
 
     Work w;
     w.intent = intent;
-    for (auto& t : Targets())
-        if ((kind == "backupAll" ? wstring_to_utf8(t.config.configId) : t.ref) == ref)
-            w.targets.push_back(t);
+    const auto targets = Targets();
+    for (const auto& t : targets) {
+        if ((kind == "backupAll" ? wstring_to_utf8(t.config.configId) : t.ref) != ref)
+            continue;
+        if (kind != "backupAll") {
+            if (const auto invalid = StorageProblem(t, targets))
+                throw Error(invalid);
+        }
+        w.targets.push_back(t);
+    }
     if (w.targets.empty() || (kind != "backupAll" && w.targets.size() != 1))
         throw Error("target_not_found");
     if (kind == "restore" || kind == "setImportance") {

@@ -45,12 +45,18 @@ void Lifecycle(const Path& root) {
     std::filesystem::create_directories(world);
     Backend backend;
     backend.paths.stateRoot = root / "state";
-    backend.configs = [cfg] { return std::map<int, Config>{{3, cfg}}; };
+    Config second = cfg;
+    second.configId = L"daily";
+    second.name = "Daily";
+    second.backupPath = (root / "daily-archive").wstring();
+    auto configs = std::map<int, Config>{{3, cfg}, {4, second}};
+    backend.configs = [&configs] { return configs; };
     backend.history = [](int, const Config&) { return std::vector<HistoryEntry>{}; };
     std::atomic<int> executed = 0;
     std::atomic<int> elapsed = 0;
-    backend.backup = [&](const BackupRequest&, BackupExecutionOptions opts, std::stop_token) {
+    backend.backup = [&](const BackupRequest& request, BackupExecutionOptions opts, std::stop_token) {
         ++executed;
+        Require(request.config.configId == L"daily" && request.comment == L"city", "Submitted to the wrong project");
         Require(opts.coordinatedRead == true && opts.finishLiveRead(), "Continuous frozen world was required");
         elapsed.fetch_add(660); // input is sealed; an eleven-minute post-processing phase is valid.
         BackupResult r;
@@ -67,17 +73,24 @@ void Lifecycle(const Path& root) {
         auto hello = Request(api, "hello", Json::object());
         Json match = {{"sessionId", session}, {"worldRoot", PathUtf8(world)}, {"environment", "integrated"}};
         auto targets = Request(api, "match", match).at("targets");
-        Require(targets.size() == 1, "Did not bind exact configured world");
+        Require(targets.size() == 2 && targets[0]["targetRef"] != targets[1]["targetRef"] && executed == 0,
+                "Expected both projects and no operation before selecting");
+        configs.at(4).backupPath = cfg.backupPath;
+        Require(Request(api, "match", match, false).at("code") == "storage_conflict", "Shared archive was selectable");
+        configs.at(4) = second;
         std::filesystem::create_directories(root / "unconfigured");
         auto other = match;
         other["worldRoot"] = PathUtf8(root / "unconfigured");
         Require(Request(api, "match", other).at("targets").empty(), "Picked unrelated active world");
         match["targetRef"] = targets[0].at("targetRef");
+        auto original = Request(api, "bind", match);
+        Request(api, "leave", {{"sessionId", session}, {"bindingId", original.at("bindingId")}});
+        match["targetRef"] = targets[1].at("targetRef");
         auto bind = Request(api, "bind", match);
         submit = {{"operationId", op},
                   {"kind", "backup"},
                   {"targetRef", match.at("targetRef")},
-                  {"options", Json::object()},
+                  {"options", {{"comment", "city"}}},
                   {"admissionRef", hello.at("admissionRef")},
                   {"sessionId", session},
                   {"bindingId", bind.at("bindingId")}};
@@ -157,6 +170,105 @@ void CompleteBackupSteps(MinecraftInterop& api, const std::string& op, const std
         }
         Request(api, "step", action);
     }
+}
+
+void ScopedArchiveChecks(const Path& root) {
+    Config primary;
+    primary.configId = L"primary";
+    primary.saveRoot = (root / "saves").wstring();
+    primary.backupPath = (root / "archive").wstring();
+    primary.worlds = {{L"shared", L"Shared"}, {L"new-world", L"New world"}};
+    Config duplicate = primary;
+    duplicate.configId = L"duplicate";
+    duplicate.backupPath = (root / "duplicate-archive").wstring();
+    duplicate.worlds = {{L"shared", L"Shared"}};
+    Config obstructed = primary;
+    obstructed.configId = L"obstructed";
+    obstructed.backupPath = (root / "obstructed-archive").wstring();
+    obstructed.worlds = {{L"blocked", L"Blocked"}};
+    for (auto name : {"shared", "new-world", "blocked"})
+        std::filesystem::create_directories(root / "saves" / name);
+    std::filesystem::create_directory(primary.backupPath);
+    std::filesystem::create_directory(duplicate.backupPath);
+
+    std::map<int, Config> configs{{0, primary}, {1, duplicate}, {2, obstructed}};
+    Backend backend;
+    backend.paths.stateRoot = root / "state";
+    backend.configs = [&] { return configs; };
+    backend.history = [](int, const Config&) { return std::vector<HistoryEntry>{}; };
+    std::atomic<int> runCount = 0;
+    backend.backup = [&](const BackupRequest& request, BackupExecutionOptions options, std::stop_token) {
+        Require(request.world.relativePath == L"new-world", "A blocked target reached the backup backend");
+        if (options.finishLiveRead)
+            Require(options.finishLiveRead(), "The healthy world was not thawed");
+        ++runCount;
+        BackupResult result;
+        result.code = OperationCode::NoChanges;
+        result.outcome = BackupOutcome::NoChanges;
+        return result;
+    };
+    MinecraftInterop api(std::move(backend), root / "common");
+    const auto session = NewId();
+    auto match = [&](const char* name) {
+        return Json{{"sessionId", session}, {"worldRoot", PathUtf8(root / "saves" / name)},
+                    {"environment", "integrated"}};
+    };
+    auto shared = match("shared");
+    const auto ref = Request(api, "match", shared).at("targets").at(0).at("targetRef");
+    shared["targetRef"] = ref;
+    const auto blockedRef = Request(api, "match", match("blocked")).at("targets").at(0).at("targetRef");
+    configs.at(1).backupPath = primary.backupPath;
+    {
+        std::ofstream file{Path(obstructed.backupPath)};
+        file << "regular file in place of an archive directory";
+        Require(file.good(), "Could not create obstruction fixture");
+    }
+
+    Require(Request(api, "match", match("shared"), false).at("code") == "storage_conflict",
+            "Two projects sharing a prospective directory must still conflict");
+    Require(Request(api, "bind", shared, false).at("code") == "storage_conflict",
+            "An old target reference must not bypass a conflict");
+    Require(Request(api, "match", match("blocked"), false).at("code") == "target_unverified",
+            "An unusable path was reported as a storage collision");
+    Require(Request(api, "catalog", {{"view", "backups"}, {"targetRef", blockedRef}}, false).at("code") ==
+                "target_unverified", "An unusable target was exposed in the backup catalog");
+    const auto healthyItems = Request(api, "catalog", {{"view", "targets"}, {"configRef", "primary"}}).at("items");
+    Require(healthyItems.size() == 1 && healthyItems.at(0).at("label") == "new-world",
+            "A shared storage directory hid a healthy target in the same configuration");
+    auto healthy = match("new-world");
+    const auto matched = Request(api, "match", healthy).at("targets");
+    Require(matched.size() == 1 && matched.at(0).at("targetRef") == healthyItems.at(0).at("targetRef"),
+            "The world with a new archive could not be matched");
+    healthy["targetRef"] = matched.at(0).at("targetRef");
+    const auto binding = Request(api, "bind", healthy);
+    const auto op = NewId();
+    Json submit = {{"operationId", op}, {"kind", "backup"}, {"sessionId", session},
+                   {"targetRef", healthy.at("targetRef")}, {"admissionRef", binding.at("admissionRef")},
+                   {"bindingId", binding.at("bindingId")}, {"options", Json::object()}};
+    auto rejected = submit;
+    rejected["targetRef"] = ref;
+    Require(Request(api, "submit", rejected, false).at("code") == "storage_conflict",
+            "Submission to a shared archive was accepted");
+    auto finished = [&](const std::string& id) {
+        return Until([&]() -> Json {
+            auto state = Request(api, "get", {{"operationId", id}});
+            return state.at("state") == "finished" ? state.at("result") : Json(nullptr);
+        });
+    };
+    Request(api, "submit", submit);
+    CompleteBackupSteps(api, op, session);
+    Require(finished(op).at("outcome") == "succeeded" && runCount == 1,
+            "Unrelated archive problems blocked the healthy backup");
+    Request(api, "leave", {{"sessionId", session}, {"bindingId", binding.at("bindingId")}});
+
+    const auto batch = NewId();
+    Request(api, "submit", {{"operationId", batch}, {"kind", "backupAll"}, {"sessionId", session},
+                           {"targetRef", "primary"}, {"admissionRef", binding.at("admissionRef")},
+                           {"options", {{"explicitTarget", true}}}});
+    const auto result = finished(batch);
+    Require(runCount == 2 && result.at("counts").at("failed") == 1 && result.at("counts").at("unchanged") == 1 &&
+                result.at("failedTargets") == Json::array({ref}) && result.at("code") == "storage_conflict",
+            "Batch did not isolate its storage conflict");
 }
 
 void CaptureReceipt(const Path& root, bool interrupted) {
@@ -441,6 +553,7 @@ int main() {
     auto root = std::filesystem::temp_directory_path() / NewId();
     try {
         Lifecycle(root);
+        ScopedArchiveChecks(root / "scoped-archive-checks");
         CaptureReceipt(root / "capture-terminal", false);
         CaptureReceipt(root / "capture-recovery", true);
         CancelledBackupThaws(root / "cancelled-backup");
