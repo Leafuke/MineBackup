@@ -832,9 +832,12 @@ void RunBackupServiceTests(
   test.Expect(IsSuccessful(full.code) && IsSuccessful(one.code) && IsSuccessful(two.code) && one.archivePath!=two.archivePath
    && filesystem::exists(one.archivePath) && FolderRewindMetadataStore::LoadRecord(r/"backups"/"_metadata"/"world",two.archivePath.filename().wstring(),record)
    && record.previousBackupFileName==one.archivePath.filename().wstring(),"rapid Smart checkpoints have unique archives and committed noncyclic predecessors");
-  set<wstring> names; for(int i=0;i<32;++i) names.insert(FolderRewindFormat::GenerateArchiveFileName(L"Full",L"world",L"same",L"7z"));
-  test.Expect(names.size()==32,"same-second archive allocation includes unique identifiers");
-  filesystem::path collision;
+  const auto name = FolderRewindFormat::GenerateArchiveFileName(L"Full", L"[world]", L"[same]", L"7z");
+  const wstring_view prefix = L"[Full][", suffix = L"]world [same].7z";
+  test.Expect(name.starts_with(prefix) && name.ends_with(suffix) && name.size() == prefix.size() + 19 + suffix.size(),
+              "ordinary archive names match FolderRewind without a unique suffix");
+  const auto metadata = r / "backups" / "_metadata" / "world";
+  filesystem::path collision, recordedCollision, concurrentCollision;
   deps.archiveRunnerFactory=[&](const filesystem::path&,const AppPaths&,stop_token token){
    auto fake=MakeFakeArchiveRunner(make_shared<int>(0),token);
    ExternalToolResolution resolution; resolution.available=true; resolution.executable=L"fake";
@@ -842,23 +845,44 @@ void RunBackupServiceTests(
     if(spec.arguments.front()==L"t" && collision.empty()) {
      collision=r/"backups"/"world"/filesystem::path(spec.arguments.back()).filename();
      WriteFixture(collision,"existing-archive");
+     recordedCollision = collision.parent_path() / (collision.stem().wstring() + L"-2.7z");
+     FolderRewindFormat::ChangeRecord older;
+     older.archiveFileName = recordedCollision.filename().wstring();
+     older.backupType = L"Full";
+     older.basedOnFullBackup = older.archiveFileName;
+     test.Expect(FolderRewindMetadataStore::SaveRecord(metadata, older),
+                 "fixture records an archive with no local file");
     }
     return fake.Execute(spec.arguments,spec.workingDirectory,spec.useLowPriority);
    });
   };
   req.config.backupMode=1;
-  const auto collided=BackupService(deps).Run(req);
-  test.Expect(IsSuccessful(collided.code) && collided.archivePath!=collision
-   && ReadFixture(collision)=="existing-archive"
-   && FolderRewindMetadataStore::LoadRecord(r/"backups"/"_metadata"/"world",collided.archivePath.filename().wstring(),record)
+  req.comment = L"same-second collision";
+  BackupExecutionOptions options;
+  std::wstring recordedName;
+  options.beforeNewHistoryEntry = [&](const HistoryEntry& entry, const auto&, const auto&) {
+   recordedName = entry.backupFile;
+   if (concurrentCollision.empty()) {
+    concurrentCollision = collision.parent_path() / entry.backupFile;
+    WriteFixture(concurrentCollision, "concurrent-archive");
+   }
+  };
+  const auto collided=BackupService(deps).Run(req, {}, options);
+  test.Expect(IsSuccessful(collided.code)
+   && concurrentCollision.filename().wstring() == collision.stem().wstring() + L"-3.7z"
+   && recordedName == collision.stem().wstring() + L"-4.7z" && collided.archivePath.filename() == recordedName
+   && ReadFixture(collision)=="existing-archive" && ReadFixture(concurrentCollision)=="concurrent-archive"
+   && !filesystem::exists(recordedCollision)
+   && FolderRewindMetadataStore::LoadRecord(metadata, recordedCollision.filename().wstring(), record)
+   && FolderRewindMetadataStore::LoadRecord(metadata, collided.archivePath.filename().wstring(), record)
    && record.basedOnFullBackup==collided.archivePath.filename().wstring(),
-   "a destination collision detected after compression reallocates without modifying the existing archive");
+   "archive collisions with existing files and metadata use short suffixes and preserve earlier backups");
   vector<HistoryEntry> tied;
   for(int i=0;i<32;++i) {HistoryEntry e;e.configId=req.config.configId;e.worldName=L"world";e.backupFile=L"[Full]-"+to_wstring(32-i)+L".7z";e.timestamp_str=L"2024-01-01T00:00:00";tied.push_back(e);}
   const auto manifest=FolderRewindHistoryStore::SerializeActiveHistoryManifest(req.config,tied);
   test.Expect(manifest["Entries"][0]["FileName"]=="[Full]-32.7z"
    && manifest["Entries"][31]["FileName"]=="[Full]-1.7z",
-   "same-second history serialization preserves committed order independently of GUID filenames");
+   "same-second history serialization preserves committed order independently of archive filenames");
  }
 
 #ifdef _WIN32

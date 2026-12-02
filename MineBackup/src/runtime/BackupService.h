@@ -45,6 +45,7 @@ struct BackupExecutionOptions {
     std::optional<bool> coordinatedRead;
     std::function<bool()> finishLiveRead;
     std::function<void(const BackupResult&)> onLocalCommit;
+    // A collision during publication can call this again with a different archive name.
     std::function<void(const HistoryEntry&, const std::filesystem::path&, const std::vector<Diagnostic>&)>
         beforeNewHistoryEntry;
 };

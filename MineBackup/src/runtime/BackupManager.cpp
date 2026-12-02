@@ -36,6 +36,15 @@
 #include <cwctype>
 #include <set>
 #include <regex>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <cerrno>
+#include <cstdio>
+#ifdef __linux__
+#include <fcntl.h>
+#endif
+#endif
 using namespace std;
 
 #define BACKUP_DEBUG(...) MB_LOG_PRINTF_DEBUG(minebackup::logging::LogCategory::Backup, "backup.debug", __VA_ARGS__)
@@ -462,6 +471,39 @@ bool MatchesCompleteSource(const NativeFs::path& source, const NativeFs::path& s
     return true;
 }
 
+// Publish the staged archive without replacing a file created after name selection.
+error_code PublishNewArchive(const NativeFs::path& staged, const NativeFs::path& destination) {
+#ifdef _WIN32
+    const auto sourcePath = NativePath::Io(staged);
+    const auto destinationPath = NativePath::Io(destination);
+    if (MoveFileExW(sourcePath.c_str(), destinationPath.c_str(), 0))
+        return {};
+    return {static_cast<int>(GetLastError()), system_category()};
+#else
+#ifdef __linux__
+    if (renameat2(AT_FDCWD, staged.c_str(), AT_FDCWD, destination.c_str(), RENAME_NOREPLACE) == 0)
+        return {};
+    const auto nativeError = errno;
+    if (nativeError != ENOSYS && nativeError != EINVAL && nativeError != EOPNOTSUPP)
+        return {nativeError, generic_category()};
+#elif defined(__APPLE__)
+    if (renamex_np(staged.c_str(), destination.c_str(), RENAME_EXCL) == 0)
+        return {};
+    const auto nativeError = errno;
+    if (nativeError != EINVAL && nativeError != ENOTSUP)
+        return {nativeError, generic_category()};
+#endif
+    // This also publishes the same file identity on filesystems that only support linking.
+    error_code error;
+    NativeFs::create_hard_link(staged, destination, error);
+    if (!error) {
+        error_code ignored;
+        NativeFs::remove(staged, ignored);
+    }
+    return error;
+#endif
+}
+
 } // namespace
 
 BackupResult BackupService::Run(
@@ -694,14 +736,8 @@ BackupResult BackupService::RunCore(
 	NativeFs::path destinationFolder = storagePaths.backupSubDir;
 	NativeFs::path metadataFolder = storagePaths.metadataDir;
 	const wstring storageFolderName = storagePaths.folderName;
-	NativeFs::path finalArchivePath;
 	const auto stagingRoot = destinationFolder.parent_path() / (L"MineBackup_Create_" + FolderRewindFormat::GenerateGuidString());
 	ScopedRuntimeArtifact stagingCleanup(stagingRoot);
-	auto makeArchivePath = [&](const wstring& backupType) {
-		do { finalArchivePath = destinationFolder / FolderRewindFormat::GenerateArchiveFileName(backupType, storageFolderName, comment, config.zipFormat); } while (NativeFs::exists(finalArchivePath));
-		NativeFs::create_directories(stagingRoot);
-		return (stagingRoot / finalArchivePath.filename()).wstring();
-	};
 
 	try {
 		NativeFs::create_directories(destinationFolder);
@@ -964,10 +1000,10 @@ BackupResult BackupService::RunCore(
 	const int normalizedZipLevel = CompressionPolicy::NormalizeLevel(config.zipMethod, config.zipLevel);
 	const wstring backupTypeStr = smart ? L"Smart"
 		: config.backupMode == 3 ? L"Overwrite" : independentPartial ? L"Partial" : L"Full";
-	wstring archivePath = makeArchivePath(backupTypeStr);
-	wstring basedOnBackupFile = smart
-		? (previousBasedOnFullBackup.empty() ? previousLastBackupFile : previousBasedOnFullBackup)
-		: finalArchivePath.filename().wstring();
+	const NativeFs::path baseName = FolderRewindFormat::GenerateArchiveFileName(
+		backupTypeStr, storageFolderName, comment, config.zipFormat);
+	NativeFs::create_directories(stagingRoot);
+	wstring archivePath = (stagingRoot / baseName).wstring();
 	if (smart)
 		BACKUP_INFO("Creating smart backup with %zu changed paths.", filesToBackup.size() + changeSet.deletedFiles.size());
     {
@@ -1172,31 +1208,52 @@ BackupResult BackupService::RunCore(
                                     "capture.source_size_drift", DiagnosticSeverity::Warning, detail));
                             }
 
-                            while (NativeFs::exists(finalArchivePath)) {
-                                finalArchivePath = destinationFolder / FolderRewindFormat::GenerateArchiveFileName(
-                                                                           backupTypeStr, storageFolderName,
-                                                                           comment, config.zipFormat);
-                            }
-                            if (backupTypeStr != L"Smart")
-                                basedOnBackupFile = finalArchivePath.filename().wstring();
                             historyEntry.configId = config.configId;
                             historyEntry.timestamp_str = FolderRewindFormat::MakeLocalHistoryTimestampString();
                             historyEntry.worldPath = request.sourcePath.wstring();
                             historyEntry.worldName = storageFolderName;
-                            historyEntry.backupFile = finalArchivePath.filename().wstring();
                             historyEntry.backupType = backupTypeStr;
                             historyEntry.isPartialBackup =
                                 independentPartial || FolderRewindFormat::IsSmartBackupType(backupTypeStr);
                             historyEntry.comment = comment;
                             historyEntry.isImportant = request.protect;
-                            if (options.beforeNewHistoryEntry)
-                                options.beforeNewHistoryEntry(historyEntry, createdArchivePath, deferredDiagnostics);
-                            NativeFs::rename(archivePath, finalArchivePath);
-                            archivePath = finalArchivePath.wstring();
+
+                            const auto history = dependencies_.history
+                                ? dependencies_.history->EntriesForConfig(config.configId) : nullptr;
+                            for (size_t number = 1; ; ++number) {
+                                if (cancelled())
+                                    return MakeBackupFailure(OperationCode::Cancelled, BackupOutcome::Failed,
+                                                             "backup.cancelled");
+                                const auto name = number == 1 ? baseName.wstring()
+                                    : baseName.stem().wstring() + L"-" + to_wstring(number) + baseName.extension().wstring();
+                                const auto destination = destinationFolder / name;
+                                const auto record = FolderRewindMetadataStore::TryGetRecordPath(metadataFolder, name);
+                                // A missing local archive may still have history or be part of a backup chain.
+                                if (name == previousLastBackupFile || name == previousBasedOnFullBackup ||
+                                    NativeFs::exists(NativeFs::symlink_status(destination)) ||
+                                    (record && NativeFs::exists(NativeFs::symlink_status(*record))) ||
+                                    (history && any_of(history->begin(), history->end(), [&](const auto& entry) {
+                                         return entry.backupFile == name;
+                                     })))
+                                    continue;
+
+                                historyEntry.backupFile = name;
+                                if (options.beforeNewHistoryEntry)
+                                    options.beforeNewHistoryEntry(historyEntry, createdArchivePath, deferredDiagnostics);
+                                const auto error = PublishNewArchive(createdArchivePath, destination);
+                                if (!error) {
+                                    archivePath = destination.wstring();
+                                    break;
+                                }
+                                if (error != errc::file_exists)
+                                    return MakeBackupFailure(OperationCode::BackupFailed, BackupOutcome::Failed,
+                                                             "backup.archive.publish_failed", error.message());
+                            }
                         }
-   if (backupTypeStr == L"Smart" && previousLastBackupFile == NativeFs::path(archivePath).filename().wstring())
-    return MakeBackupFailure(OperationCode::BackupFailed, BackupOutcome::Failed, "backup.chain.self_reference");
-		wstring completedBackupFile = NativeFs::path(archivePath).filename().wstring();
+		const auto& completedBackupFile = historyEntry.backupFile;
+		const auto& basedOnBackupFile = smart
+			? (previousBasedOnFullBackup.empty() ? previousLastBackupFile : previousBasedOnFullBackup)
+			: completedBackupFile;
 
 
   if (request.protect && !historyWritable()) {

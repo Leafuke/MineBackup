@@ -335,23 +335,25 @@ bool TryResolveStoragePaths(const wstring& backupRoot, const wstring& folderName
     return true;
 }
 
-wstring SanitizeArchiveComment(const wstring& comment) {
-    wstring value = SanitizePathSegment(comment);
+static wstring SanitizeArchiveNamePart(wstring value) {
+    value = SanitizePathSegment(std::move(value));
     value.erase(remove(value.begin(), value.end(), L'['), value.end());
     value.erase(remove(value.begin(), value.end(), L']'), value.end());
     return Trim(value);
 }
 
 wstring GenerateArchiveFileName(const wstring& backupType, const wstring& folderName, const wstring& comment, const wstring& format) {
-    wstring safeBackupType = SanitizePathSegment(backupType);
+    wstring safeBackupType = SanitizeArchiveNamePart(backupType);
     if (safeBackupType.empty()) safeBackupType = L"Backup";
-    wstring safeFolder = SanitizePathSegment(folderName);
-    wstring safeComment = SanitizeArchiveComment(comment);
-    wstring extension = NormalizeArchiveExtension(format);
-    wstring commentPart = safeComment.empty() ? L"" : L" [" + safeComment + L"]";
-    wstring fileName = L"[" + safeBackupType + L"][" + MakeLocalTimestampString() + L"]" + safeFolder + commentPart + L"-" + GenerateGuidString() + L"." + extension;
+    wstring safeFolder = SanitizeArchiveNamePart(folderName);
+    if (safeFolder.empty()) safeFolder = L"Backup";
+    const wstring safeComment = SanitizeArchiveNamePart(comment);
+    const wstring extension = NormalizeArchiveExtension(format);
+    const wstring commentPart = safeComment.empty() ? L"" : L" [" + safeComment + L"]";
+    const auto timestamp = MakeLocalTimestampString();
+    const auto fileName = L"[" + safeBackupType + L"][" + timestamp + L"]" + safeFolder + commentPart + L"." + extension;
     if (IsSafeSinglePathSegment(fileName)) return fileName;
-    return L"[Backup][" + MakeLocalTimestampString() + L"]-" + GenerateGuidString() + L".7z";
+    return L"[Backup][" + timestamp + L"]Backup.7z";
 }
 
 bool IsPartialBackupType(const wstring& typeOrFileName) {
