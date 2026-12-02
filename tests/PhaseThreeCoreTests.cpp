@@ -121,6 +121,14 @@ int main() {
     test.Expect(PathIdentity::Compare(names / "unknown1", names / "unknown2")
                         .relation == PathIdentity::Relation::Unknown,
                 "read-only query does not invent a prospective identity");
+    fs::create_directory(names / "other-archive");
+    test.Expect(PathIdentity::Compare(names / "CaseProbe" / "future", names / "other-archive" / "future", true)
+                    .relation == PathIdentity::Relation::Different,
+                "distinct existing archive parents separate prospective directories");
+    Write(names / "obstruction", "file");
+    test.Expect(PathIdentity::Compare(names / "future", names / "obstruction" / "future", true)
+                    .relation == PathIdentity::Relation::Unknown,
+                "a non-directory parent cannot establish the prospective directory identity");
     auto key = PathIdentity::BuildPathIdentityKey(names / "replace");
     fs::create_directories(names / "replace");
     fs::rename(names / "replace", names / "old");

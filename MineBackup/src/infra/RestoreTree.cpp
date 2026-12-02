@@ -70,6 +70,37 @@ bool Add(Inventory& tree, const ArchiveMember& member, string& error) {
     if (tree.size() > EntryLimit) { error = "Restore inventory exceeds the safety limit."; return false; }
     return true;
 }
+
+#ifdef _WIN32
+void MatchDirectoryCaseSensitivity(const fs::path& source, const fs::path& target) {
+    struct CaseInformation { ULONG flags; } info{};
+    HANDLE sourceHandle = CreateFileW(NativePath::Io(source).c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (sourceHandle == INVALID_HANDLE_VALUE) throw runtime_error("Could not inspect directory name semantics.");
+    const bool caseKnown = GetFileInformationByHandleEx(sourceHandle,
+        static_cast<FILE_INFO_BY_HANDLE_CLASS>(23), &info, sizeof(info)) != FALSE;
+    const DWORD caseError = caseKnown ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(sourceHandle);
+    if (!caseKnown) {
+        if (caseError != ERROR_INVALID_PARAMETER && caseError != ERROR_NOT_SUPPORTED
+            && caseError != ERROR_INVALID_FUNCTION) throw runtime_error("Unknown directory name semantics.");
+        return;
+    }
+    const auto targetPath = NativePath::Io(target);
+    HANDLE targetHandle = CreateFileW(targetPath.c_str(), FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (targetHandle == INVALID_HANDLE_VALUE) throw runtime_error("Could not preserve directory name semantics.");
+    CaseInformation actual{};
+    const bool same = GetFileInformationByHandleEx(targetHandle, static_cast<FILE_INFO_BY_HANDLE_CLASS>(23),
+        &actual, sizeof(actual)) && actual.flags == info.flags;
+    const bool copied = same || SetFileInformationByHandle(targetHandle,
+        static_cast<FILE_INFO_BY_HANDLE_CLASS>(23), &info, sizeof(info));
+    CloseHandle(targetHandle);
+    if (!copied) throw runtime_error("Could not preserve directory case sensitivity.");
+}
+#endif
 }
 
 optional<ObjectIdentity> Identity(const fs::path& path) {
@@ -116,29 +147,7 @@ bool CopyDirectoryProperties(const fs::path& source, const fs::path& target, str
         const DWORD flags = DACL_SECURITY_INFORMATION
             | ((control & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
         if (!SetFileSecurityW(NativePath::Io(target).c_str(), flags, security.data())) throw runtime_error("Could not preserve directory access control.");
-        struct CaseInformation { ULONG flags; } info{};
-        HANDLE sourceHandle = CreateFileW(NativePath::Io(source).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        if (sourceHandle == INVALID_HANDLE_VALUE) throw runtime_error("Could not inspect directory name semantics.");
-        const bool caseKnown = GetFileInformationByHandleEx(sourceHandle,
-            static_cast<FILE_INFO_BY_HANDLE_CLASS>(23), &info, sizeof(info)) != FALSE;
-        const DWORD caseError = caseKnown ? ERROR_SUCCESS : GetLastError();
-        CloseHandle(sourceHandle);
-        if (!caseKnown && caseError != ERROR_INVALID_PARAMETER && caseError != ERROR_NOT_SUPPORTED
-            && caseError != ERROR_INVALID_FUNCTION) throw runtime_error("Unknown directory name semantics.");
-        if (caseKnown) {
-            HANDLE targetHandle = CreateFileW(NativePath::Io(target).c_str(), FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-            if (targetHandle == INVALID_HANDLE_VALUE) throw runtime_error("Could not preserve directory name semantics.");
-            CaseInformation actual{};
-            const bool same = GetFileInformationByHandleEx(targetHandle, static_cast<FILE_INFO_BY_HANDLE_CLASS>(23), &actual, sizeof(actual))
-                && actual.flags == info.flags;
-            const bool copied = same || SetFileInformationByHandle(targetHandle,
-                static_cast<FILE_INFO_BY_HANDLE_CLASS>(23), &info, sizeof(info));
-            CloseHandle(targetHandle);
-            if (!copied) throw runtime_error("Could not preserve directory case sensitivity.");
-        }
+        MatchDirectoryCaseSensitivity(source, target);
 #else
         struct stat sourceInfo{}, targetInfo{};
         if (stat(source.c_str(), &sourceInfo) || stat(target.c_str(), &targetInfo)) throw runtime_error("Could not inspect directory permissions.");
@@ -186,16 +195,35 @@ bool Capture(const fs::path& root, Inventory& output, string& error, stop_token 
 }
 
 namespace {
+enum class ProjectionMode { Restore, CompareNames };
+
 // A physical namespace projection follows the destination's actual name rules,
 // including directory-local case sensitivity and Unicode normalization.
 class NameProjection {
     fs::path probe_;
     fs::path target_;
+    ProjectionMode mode_;
     map<ObjectIdentity, wstring> names_;
+
+    void PrepareDirectory(const fs::path& source, const fs::path& destination) {
+        if (!fs::is_directory(source)) return;
+        if (mode_ == ProjectionMode::Restore) {
+            string error;
+            if (!CopyDirectoryProperties(source, destination, error)) throw runtime_error(error);
+            return;
+        }
+        RejectLink(source);
+        RejectLink(destination);
+#ifdef _WIN32
+        MatchDirectoryCaseSensitivity(source, destination);
+#endif
+    }
+
 public:
-    explicit NameProjection(const fs::path& target, bool inTarget = false) : target_(target) {
+    explicit NameProjection(const fs::path& target, ProjectionMode mode = ProjectionMode::Restore)
+        : target_(target), mode_(mode) {
         RejectLinkedAncestors(target);
-        fs::path parent = inTarget ? target : target.parent_path();
+        fs::path parent = mode == ProjectionMode::CompareNames ? target : target.parent_path();
         while (!parent.empty() && !fs::exists(parent)) parent = parent.parent_path();
         if (parent.empty() || !fs::is_directory(parent)) throw runtime_error("No target directory is available for name inspection.");
         probe_ = parent / (L".minebackup-name-probe-" + FolderRewindFormat::GenerateGuidString());
@@ -205,8 +233,7 @@ public:
         if (!probe_.empty()) { error_code ignored; fs::remove_all(probe_, ignored); }
     }
     void Initialize() {
-        string error;
-        if (fs::is_directory(target_) && !CopyDirectoryProperties(target_, probe_, error)) throw runtime_error(error);
+        PrepareDirectory(target_, probe_);
     }
     wstring Insert(const ArchiveMember& member, bool allowUpdate) {
         const auto& name = member.path;
@@ -225,9 +252,7 @@ public:
         }
         if (member.directory) {
             if (!fs::create_directory(destination)) throw runtime_error("Target directory name collision: " + wstring_to_utf8(name));
-            const auto original = target_ / fs::path(name);
-            string error;
-            if (fs::is_directory(original) && !CopyDirectoryProperties(original, destination, error)) throw runtime_error(error);
+            PrepareDirectory(target_ / fs::path(name), destination);
         } else {
 #ifdef _WIN32
             HANDLE file = CreateFileW(NativePath::Io(destination).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -248,6 +273,33 @@ public:
     }
     void Finish() { fs::remove_all(probe_); probe_.clear(); }
 };
+
+struct ProspectiveDirectory {
+    fs::path parent;
+    fs::path suffix;
+    ObjectIdentity parentIdentity;
+};
+
+ProspectiveDirectory ResolveProspectiveDirectory(fs::path path) {
+    fs::path suffix;
+    while (!path.empty()) {
+        RejectLink(path);
+        const auto status = fs::status(path);
+        if (fs::exists(status)) {
+            if (!fs::is_directory(status))
+                throw runtime_error("A parent of the directory path is a file.");
+            RejectLinkedAncestors(path);
+            auto identity = Identity(path);
+            if (!identity) throw runtime_error("Could not identify the existing parent directory.");
+            return {path, suffix, *identity};
+        }
+        auto parent = path.parent_path();
+        if (parent == path) break;
+        suffix = suffix.empty() ? path.filename() : path.filename() / suffix;
+        path = std::move(parent);
+    }
+    throw runtime_error("No existing parent directory could be verified.");
+}
 }
 
 optional<bool> SameProspectivePath(const fs::path& left, const fs::path& right, string& error) {
@@ -256,48 +308,33 @@ optional<bool> SameProspectivePath(const fs::path& left, const fs::path& right, 
         const auto a=fs::absolute(left).lexically_normal(), b=fs::absolute(right).lexically_normal();
         if(a==b) return true;
         if(fs::exists(a) && fs::exists(b)) return fs::equivalent(a,b);
-        auto relativeBelow=[](const fs::path& anchor, fs::path value)->optional<fs::path> {
-            fs::path suffix;
-            while(!value.empty()) {
-                if(fs::exists(value) && fs::equivalent(anchor,value)) return suffix;
-                auto parent=value.parent_path(); if(parent==value) break;
-                suffix=suffix.empty()?value.filename():value.filename()/suffix; value=parent;
+        const auto first = ResolveProspectiveDirectory(a), second = ResolveProspectiveDirectory(b);
+        // Each missing suffix can only be created beneath its own existing parent.
+        if (first.parentIdentity != second.parentIdentity) {
+            for (const auto* path : {&first, &second}) {
+                if (Identity(path->parent) != path->parentIdentity ||
+                    (!path->suffix.empty() && fs::exists(path->parent / *path->suffix.begin())))
+                    throw runtime_error("The existing parent changed during directory name inspection.");
             }
-            return nullopt;
-        };
-        auto anchor=a.parent_path();
-        while(!anchor.empty()) {
-            if(fs::is_directory(anchor)) {
-                auto ra=relativeBelow(anchor,a), rb=relativeBelow(anchor,b);
-                if(ra && rb) {
-                    NameProjection projection(anchor,true); projection.Initialize();
-                    auto insert=[&](const fs::path& relative) {
-                        wstring resolved;
-                        for(const auto& part:relative) {
-                            if(part.empty()) continue;
-                            auto next=(fs::path(resolved)/part).generic_wstring();
-                            resolved=projection.Insert({next,true,0},true);
-                        }
-                        return resolved;
-                    };
-                    const auto an=insert(*ra), bn=insert(*rb);
-                    projection.Finish(); return an==bn;
-                }
-            }
-            auto parent=anchor.parent_path(); if(parent==anchor) break; anchor=parent;
+            return false;
         }
-        // A common namespace anchor cannot exist on different volumes. The
-        // nearest existing ancestors identify the volumes of prospective paths.
-        auto nearest=[](fs::path value)->optional<ObjectIdentity> {
-            while(!value.empty()) {
-                if(auto identity=Identity(value))return identity;
-                const auto parent=value.parent_path();if(parent==value)break;value=parent;
+        if (first.suffix == second.suffix) return true;
+        if (first.suffix.empty() || second.suffix.empty()) return false;
+
+        NameProjection projection(first.parent, ProjectionMode::CompareNames);
+        projection.Initialize();
+        auto insert = [&](const fs::path& suffix) {
+            wstring resolved;
+            for (const auto& part : suffix) {
+                if (part.empty()) continue;
+                auto next = (fs::path(resolved) / part).generic_wstring();
+                resolved = projection.Insert({next, true, 0}, true);
             }
-            return nullopt;
+            return resolved;
         };
-        const auto va=nearest(a),vb=nearest(b);
-        if(va && vb && (*va)[0]!=(*vb)[0])return false;
-        error="Paths have no inspectable common directory."; return nullopt;
+        const auto leftName = insert(first.suffix), rightName = insert(second.suffix);
+        projection.Finish();
+        return leftName == rightName;
     } catch(const exception& e) {error=e.what();return nullopt;}
 }
 
