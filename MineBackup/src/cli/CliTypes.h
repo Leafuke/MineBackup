@@ -25,6 +25,8 @@ enum class CliCommand {
 	ConfigShow,
 	WorldList,
 	HistoryList,
+	RetentionStatus,
+	RetentionRun,
 	JobList,
 	JobShow,
 	JobRun,
@@ -43,6 +45,8 @@ struct CliOptions {
 	bool prune = false;
 	bool confirmPrune = false;
 	bool dryRun = false;
+    bool compact = false;
+    std::wstring retentionGoal;
 	bool latest = false;
 	bool confirm = false;
 	minebackup::logging::LogFileLevel logLevel =

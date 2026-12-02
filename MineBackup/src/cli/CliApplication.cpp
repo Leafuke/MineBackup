@@ -1,4 +1,5 @@
 #include "NativePath.h"
+#include <condition_variable>
 #include "ProfileTransaction.h"
 #include "CliApplication.h"
 
@@ -809,7 +810,8 @@ CliResult ExecuteProfileCommand(
 
 	unique_ptr<ProfileRuntime> localRuntime;
 	vector<Diagnostic> initializationDiagnostics;
-	const bool needsOperationalRuntime = options.command == CliCommand::JobRun
+	const bool retentionCommand = options.command == CliCommand::RetentionRun || options.command == CliCommand::RetentionStatus;
+	const bool needsOperationalRuntime = retentionCommand || options.command == CliCommand::JobRun
 		|| options.command == CliCommand::Backup
 		|| options.command == CliCommand::Verify
 		|| options.command == CliCommand::Restore;
@@ -819,7 +821,7 @@ CliResult ExecuteProfileCommand(
 			[&paths](stop_token token, wstring& error) {
 				return EnsureCliSevenZip(paths, token, error);
 			}});
-		const auto initialized = localRuntime->Reload();
+		const auto initialized = localRuntime->Reload(!retentionCommand || (options.confirm && !options.dryRun));
 		initializationDiagnostics = initialized.diagnostics;
 		if (!IsSuccessful(initialized.code)) {
 			return {CliCommandName(options.command), initialized.code,
@@ -854,35 +856,53 @@ CliResult ExecuteProfileCommand(
 	}
 	else if (options.command == CliCommand::WorldList) {
 		result = WorldList(loaded.catalog, options);
-	}
-	else if (options.command == CliCommand::HistoryList) {
-		result = HistoryList(loaded.catalog, paths, options,
-			sharedRuntime ? &sharedRuntime->History() : nullptr);
-	}
-	else if (options.command == CliCommand::JobList) {
-		result = JobListCommand(paths,
-			sharedRuntime ? &sharedRuntime->Jobs() : nullptr);
-	}
-	else if (options.command == CliCommand::JobShow) {
-		result = JobShowCommand(paths, options,
-			sharedRuntime ? &sharedRuntime->Jobs() : nullptr);
-	}
-	else if (options.command == CliCommand::JobRun) {
-		result = JobRunCommand(*sharedRuntime, options, stopToken);
-	}
-	else if (options.command == CliCommand::Backup) {
-		result = BackupCommand(*sharedRuntime, options, stopToken);
-	}
-	else if (options.command == CliCommand::Verify
-		|| options.command == CliCommand::Restore) {
-		result = RestoreOrVerifyCommand(*sharedRuntime, options, stopToken);
-	}
-	else {
-		result.command = CliCommandName(options.command);
-		result.code = OperationCode::InvalidArguments;
-		result.diagnostics.push_back({
-			"cli.command.not_implemented", DiagnosticSeverity::Error, {}});
-	}
+        } else if (retentionCommand) {
+            result.command = CliCommandName(options.command);
+            try {
+                result.data =
+                    sharedRuntime->Retention(options.configId, options.worldPath,
+                                             {.preview = options.dryRun,
+                                              .compact = options.compact,
+                                              .countFirst = options.retentionGoal == L"count"},
+                                             options.command == CliCommand::RetentionStatus, stopToken);
+                const auto &rows = result.data.at("sources");
+                size_t failures = 0;
+                for (const auto &row : rows)
+                    if (row.at("status") == "failed")
+                        ++failures;
+                result.code = stopToken.stop_requested() ? OperationCode::Cancelled
+                              : (!loaded.catalog.FindConfig(options.configId) ||
+                                 (rows.empty() && !options.worldPath.empty()))
+                                  ? OperationCode::TargetNotFound
+                              : options.command == CliCommand::RetentionStatus || !failures
+                                  ? OperationCode::Success
+                              : failures == rows.size() ? OperationCode::RetentionFailed
+                                                        : OperationCode::PartialSuccess;
+            } catch (const exception &error) {
+                result.code = OperationCode::RetentionFailed;
+                result.diagnostics.push_back({"retention.failed", DiagnosticSeverity::Error, error.what()});
+            }
+        } else if (options.command == CliCommand::HistoryList) {
+            result = HistoryList(loaded.catalog, paths, options,
+                                 sharedRuntime ? &sharedRuntime->History() : nullptr);
+        } else if (options.command == CliCommand::JobList) {
+            result = JobListCommand(paths, sharedRuntime ? &sharedRuntime->Jobs() : nullptr);
+        } else if (options.command == CliCommand::JobShow) {
+            result = JobShowCommand(paths, options, sharedRuntime ? &sharedRuntime->Jobs() : nullptr);
+        } else if (options.command == CliCommand::JobRun) {
+            result = JobRunCommand(*sharedRuntime, options, stopToken);
+        } else if (options.command == CliCommand::Backup) {
+            result = BackupCommand(*sharedRuntime, options, stopToken);
+        } else if (options.command == CliCommand::Verify || options.command == CliCommand::Restore) {
+            result = RestoreOrVerifyCommand(*sharedRuntime, options, stopToken);
+        } else {
+            result.command = CliCommandName(options.command);
+            result.code = OperationCode::InvalidArguments;
+            result.diagnostics.push_back({"cli.command.not_implemented", DiagnosticSeverity::Error, {}});
+        }
+    if (localRuntime && (options.command==CliCommand::Backup || options.command==CliCommand::JobRun ||
+        (options.command==CliCommand::Restore && !options.dryRun && IsSuccessful(result.code))))
+        localRuntime->PumpRetention(stopToken);
 	result.diagnostics.insert(result.diagnostics.begin(),
 		initializationDiagnostics.begin(), initializationDiagnostics.end());
 	if (options.command != CliCommand::Doctor
@@ -964,7 +984,17 @@ CliResult RunServeLoop(
 	map<string, shared_ptr<ServeOperation>> operations;
 	bool stopping = false;
 	const auto started = chrono::steady_clock::now();
-	while (!stopping || !operations.empty()) {
+        jthread maintenance([&runtime](stop_token token) {
+            mutex guard;
+            condition_variable_any wait;
+            unique_lock lock(guard);
+            while (!token.stop_requested()) {
+                wait.wait_for(lock, token, chrono::seconds(15), [] { return false; });
+                if (!token.stop_requested())
+                    runtime.PumpRetention(token);
+            }
+        });
+        while (!stopping || !operations.empty()) {
 		if (signals.Token().stop_requested()) stopping = true;
 		wstring pollError;
 		for (auto& exchange : instance.PollControlRequests(pollError)) {

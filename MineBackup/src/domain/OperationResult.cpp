@@ -12,6 +12,7 @@ const char* ToString(OperationCode code) noexcept {
 	case OperationCode::ToolUnavailable: return "tool_unavailable";
 	case OperationCode::BackupFailed: return "backup_failed";
 	case OperationCode::JobFailed: return "job_failed";
+	case OperationCode::RetentionFailed: return "retention_failed";
 	case OperationCode::VerificationFailed: return "verification_failed";
 	case OperationCode::RestoreFailed: return "restore_failed";
 	case OperationCode::Cancelled: return "cancelled";
@@ -68,6 +69,7 @@ int ToExitCode(OperationCode code) noexcept {
 		return 5;
 	case OperationCode::BackupFailed:
 	case OperationCode::JobFailed:
+	case OperationCode::RetentionFailed:
 	case OperationCode::VerificationFailed:
 		return 6;
 	case OperationCode::RestoreFailed:

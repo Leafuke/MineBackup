@@ -21,6 +21,10 @@ For Windows 10 and above users, it is recommended to prioritize the combination 
 
 ---
 
+## Backup retention
+
+Open **Backup cleanup** in the backup configuration to preview protected versions and space estimates, compact a Smart chain, or inspect the latest report. Automatic cleanup preserves verified restore points and their dependencies. Uploaded archives remain visible as cloud-only history after local reclamation. [CLI examples](docs/headless-cli.md#本地备份保留与整理).
+
 ## ✨ Why MineBackup?
 - 🎯 **Native distribution** — A signed Windows executable, Linux deb/AppImage and an arm64 macOS DMG.
 - 🖥 **Clean, Fast GUI** — Powered by ImGui. Simple layout, snappy response.

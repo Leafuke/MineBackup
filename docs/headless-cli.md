@@ -2,6 +2,22 @@
 
 `minebackup-cli` 是可独立部署的服务器产品。它可以从空配置档完成声明式配置、诊断、作业执行、Full/Smart 备份、归档校验和本地冷还原，无需先启动 GUI。CLI 与桌面端复用 `BackupService`、`RestoreService`、FolderRewind metadata 和 `history.json` 格式。
 
+## 本地备份保留与整理
+
+`KeepCount=N` 按来源选取最近 N 个本地校验通过的版本，以历史捕获时间排序，同秒沿用提交顺序。重要版本、活动操作、当前基线及保留版本所需的 Full/Smart 归档会额外保留。损坏版本在报告中标明，较早的健康版本继续占保留名额。普通模式的 0 表示不限；Overwrite 单独保留最近一份可用的覆盖备份。独立 Partial 快照和辅助目录分别处理。
+
+桌面或 `serve` 会在后台回收已脱离依赖的旧归档。一次性 `backup`、`job run` 在收尾时推进一批，最多回收八个归档，未完成的留给下次；可用无变化备份继续推进。首次在新版本启动后，旧历史也会按当前规则核对。已有成功上传记录的归档回收后仍以“仅云端”显示，保留原远端定位。无限 Smart 链可以一直超过数量目标。
+
+```sh
+minebackup-cli --data-dir "$PROFILE" --json retention status --config "$CONFIG"
+minebackup-cli --data-dir "$PROFILE" --json retention run --config "$CONFIG" --world world --dry-run
+minebackup-cli --data-dir "$PROFILE" --json retention run --config "$CONFIG" --world world --compact --goal count --confirm
+```
+
+省略 `--world` 会处理此备份配置的全部来源。预览显示保护原因、候选、预计新增与回收字节；压缩后的实际大小以执行报告为准。`--compact` 可以将仍要保留的 Smart 版本重写为独立 Full，执行前校验内容和临时空间。默认 `--goal space` 会跳过无净空间收益的重写，`--goal count` 可接受磁盘用量增加。执行时按最新历史重新核验。处于使用中、重要或已发布到云端的版本可能阻止重写。手动整理可能改变所选版本的本地文件名。
+
+`retention status` 读取最近报告。`data.sources` 按来源列出状态、已验证保留点、保护原因、已删及重写数量，以及旧归档、新归档和净释放字节。等待新 Full 或需要手动整理属于正常结果。执行失败返回 6，部分来源失败返回 10，取消返回 9。回收使用归档所在卷的隔离目录；中断后下次启动核验保留副本并续办。恢复证据异常时，按报告的恢复路径保留现场。
+
 ## 安装与资产
 
 正式发行提供：
@@ -188,11 +204,11 @@ Windows ZIP 的 `scheduling/windows/MineBackup-Serve.xml` 提供开机常驻模�
 | 3 | `profile_busy` | GUI/另一 CLI 占用 profile |
 | 4 | `target_not_found` | Config、World、Job 或备份不存在 |
 | 5 | `migration_required` / `invalid_profile` | 需迁移、schema/引用/路径配置无效 |
-| 6 | `backup_failed` / `job_failed` / `verification_failed` | 备份、Job 或校验失败 |
+| 6 | `backup_failed` / `job_failed` / `verification_failed` / `retention_failed` | 备份、Job 或校验失败，或显式整理失败 |
 | 7 | `restore_failed` | 还原失败 |
 | 8 | `tool_unavailable` | 7-Zip/rclone 不可用 |
 | 9 | `cancelled` | 已取消 |
-| 10 | `partial_success` | Job 部分成功，或本地备份成功但云后处理失败 |
+| 10 | `partial_success` | Job 部分成功，或本地备份成功但云后处理失败，或部分来源整理失败 |
 
 ## 兼容性与边界
 

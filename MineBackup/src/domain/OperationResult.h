@@ -21,7 +21,8 @@ enum class OperationCode {
 	VerificationFailed,
 	RestoreFailed,
 	Cancelled,
-	PartialSuccess
+	PartialSuccess,
+	RetentionFailed
 };
 
 enum class DiagnosticSeverity {

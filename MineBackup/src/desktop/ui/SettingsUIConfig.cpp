@@ -1,4 +1,9 @@
 #include "NativePath.h"
+#include "RuntimeRetentionService.h"
+#include "ProfileTransaction.h"
+#include "HistoryManager.h"
+#include <mutex>
+#include <set>
 #include "SettingsUIPrivate.h"
 
 #include "ApplicationActions.h"
@@ -15,6 +20,125 @@
 #include "ThemePalette.h"
 
 using namespace std;
+
+namespace {
+struct CleanupView {
+    std::mutex mutex;
+    std::map<std::wstring, nlohmann::json> reports;
+    std::set<std::wstring> running;
+};
+CleanupView &CleanupResults() {
+    static CleanupView view;
+    return view;
+}
+void LoadCleanup(const std::wstring &id, bool status, bool preview, bool compact, bool countFirst) {
+    auto &view = CleanupResults();
+    {
+        std::lock_guard guard(view.mutex);
+        if (!view.running.insert(id).second)
+            return;
+    }
+    auto name = L"retention-ui-" + id;
+    if (!TaskCoordinator::Instance().Submit(name, {}, [=](std::stop_token token) {
+            nlohmann::json report;
+            try {
+                const auto paths = GetAppPaths();
+                std::vector<Diagnostic> checks;
+                if (g_appState.profileRecoveryRequired.load() ||
+                    !ProfileTransaction::Inspect(paths.ConfigFile(), checks))
+                    throw std::runtime_error("profile_recovery_required");
+                RuntimeRetentionService service(GetHistoryRepository(), paths.HistoryFile(),
+                                                SnapshotConfigState().configs, paths, {}, {},
+                                                [] { return SnapshotConfigState().configs; });
+                report = status
+                             ? service.Status(id, {})
+                             : service.Run(id, {},
+                                           {.preview = preview, .compact = compact, .countFirst = countFirst},
+                                           token);
+            } catch (const std::exception &e) {
+                report = {{"error", e.what()}};
+            }
+            auto &result = CleanupResults();
+            std::lock_guard guard(result.mutex);
+            result.reports[id] = std::move(report);
+            result.running.erase(id);
+        })) {
+        std::lock_guard guard(view.mutex);
+        view.running.erase(id);
+    }
+}
+void DrawRetentionControls(const std::wstring &id) {
+    if (!ImGui::TreeNode(L("RETENTION_TITLE")))
+        return;
+    ImGui::TextWrapped("%s", L("RETENTION_EXPLAIN"));
+    static bool compact = false, countFirst = false;
+    ImGui::Checkbox(L("RETENTION_COMPACT"), &compact);
+    if (compact)
+        ImGui::Checkbox(L("RETENTION_COUNT"), &countFirst);
+    nlohmann::json report;
+    bool running;
+    {
+        auto &view = CleanupResults();
+        std::lock_guard guard(view.mutex);
+        running = view.running.contains(id);
+        if (auto i = view.reports.find(id); i != view.reports.end())
+            report = i->second;
+    }
+    ImGui::BeginDisabled(running);
+    if (ImGui::Button(L("RETENTION_PREVIEW")))
+        LoadCleanup(id, false, true, compact, countFirst);
+    ImGui::SameLine();
+    if (ImGui::Button(L("RETENTION_RUN")))
+        ImGui::OpenPopup("##retention-confirm");
+    ImGui::SameLine();
+    if (ImGui::Button(L("RETENTION_REPORT")))
+        LoadCleanup(id, true, false, false, false);
+    if (ImGui::BeginPopup("##retention-confirm")) {
+        ImGui::TextWrapped("%s", L("RETENTION_CONFIRM"));
+        if (ImGui::Button(L("RETENTION_RUN"))) {
+            LoadCleanup(id, false, false, compact, countFirst);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::EndDisabled();
+    if (running)
+        ImGui::TextUnformatted(L("RETENTION_WORKING"));
+    if (report.contains("error"))
+        ImGui::TextWrapped("%s", report["error"].get<std::string>().c_str());
+    if (report.contains("sources"))
+        for (const auto &row : report["sources"]) {
+            const auto status = "RETENTION_" + row.at("status").get<std::string>();
+            ImGui::TextWrapped("%s  %s", row.at("source").get<std::string>().c_str(), L(status.c_str()));
+            ImGui::Text("%s  %d / %d", L("RETENTION_HEALTHY"), row.at("healthyCount").get<int>(),
+                        row.at("targetCount").get<int>());
+            ImGui::Text("%s  %llu / %llu", L("RETENTION_COUNTS"),
+                        row.at("deletedCount").get<unsigned long long>(),
+                        row.at("rewrittenCount").get<unsigned long long>());
+            ImGui::Text("%s  %llu / %llu", L("RETENTION_BYTES"),
+                        row.at("reclaimedBytes").get<unsigned long long>(),
+                        row.at("createdBytes").get<unsigned long long>());
+            ImGui::Text("%s  %lld", L("RETENTION_NET"), row.at("netReleasedBytes").get<long long>());
+            if (row.contains("estimatedReclaimableBytes"))
+                ImGui::Text("%s  %llu", L("RETENTION_ESTIMATE"),
+                            row.at("estimatedReclaimableBytes").get<unsigned long long>());
+            if (row.contains("promote")) {
+                ImGui::Text("%s  %llu", L("RETENTION_NEW_ESTIMATE"),
+                            row.at("estimatedCreatedBytes").get<unsigned long long>());
+                ImGui::Text("%s  %lld", L("RETENTION_NET_ESTIMATE"),
+                            row.at("estimatedNetReleasedBytes").get<long long>());
+            }
+            for (const auto *field : {"detail", "recoveryPath", "promote"})
+                if (row.contains(field))
+                    ImGui::TextWrapped("%s", row.at(field).get<std::string>().c_str());
+            for (const auto &[file, reason] : row.at("reasons").items()) {
+                const auto key = "RETENTION_" + reason.get<std::string>();
+                ImGui::TextWrapped("%s  %s", file.c_str(), L(key.c_str()));
+            }
+        }
+    ImGui::TreePop();
+}
+} // namespace
 
 static bool IsAsciiOnlyPath(const wstring& value) {
 	for (wchar_t ch : value) {
@@ -536,6 +660,7 @@ void DrawBackupBehavior(Config& cfg) {
 	if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("IS_SAFE_DELETE_TIP"));
 
 	SetStandardControlWidth();
+	DrawRetentionControls(cfg.configId);
 	const int previousSmartCount = cfg.maxSmartBackupsPerFull;
     if (ImGui::InputInt(L("MAX_SMART_BACKUPS"), &cfg.maxSmartBackupsPerFull, 1, 5)
         && !BackupPolicy::IsValidSmartCount(cfg.maxSmartBackupsPerFull)) {
@@ -544,10 +669,7 @@ void DrawBackupBehavior(Config& cfg) {
     }
 	if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", L("TIP_MAX_SMART_BACKUPS"));
 
-	if (!SettingsState().safeDelete && cfg.keepCount > 0 && cfg.maxSmartBackupsPerFull > 0
-        && cfg.keepCount <= cfg.maxSmartBackupsPerFull) {
-		cfg.keepCount = cfg.maxSmartBackupsPerFull + 1;
-	}
+
 }
 
 static void DrawRuleListBox(const char* listId, vector<wstring>& rules, int& selectedItem, const char* emptyKey) {
