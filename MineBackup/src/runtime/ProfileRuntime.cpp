@@ -78,10 +78,11 @@ ProfileRuntime::~ProfileRuntime() {
 	implementation_.reset();
 }
 
-ProfileRuntimeInitialization ProfileRuntime::Reload() {
+ProfileRuntimeInitialization ProfileRuntime::Reload(bool recover) {
+    auto foreground=RuntimeRetentionService::Foreground();
 	scoped_lock runtimeLock(operationMutex_, stateMutex_);
 	ProfileRuntimeInitialization result;
-    if (!ProfileTransaction::Recover(paths_, result.diagnostics)) { result.code = OperationCode::InvalidProfile; return result; }
+    if (!(recover ? ProfileTransaction::Recover(paths_, result.diagnostics) : ProfileTransaction::Inspect(paths_.ConfigFile(), result.diagnostics))) { result.code = OperationCode::InvalidProfile; return result; }
 	auto next = make_unique<Implementation>();
 	auto catalog = ProfileConfigCatalogLoader::Load(paths_.ConfigFile());
 	result.code = CatalogCode(catalog.status);
@@ -115,6 +116,14 @@ ProfileRuntimeInitialization ProfileRuntime::Reload() {
 	}
 	next->retention = make_unique<RuntimeRetentionService>(
 		next->history, paths_.HistoryFile(), next->catalog.configs, paths_);
+    if (recover) {
+        try { next->retention->Recover(dependencies_.publishGameEndpoint); }
+        catch (const std::exception& error) {
+            result.code = OperationCode::InvalidProfile;
+            result.diagnostics.push_back({"retention.recovery_required", DiagnosticSeverity::Error,error.what()});
+            return result;
+        }
+    }
 	if (!dependencies_.noNetwork) {
             // The game protocol owns a separate instance route. Never register the shared
             // legacy responder key or broadcast file-control events to unrelated games.
@@ -178,7 +187,7 @@ ProfileRuntimeInitialization ProfileRuntime::Reload() {
 			const BackupRequest& request,
 			const HistoryEntry& entry,
 			stop_token stopToken) {
-			state->retention->Enforce(request, entry, stopToken);
+			state->retention->Request(request, entry);
 		};
 		return make_unique<BackupService>(std::move(backupDependencies));
 	};
@@ -207,7 +216,7 @@ ProfileRuntimeInitialization ProfileRuntime::Reload() {
 			const BackupRequest& request,
 			const HistoryEntry& entry,
 			stop_token stopToken) {
-			state->retention->Enforce(request, entry, stopToken);
+			state->retention->Request(request, entry);
 		};
 		return make_unique<RestoreService>(std::move(restoreDependencies));
 	};
@@ -302,6 +311,7 @@ ImportanceResult ProfileRuntime::QueryBackupImportance(const wstring& configId,
 
 ImportanceResult ProfileRuntime::SetBackupImportanceResult(const wstring& configId,
     const wstring& worldPath, const wstring& backupFile, bool important) {
+    auto foreground=RuntimeRetentionService::Foreground();
     unique_lock lock(stateMutex_, try_to_lock);
     ImportanceResult result;
     if (!lock.owns_lock()) { result.error = "Profile operation is busy."; return result; }
@@ -393,6 +403,7 @@ BackupResult ProfileRuntime::RunBackup(
 	const wstring& comment,
 	stop_token stopToken,
 	bool noNetwork) const {
+    auto foreground=RuntimeRetentionService::Foreground();
 	scoped_lock lock(operationMutex_, stateMutex_);
 	const auto request = ResolveBackupUnlocked(configId, worldPath, comment);
 	if (!request) {
@@ -407,6 +418,7 @@ BackupResult ProfileRuntime::RunBackupRequest(
 	stop_token stopToken,
 	bool noNetwork,
     BackupExecutionOptions options) const {
+    auto foreground=RuntimeRetentionService::Foreground();
 	scoped_lock lock(operationMutex_, stateMutex_);
 	return RunBackupRequestUnlocked(request, stopToken, noNetwork, std::move(options));
 }
@@ -433,6 +445,7 @@ JobRunResult ProfileRuntime::RunJob(
 	const wstring& jobId,
 	stop_token stopToken,
 	bool noNetwork) const {
+    auto foreground=RuntimeRetentionService::Foreground();
 	scoped_lock lock(operationMutex_, stateMutex_);
 	JobRunResult missing;
     missing.jobId = jobId;
@@ -470,6 +483,7 @@ JobRunResult ProfileRuntime::RunJob(
 RestorePlan ProfileRuntime::Verify(
 	const RestoreRequest& request,
 	stop_token stopToken) const {
+    auto foreground=RuntimeRetentionService::Foreground();
 	lock_guard lock(stateMutex_);
 	const auto resolution = ExternalToolManager::ResolveSevenZip(
 		request.config.zipPath, paths_, stopToken);
@@ -493,6 +507,7 @@ RestorePlan ProfileRuntime::Verify(
 
 RestoreResult ProfileRuntime::Restore(const RestoreRequest& request, bool dryRun, stop_token stopToken,
                                       bool noNetwork, const RestorePlan* pinned) const {
+    auto foreground=RuntimeRetentionService::Foreground();
     scoped_lock lock(operationMutex_, stateMutex_);
     const auto verified = Verify(request, stopToken);
     if (!IsSuccessful(verified.code)) {
@@ -512,6 +527,7 @@ HotRestoreResult ProfileRuntime::RunHotRestore(
 	const HotRestoreRequest& hotRequest,
 	const RestoreRequest& restoreRequest,
 	stop_token stopToken) {
+    auto foreground=RuntimeRetentionService::Foreground();
 	lock_guard operationLock(operationMutex_);
 	const auto verified = Verify(restoreRequest, stopToken);
 	if (!IsSuccessful(verified.code)) {
@@ -541,4 +557,20 @@ HotRestoreResult ProfileRuntime::RunHotRestore(
 		[this, restoreRequest](stop_token restoreToken) {
 			return Restore(restoreRequest, false, restoreToken);
 		}, stopToken);
+}
+
+nlohmann::json ProfileRuntime::Retention(const wstring &config, const wstring &world, RetentionOptions options,
+                                         bool status, stop_token token) {
+    auto foreground = RuntimeRetentionService::Foreground();
+    scoped_lock lock(operationMutex_, stateMutex_);
+    return status ? implementation_->retention->Status(config, world)
+                  : implementation_->retention->Run(config, world, options, token);
+}
+void ProfileRuntime::PumpRetention(stop_token token) {
+    unique_lock lock(operationMutex_, try_to_lock);
+    if (!lock)
+        return;
+    lock_guard state(stateMutex_);
+    if (implementation_)
+        implementation_->retention->Pump(token);
 }

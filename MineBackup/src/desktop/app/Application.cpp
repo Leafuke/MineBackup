@@ -1,4 +1,6 @@
 #include "NativePath.h"
+#include "RuntimeRetentionService.h"
+#include <condition_variable>
 
 
 #include "Application.h"
@@ -313,6 +315,21 @@ int RunApplication(const ApplicationEntryContext& entryContext)
             + "\n\n" + wstring_to_utf8(paths.HistoryFile().wstring()), 2);
         return 1;
     }
+    try {
+        RuntimeRetentionService(GetHistoryRepository(),paths.HistoryFile(),SnapshotConfigState().configs,paths).Recover(true);
+    } catch (const std::exception& e) {
+        MessageBoxWin("MineBackup", string(L("RETENTION_RECOVERY")) + "\n" + e.what(), 2);
+        return 1;
+    }
+    TaskCoordinator::Instance().Submit(L"retention-maintenance", {}, [paths](std::stop_token token) {
+        std::mutex mutex; std::condition_variable_any wait;
+        std::unique_lock lock(mutex);
+        while (!token.stop_requested()) {
+            wait.wait_for(lock,token,std::chrono::seconds(15),[]{return false;});
+            if (!token.stop_requested() && !g_appState.profileRecoveryRequired.load())
+                RuntimeRetentionService(GetHistoryRepository(),paths.HistoryFile(),SnapshotConfigState().configs,paths,{},{},[]{return SnapshotConfigState().configs;}).Pump(token);
+        }
+    },TaskKind::Observer);
 	CheckForConfigConflicts();
 	if (!launchOptions.selectConfigId.empty()) {
 		const int index = FindConfigByStableId(

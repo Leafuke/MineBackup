@@ -682,6 +682,7 @@ void TestProtectedRetention(ArchiveIntegrationTest& test, Fixture& fixture) {
         "explicit unpin commits before later cleanup");
     WriteFile(fixture.world / "region" / "r.0.0.mca", "third full");
     const auto third = runtime.RunBackupRequest(request);
+    runtime.PumpRetention({});
     test.Expect(third.outcome == BackupOutcome::Created && !fs::exists(pinned.archivePath)
         && runtime.HistorySnapshot(request.config.configId).size() == 1,
         "retention may clean an archive only after its explicit unpin");

@@ -270,7 +270,7 @@ void DoOthersBackup(const Config& config, NativeFs::path backupWhat, const wstri
     };
     dependencies.enforceRetention = [](const BackupRequest& req, const HistoryEntry& entry, stop_token token) {
         RuntimeRetentionService retention(GetHistoryRepository(), GetAppPaths().HistoryFile(), SnapshotConfigState().configs, GetAppPaths());
-        retention.Enforce(req, entry, token);
+        retention.Request(req, entry);
     };
     const auto result = BackupService(std::move(dependencies)).Run(request, TaskCoordinator::CurrentStopToken());
     for (const auto& diagnostic : result.diagnostics) {

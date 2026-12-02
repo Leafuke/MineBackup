@@ -1,3 +1,4 @@
+#include "RuntimeRetentionService.h"
 #include "NativePath.h"
 #include "DesktopFeatures.h"
 #include "CoreValidation.h"
@@ -991,7 +992,11 @@ namespace {
 		if (!RequireExpectedBackup(ctx, limitThird, BackupOutcome::Created)) return false;
 		historyEntries = GetHistoryEntriesForWorld(kValidationConfigIndex, world.name);
 		if (!ctx.Require(!historyEntries.empty() && historyEntries.back().backupType == L"Smart", L("VAL_OK_LIMIT_THIRD_IS_SMART"), L("VAL_ERR_LIMIT_THIRD_NOT_SMART"))) return false;
-		auto archives = GetBackupFilesForWorld(cfg, world.name);
+		RuntimeRetentionService retention(GetHistoryRepository(),GetAppPaths().HistoryFile(),SnapshotConfigState().configs,GetAppPaths());
+        const auto cleanup=retention.Run(cfg.configId,world.name,{.compact=true,.countFirst=true},ctx.stopToken);
+        if (cleanup.at("sources").empty() || cleanup.at("sources").front().at("status")!="complete") return false;
+        historyEntries=GetHistoryEntriesForWorld(kValidationConfigIndex,world.name);
+        auto archives = GetBackupFilesForWorld(cfg, world.name);
 		if (!ctx.Require(archives.size() == 2, L("VAL_OK_LIMIT_PRUNE_DISK"), L("VAL_ERR_LIMIT_PRUNE_DISK"))) return false;
 		if (!ctx.Require(historyEntries.size() == 2, L("VAL_OK_LIMIT_PRUNE_HISTORY"), L("VAL_ERR_LIMIT_PRUNE_HISTORY"))) return false;
 		const bool oldestRemoved = none_of(historyEntries.begin(), historyEntries.end(), [&](const HistoryEntry& entry) {

@@ -7,6 +7,7 @@
 #include "OperationResult.h"
 #include "ProfileConfigCatalog.h"
 #include "RestoreService.h"
+#include "RuntimeRetentionService.h"
 
 #include <atomic>
 #include <functional>
@@ -48,7 +49,9 @@ public:
 	ProfileRuntime(const ProfileRuntime&) = delete;
 	ProfileRuntime& operator=(const ProfileRuntime&) = delete;
 
-	ProfileRuntimeInitialization Reload();
+	ProfileRuntimeInitialization Reload(bool recover = true);
+    nlohmann::json Retention(const std::wstring& config, const std::wstring& world, RetentionOptions options, bool status, std::stop_token token);
+    void PumpRetention(std::stop_token token);
 	bool IsReady() const noexcept;
 	bool NetworkEnabled() const noexcept;
 	bool KnotLinkRunning() const;

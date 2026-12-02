@@ -1,4 +1,5 @@
 #include "NativePath.h"
+#include "RetentionPlan.h"
 
 #include "CloudSyncService.h"
 #include "CloudSyncInternal.h"
@@ -370,6 +371,7 @@ namespace CloudSyncInternal {
 		}
 
 		const HistoryCloudPaths paths = BuildHistoryPaths(config, entry);
+        auto hold=retention::Hold(paths.archiveLocalPath);
 		if (!NativeFs::exists(paths.archiveLocalPath)) {
 			return MakeConfigErrorResult("CLOUD_LOCAL_ARCHIVE_MISSING", paths.archiveLocalPath.wstring());
 		}
@@ -512,6 +514,7 @@ namespace CloudSyncInternal {
 			return MakeConfigErrorResult("ERROR_INVALID_ARCHIVE_MSG", entry.backupFile);
 		}
 		const HistoryCloudPaths paths = BuildHistoryPaths(config, entry);
+        auto hold=retention::Hold(paths.archiveLocalPath);
 		if (paths.archiveRemotePath.empty()) {
 			return MakeConfigErrorResult("CLOUD_NO_REMOTE_COPY");
 		}
@@ -657,6 +660,8 @@ bool QueueUploadAfterBackup(const Config& config, int configIndex, const MyFolde
 		return false;
 	}
 
+    if (config.cloudSyncMode == static_cast<int>(CloudSyncMode::HistoryOnly))
+        return QueueConfigurationHistorySyncAfterLocalChange(config,configIndex,"backup");
 	HistoryEntry historyEntry;
 	if (!TryGetHistoryEntry(configIndex, folder.name, archiveFile, historyEntry)) {
 		historyEntry.worldName = folder.name;
@@ -669,9 +674,12 @@ bool QueueUploadAfterBackup(const Config& config, int configIndex, const MyFolde
 	const int configIndexCopy = configIndex;
 	const HistoryEntry entryCopy = historyEntry;
 
+    FolderRewindFormat::StoragePaths storage;
+    if (!FolderRewindFormat::TryResolveStoragePaths(config.backupPath,historyEntry.worldName,historyEntry.worldPath,storage)) return false;
+    auto hold = retention::Hold(storage.backupSubDir/archiveFile);
 	return TaskCoordinator::Instance().Submit(L"cloud-upload-after-backup",
 		{TaskCoordinator::CloudResourceKey(GetAppPaths().profileIdentity)},
-		[configCopy, configIndexCopy, entryCopy](stop_token) {
+		[configCopy, configIndexCopy, entryCopy, hold](stop_token) {
 		unique_lock<mutex> lock(g_cloudMutex);
 		CloudOperationScope operation(configIndexCopy, utf8_to_wstring(L("CLOUD_STATUS_PREPARING")));
 		CloudCommandResult result = UploadHistoryEntryNoLock(configCopy, configIndexCopy, entryCopy);

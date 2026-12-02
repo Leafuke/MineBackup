@@ -1381,8 +1381,21 @@ void RunBackupServiceTests(
 	test.Expect(retentionHistory.ReplaceAll(
 		std::move(retentionItems), retentionHistoryFile, retentionConfigs, true),
 		"Retention fixture history should persist");
+    auto retentionTool = [](const auto&, const AppPaths&, stop_token) {
+        ExternalToolResolution tool; tool.available=true; tool.executable=L"fixture-7z"; return tool;
+    };
+    auto retentionProcess = [](const ProcessSpec& spec,stop_token) {
+        ProcessResult r; r.status=ProcessStatus::Succeeded;
+        if (spec.arguments.front()==L"l") r.standardOutput="----------\n"+FileListingEntry("level.dat",3);
+        return r;
+    };
+    for (const auto& entry:{oldEntry,newEntry}) {
+        FolderRewindFormat::ChangeRecord record;
+        record.backupType=L"Full"; record.archiveFileName=entry.backupFile;
+        test.Expect(FolderRewindMetadataStore::SaveRecord(retentionStorage.metadataDir,record),"Retention fixture record persists");
+    }
 	RuntimeRetentionService retention(
-		retentionHistory, retentionHistoryFile, retentionConfigs);
+		retentionHistory, retentionHistoryFile, retentionConfigs, {},retentionProcess,retentionTool);
 	BackupRequest retentionRequest = request;
 	retentionRequest.config = retentionConfig;
 	retentionRequest.world.configId = retentionConfig.configId;
@@ -1392,7 +1405,7 @@ void RunBackupServiceTests(
     retention.Enforce(retentionRequest, newEntry);
 	test.Expect(!filesystem::exists(oldArchive) && filesystem::exists(newArchive)
 			&& retentionHistory.EntriesForConfig(retentionConfig.configId)->size() == 1,
-		"Runtime retention should atomically remove the oldest ordinary archive and history entry");
+		("Runtime retention removes the oldest verified archive: "+retention.Status(retentionConfig.configId,{}).dump()).c_str());
 	RunDirectRemoveTransactionTests(test, temporaryRoot / "direct-remove-transactions");
 
     for (const string scenario : {"mods", "arbitrary", "important", "history-failed"}) {
@@ -1420,7 +1433,7 @@ void RunBackupServiceTests(
         };
         deps.enforceRetention = [&](const BackupRequest& request, const HistoryEntry& entry, stop_token token) {
             ++retentionCalls;
-            RuntimeRetentionService(history, historyFile, configs, app).Enforce(request, entry, token);
+            RuntimeRetentionService(history, historyFile, configs, app,retentionProcess,retentionTool).Request(request, entry);
         };
         BackupService service(deps);
         const auto first = service.Run(req);
@@ -1430,7 +1443,7 @@ void RunBackupServiceTests(
         filesystem::last_write_time(first.archivePath, filesystem::file_time_type::clock::now() - chrono::hours(1));
         if (scenario == "important") history.Mutate(cfg.configId, historyFile, configs, true,
             [](auto& entries){entries.front().isImportant = true;return true;});
-        auto unrelated = old; unrelated.worldPath = (root / "another-source").wstring(); unrelated.backupFile = L"unrelated.7z";
+        auto unrelated = old; unrelated.worldPath = (root / "another-source").wstring(); unrelated.worldName=L"other-source"; unrelated.backupFile = L"unrelated.7z";
         history.Mutate(cfg.configId, historyFile, configs, true,
             [&](auto& entries){entries.push_back(unrelated);return true;});
         WriteFixture(first.archivePath.parent_path() / unrelated.backupFile, "other source");
@@ -1440,6 +1453,7 @@ void RunBackupServiceTests(
         const auto statePath = auxiliaryStorage.metadataDir / "state.json";
         const auto oldState = ReadFixture(statePath);
         const auto second = service.Run(req);
+        RuntimeRetentionService(history,historyFile,configs,app,retentionProcess,retentionTool).Pump();
         test.Expect(!history.EntriesForConfig(config.configId)->size(), "Auxiliary backup history belongs to its config ID rather than UI selection");
         test.Expect(ReadFixture(first.archivePath.parent_path() / unrelated.backupFile) == "other source", "Auxiliary retention never deletes another recorded source");
         if (failHistory) {
@@ -1451,7 +1465,7 @@ void RunBackupServiceTests(
             test.Expect(second.historyEntry && second.archivePath != first.archivePath && filesystem::exists(second.archivePath)
                 && filesystem::exists(first.archivePath) == important
                 && history.EntriesForConfig(cfg.configId)->size() == (important ? 3 : 2),
-                ("Auxiliary keepCount removes only old independent Full backups and preserves important snapshots: " + scenario).c_str());
+                ("Auxiliary retention: " + scenario + " " + RuntimeRetentionService(history,historyFile,configs,app).Status(cfg.configId,{}).dump()).c_str());
         }
         auto alias = old; alias.worldPath = (source / ".").wstring();
         test.Expect(ChainSafeRetention::SameAuxiliarySource(cfg, old, alias), "Auxiliary source paths are canonicalized");
@@ -1504,13 +1518,13 @@ void RunBackupServiceTests(
         test.Expect(repository.ReplaceAll({{cfg.configId,entries}}, root / "history.json", configs, true), "Overwrite history persists");
         BackupRequest req; req.config = cfg;
         AppPaths appPaths; appPaths.runtimeRoot = root / "runtime";
-        RuntimeRetentionService service(repository, root / "history.json", configs, appPaths);
+        RuntimeRetentionService service(repository, root / "history.json", configs, appPaths,retentionProcess,retentionTool);
         service.Enforce(req, latest);
         const bool preserved = scenario != "plain" && scenario != "unrelated";
         test.Expect(filesystem::exists(paths.backupSubDir / old.backupFile) == preserved
             && ReadFixture(paths.backupSubDir / latest.backupFile) == "latest payload"
             && repository.EntriesForConfig(cfg.configId)->size() == entries.size() - (preserved ? 0 : 1),
-            "Overwrite retention ignores unrelated files but preserves important/referenced/uncertain managed archives");
+            ("Overwrite retention: "+scenario+" "+service.Status(cfg.configId,{}).dump()).c_str());
         if (preserved) test.Expect(ReadFixture(paths.backupSubDir / old.backupFile) == "old payload", "Preserved archive bytes are unchanged");
         if (scenario == "unrelated") test.Expect(ReadFixture(paths.backupSubDir / "README.md") == "explanation"
             && ReadFixture(paths.backupSubDir / "random.zip") == "unmanaged archive", "Unrelated files remain untouched");
@@ -1654,45 +1668,15 @@ void RunBackupServiceTests(
 		const int archiveCount = static_cast<int>(distance(
 			filesystem::directory_iterator(chainStorage.backupSubDir),
 			filesystem::directory_iterator{})) - (includePartial ? 1 : 0);
-		const bool expected = cancelMerge
-			? archiveCount == 3 && remainingEntries->size() == 3
-			: importantTail
-			? archiveCount == 2 && remainingEntries->size() == 2
-			: failMerge
-				? archiveCount == 3 && remainingEntries->size() == 3
-				: archiveCount == 1 && remainingEntries->size() == (includePartial ? 2 : 1)
-					&& FolderRewindFormat::IsFullLikeBackupType(
-						remainingEntries->front().backupType);
-		test.Expect(expected, message.c_str());
+        test.Expect(archiveCount == 3 && remainingEntries->size() == (includePartial ? 4 : 3)
+            && filesystem::exists(chainStorage.backupSubDir / fullFile)
+            && filesystem::exists(chainStorage.backupSubDir / smartTwoFile), message.c_str());
 		if (includePartial) {
 			test.Expect(ReadFixture(chainStorage.backupSubDir / partial.backupFile) == "partial island"
 				&& any_of(remainingEntries->begin(), remainingEntries->end(), [&](const auto& entry) { return entry.backupFile == partial.backupFile && entry.isPartialBackup; }),
 				"Ordinary Smart retention preserves independent Partial archives and their history");
 		}
-		if (!importantTail && !failMerge && !cancelMerge) {
-			const auto finalEntry = remainingEntries->front();
-			FolderRewindFormat::ChangeRecord finalRecord;
-			FolderRewindFormat::MetadataState finalState;
-			const vector<wstring> expectedFullFiles = {
-				L"level.dat", L"one.dat", L"two.dat"};
-			test.Expect(FolderRewindMetadataStore::LoadRecord(
-				chainStorage.metadataDir, finalEntry.backupFile, finalRecord)
-				&& FolderRewindMetadataStore::LoadState(chainStorage.metadataDir, finalState)
-				&& finalEntry.backupFile == L"[Full]-Chain-2.7z"
-				&& finalEntry.backupType == L"Full"
-				&& finalRecord.archiveFileName == finalEntry.backupFile
-				&& finalRecord.backupType == L"Full"
-				&& finalRecord.basedOnFullBackup == finalEntry.backupFile
-				&& finalRecord.previousBackupFileName.empty()
-				&& finalRecord.fullFileList == expectedFullFiles
-				&& finalRecord.addedFiles == expectedFullFiles
-				&& finalRecord.modifiedFiles.empty()
-				&& finalRecord.deletedFiles.empty()
-				&& finalState.lastBackupFileName == finalEntry.backupFile
-				&& finalState.basedOnFullBackup == finalEntry.backupFile
-				&& filesystem::exists(chainStorage.backupSubDir / finalEntry.backupFile),
-				"Smart retention should repair the surviving archive metadata, history, and full-file lists");
-		}
+
 	};
 
 	runSmartRetention(
@@ -1700,11 +1684,11 @@ void RunBackupServiceTests(
 		false,
 		false,
 		false,
-		"Runtime retention should merge a Full -> Smart -> Smart chain in Smart mode");
+		"Automatic retention keeps the exact Full -> Smart -> Smart recovery chain");
 	runSmartRetention(
 		temporaryRoot / "runtime-retention-smart-with-partial",
 		false, false, false,
-		"Ordinary retention merges its Full/Smart chain across an interleaved independent Partial snapshot", true);
+		"Ordinary retention preserves its active chain across an independent Partial snapshot", true);
 	runSmartRetention(
 		temporaryRoot / "runtime-retention-important",
 		true,

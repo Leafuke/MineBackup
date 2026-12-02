@@ -103,7 +103,7 @@ BackupResult RunDesktopBackup(
         const BackupRequest& request, const HistoryEntry& entry, stop_token token) {
         RuntimeRetentionService retention(GetHistoryRepository(), GetAppPaths().HistoryFile(),
             SnapshotConfigState().configs, GetAppPaths());
-        retention.Enforce(request, entry, token);
+        retention.Request(request, entry);
     };	dependencies.cloudPost = make_shared<CallbackCloudPostHook>([configIndex](
 		const BackupRequest& value,
 		const HistoryEntry& entry,

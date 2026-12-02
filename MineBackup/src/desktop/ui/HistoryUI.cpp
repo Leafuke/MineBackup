@@ -1,3 +1,4 @@
+#include "RetentionPlan.h"
 #include "NativePath.h"
 
 // HistoryUI.cpp — 历史记录窗口
@@ -544,9 +545,10 @@ void ShowHistoryWindow(int requestedConfigIndex,
 				const Config copy = config;
 				const HistoryEntry entryCopy = *selectedEntry;
 				const int index = lockedConfigIndex;
+				auto hold=retention::Hold(backupPath);
 				TaskCoordinator::Instance().Submit(L"Upload backup",
 					{TaskCoordinator::CloudResourceKey(GetAppPaths().profileIdentity)},
-					[copy, index, entryCopy](stop_token) {
+					[copy, index, entryCopy, hold](stop_token) {
 						UploadHistoryEntry(copy, index, entryCopy);
 					});
 			}
@@ -557,9 +559,10 @@ void ShowHistoryWindow(int requestedConfigIndex,
 				const Config copy = config;
 				const HistoryEntry entryCopy = *selectedEntry;
 				const int index = lockedConfigIndex;
+				auto hold=retention::Hold(backupPath);
 				TaskCoordinator::Instance().Submit(L"Download backup",
 					{TaskCoordinator::CloudResourceKey(GetAppPaths().profileIdentity)},
-					[copy, index, entryCopy](stop_token) {
+					[copy, index, entryCopy, hold](stop_token) {
 						DownloadHistoryEntry(copy, index, entryCopy);
 					});
 			}

@@ -1,3 +1,5 @@
+#include "RuntimeRetentionService.h"
+#include "RetentionTransaction.h"
 #include "NativePath.h"
 #include "InteropTargetGuard.h"
 #include "InteropListener.h"
@@ -510,6 +512,7 @@ BackupResult BackupService::Run(
 	const BackupRequest& request,
 	stop_token stopToken,
 	BackupExecutionOptions options) const {
+    auto foreground=RuntimeRetentionService::Foreground();
     if (dependencies_.coordinatePhysicalTargets && !request.auxiliarySource &&
         !minebackup::interop::TargetGuard::Current()) {
         try {
@@ -722,6 +725,8 @@ BackupResult BackupService::RunCore(
 			OperationCode::InvalidArguments, BackupOutcome::Failed,
 			"backup.target.invalid", wstring_to_utf8(worldName));
 	}
+    if (retention::Pending(storagePaths,dependencies_.paths))
+        return MakeBackupFailure(OperationCode::InvalidProfile,BackupOutcome::Rejected,"retention.recovery_required");
 	NativeFs::path destinationFolder = storagePaths.backupSubDir;
 	NativeFs::path metadataFolder = storagePaths.metadataDir;
 	const wstring storageFolderName = storagePaths.folderName;
@@ -1380,7 +1385,6 @@ BackupResult BackupService::RunCore(
                     try {
                         dependencies_.enforceRetention(request, historyEntry, stopToken);
                     } catch (...) {
-                        result.code = OperationCode::PartialSuccess;
                         result.diagnostics.push_back(
                             MakeDiagnostic("backup.retention.failed", DiagnosticSeverity::Warning));
                     }

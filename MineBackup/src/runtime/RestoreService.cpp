@@ -1,3 +1,4 @@
+#include "RuntimeRetentionService.h"
 #include "RetentionTransaction.h"
 #include "NativePath.h"
 #include "InteropTargetGuard.h"
@@ -642,6 +643,7 @@ RestoreResult RestoreService::Run(
 	bool dryRun,
 	stop_token stopToken,
 	const RestoreExecutionOptions& options) const {
+    auto foreground=RuntimeRetentionService::Foreground();
 	RestoreResult result;
     if (!ProfileTransaction::Inspect(dependencies_.paths.ConfigFile(), result.diagnostics)) {
         result.code = OperationCode::InvalidProfile;

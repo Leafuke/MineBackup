@@ -7,6 +7,7 @@
 #include "ChainSafeRetention.h"
 #include "AppState.h"
 #include "RuntimeRetentionService.h"
+#include "RetentionTransaction.h"
 #include "WorldIdentity.h"
 #include "TaskCoordinator.h"
 #include "CloudSyncService.h"
@@ -69,6 +70,11 @@ void DeleteBackupWithMode(
 		"operation_id", wstring_to_utf8(FolderRewindFormat::GenerateGuidString())},
 		{"config_id", wstring_to_utf8(config.configId)},
 		{"world", wstring_to_utf8(entry.worldName)}};
+    auto foreground=RuntimeRetentionService::Foreground();
+    lock_guard archiveLock(HistoryRepository::ArchiveMutationMutex());
+    FolderRewindFormat::StoragePaths storage;
+    if (!FolderRewindFormat::TryResolveStoragePaths(config.backupPath,entry.worldName,entry.worldPath,storage) ||
+        retention::Pending(storage,GetAppPaths()) || retention::Held(storage.backupSubDir/entry.backupFile)) return;
     if (g_appState.profileRecoveryRequired.load()) return;
     vector<Diagnostic> diagnostics;
     if (!ProfileTransaction::Inspect(GetAppPaths().ConfigFile(), diagnostics)) {

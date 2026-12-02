@@ -132,7 +132,7 @@ bool RunSharedManagedRestore(const Config& config, const wstring& worldName, con
         const BackupRequest& request, const HistoryEntry& entry, stop_token token) {
         RuntimeRetentionService retention(GetHistoryRepository(), GetAppPaths().HistoryFile(),
             SnapshotConfigState().configs, GetAppPaths());
-        retention.Enforce(request, entry, token);
+        retention.Request(request, entry);
     };
 	RESTORE_INFO(L("LOG_RESTORE_START_HEADER"));
 	RESTORE_INFO(L("LOG_RESTORE_PREPARE"), wstring_to_utf8(worldName).c_str());
