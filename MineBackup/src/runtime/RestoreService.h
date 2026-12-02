@@ -93,6 +93,8 @@ struct RestoreVerificationCache {
 
 struct RestoreServiceDependencies {
     std::shared_ptr<RestoreVerificationCache> verificationCache;
+    // Only the transaction preparing this replacement may read its original archive store.
+    std::filesystem::path ownedRetentionPreparation;
     bool coordinatePhysicalTargets = false;
     // Attempt cloud repair once, only after identity and storage checks.
     std::function<void(const RestoreRequest&, std::stop_token)> repairArchiveChain;

@@ -59,6 +59,7 @@ set(MINEBACKUP_RUNTIME_SOURCES
     ${MINEBACKUP_SRC_DIR}/runtime/BatchReadinessService.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ChainSafeRetention.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/RetentionPlan.cpp
+    ${MINEBACKUP_SRC_DIR}/runtime/RetentionTransaction.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ConfigFactory.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ConfigSelection.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/HistoryRepository.cpp
@@ -253,6 +254,7 @@ set(MINEBACKUP_RUNTIME_HEADERS
     ${MINEBACKUP_SRC_DIR}/runtime/BatchReadinessService.h
     ${MINEBACKUP_SRC_DIR}/runtime/ChainSafeRetention.h
     ${MINEBACKUP_SRC_DIR}/runtime/RetentionPlan.h
+    ${MINEBACKUP_SRC_DIR}/runtime/RetentionTransaction.h
     ${MINEBACKUP_SRC_DIR}/runtime/ConfigFactory.h
     ${MINEBACKUP_SRC_DIR}/runtime/ConfigSelection.h
     ${MINEBACKUP_SRC_DIR}/runtime/HistoryRepository.h

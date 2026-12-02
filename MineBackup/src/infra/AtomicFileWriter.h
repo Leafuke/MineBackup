@@ -47,6 +47,9 @@ struct WriteResult {
     }
 };
 
+// Confirm a directory entry update after a cross-directory transaction move.
+bool FlushDirectory(const std::filesystem::path& path);
+
 using ChunkSink = std::function<bool(std::string_view)>;
 using StreamProducer = std::function<bool(const ChunkSink&)>;
 

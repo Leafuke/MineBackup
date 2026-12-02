@@ -1,4 +1,4 @@
-#include "RetentionPlan.h"
+#include "RetentionTransaction.h"
 #include "NativePath.h"
 #include "InteropTargetGuard.h"
 #include "InteropListener.h"
@@ -412,6 +412,10 @@ RestorePlan RestoreService::BuildAndVerify(
 		plan.diagnostics.push_back(Failure("restore.storage.invalid", wstring_to_utf8(normalized)));
 		return plan;
 	}
+    if (retention::Pending(storagePaths,dependencies_.paths) && dependencies_.ownedRetentionPreparation != storagePaths.backupSubDir) {
+        plan.diagnostics.push_back(Failure("retention.recovery_required"));
+        return plan;
+    }
 	const NativeFs::path backupRoot = storagePaths.backupSubDir;
 	plan.selectedArchive = request.archive.is_absolute()
 		? request.archive.lexically_normal()

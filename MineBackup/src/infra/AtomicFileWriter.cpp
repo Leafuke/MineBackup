@@ -401,6 +401,8 @@ WriteResult WriteStreamed(const NativeFs::path& requestedTarget, const StreamPro
     return result;
 }
 
+bool FlushDirectory(const NativeFs::path& path) { return SyncDirectory(path); }
+
 WriteResult ReplacePreparedFile(const NativeFs::path& source, const NativeFs::path& target,
  const WriteOptions& options) {
  WriteResult result;
