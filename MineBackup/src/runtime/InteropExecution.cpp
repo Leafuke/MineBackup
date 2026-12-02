@@ -428,6 +428,30 @@ void MinecraftInterop::Execute(const Work& w, std::stop_token stop) {
                 if (!valid)
                     throw Error("stale_ref");
             }
+            if (kind == "cloudUpload" || kind == "cloudHistoryPull") {
+                if (stop.stop_requested() || selected->index != t.index || !selected->config.cloudSyncEnabled ||
+                    selected->config.rcloneRemotePath != t.config.rcloneRemotePath || selected->config.rclonePath != t.config.rclonePath ||
+                    selected->config.cloudWorkingDirectory != t.config.cloudWorkingDirectory)
+                    throw Error("stale_binding");
+                Json result;
+                bool success;
+                if (kind == "cloudUpload") {
+                    const auto r = backend_.cloudUpload(t.config, t.index, *w.archive);
+                    success = r.success;
+                    result = {{"backupRef", opts.at("backupRef")}, {"archive", success ? "uploaded" : "unconfirmed"},
+                              {"metadata", !success ? "unconfirmed" : !r.metadataPresent ? "absent" : r.metadataComplete ? "published" : "partial"},
+                              {"index", r.indexPublished ? "published" : t.config.cloudSyncHistoryAfterUpload ? "unconfirmed" : "disabled"}};
+                } else {
+                    const auto r = backend_.cloudHistoryPull(t.config, t.index);
+                    success = r.success;
+                    result = {{"unit", "records"}, {"imported", r.importedHistoryCount}, {"duplicates", r.duplicateHistoryCount},
+                              {"unmatched", r.analysis.unmappedEntries}, {"conflicts", r.analysis.ambiguousEntries}};
+                }
+                result["outcome"] = success ? "succeeded" : "failed";
+                if (!success) result["code"] = "cloud_operation_failed";
+                Update(op, origin, [&](Json& s) { s["state"] = "finished"; s["result"] = result; });
+                continue;
+            }
             if (kind == "setImportance") {
                 auto r = backend_.setImportance(t.config, t.world, w.archive->backupFile,
                                                 opts.at("important").get<bool>());

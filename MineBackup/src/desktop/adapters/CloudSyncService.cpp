@@ -386,6 +386,7 @@ namespace CloudSyncInternal {
 		}
 
 		wstring warningMessage;
+		result.metadataPresent = NativeFs::exists(paths.metadataStateLocalPath) || NativeFs::exists(paths.metadataRecordLocalPath);
 		if (NativeFs::exists(paths.metadataStateLocalPath)) {
 			CloudCommandResult metadataStateResult = ExecuteCommandWithRetry(
 				config,
@@ -410,6 +411,7 @@ namespace CloudSyncInternal {
 			}
 		}
 
+		result.metadataComplete = warningMessage.empty();
 		UpdateHistoryCloudState(
 			configIndex,
 			entry.worldName,
@@ -422,6 +424,7 @@ namespace CloudSyncInternal {
 
 		if (config.cloudSyncHistoryAfterUpload) {
 			CloudCommandResult historyResult = UploadConfigurationHistorySnapshotNoLock(config, configIndex);
+			result.indexPublished = historyResult.success;
 			if (!historyResult.success) {
 				warningMessage = historyResult.message;
 			}

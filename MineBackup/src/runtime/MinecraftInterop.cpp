@@ -329,7 +329,7 @@ Json MinecraftInterop::Dispatch(const std::string& type, const Json& body) {
             window_ = NewId();
             windowEnd_ = now + 120s;
         }
-        return {
+        Json hello = {
             {"product", "minebackup"},
             {"domainId", Domain()},
             {"appVersion", MINEBACKUP_VERSION_STRING},
@@ -342,6 +342,9 @@ Json MinecraftInterop::Dispatch(const std::string& type, const Json& body) {
               "preservePlayerData", "partialCleanConfirm"}},
             {"admissionRef", window_},
             {"admissionTtlMs", std::chrono::duration_cast<std::chrono::milliseconds>(windowEnd_ - now).count()}};
+        if (backend_.cloudUpload) hello["capabilities"].push_back("cloudUpload");
+        if (backend_.cloudHistoryPull) hello["capabilities"].push_back("cloudHistoryPull");
+        return hello;
     }
     if (type == "match" || type == "bind")
         return Match(body, type == "bind");
@@ -425,7 +428,9 @@ Json MinecraftInterop::Match(const Json& body, bool bind) {
         } else {
             matches.push_back({{"targetRef", t.ref},
                                {"label", t.config.name + "/" + wstring_to_utf8(t.world)},
-                               {"scope", "world"}});
+                               {"scope", "world"},
+                               {"cloudUpload", t.config.cloudSyncEnabled && !t.config.rcloneRemotePath.empty() && bool(backend_.cloudUpload)},
+                               {"cloudHistoryPull", t.config.cloudSyncEnabled && !t.config.rcloneRemotePath.empty() && bool(backend_.cloudHistoryPull)}});
         }
     }
     if (problem && (bind ? !chosen : matches.empty()))
@@ -604,6 +609,10 @@ Json MinecraftInterop::Submit(const Json& b) {
                     if (!e.is_string())
                         throw Error("unsupported_option");
             }
+    } else if (kind == "cloudUpload" && backend_.cloudUpload) {
+        Fields(options, {"backupRef"});
+    } else if (kind == "cloudHistoryPull" && backend_.cloudHistoryPull) {
+        Fields(options, {});
     } else if (kind == "setImportance") {
         Fields(options, {"backupRef", "important", "explicitTarget"});
         options.at("important");
@@ -625,7 +634,10 @@ Json MinecraftInterop::Submit(const Json& b) {
     }
     if (w.targets.empty() || (kind != "backupAll" && w.targets.size() != 1))
         throw Error("target_not_found");
-    if (kind == "restore" || kind == "setImportance") {
+    if ((kind == "cloudUpload" || kind == "cloudHistoryPull") &&
+        (!w.targets.front().config.cloudSyncEnabled || w.targets.front().config.rcloneRemotePath.empty()))
+        throw Error("cloud_unavailable");
+    if (kind == "restore" || kind == "setImportance" || kind == "cloudUpload") {
         auto backup = Text(options, "backupRef");
         for (auto& [item, e] : Archives(w.targets.front()))
             if (item.at("backupRef") == backup && item.at("local") == true) {

@@ -75,6 +75,9 @@ struct CloudCommandResult {
 	bool timedOut = false;
 	std::wstring message;
 	std::wstring detail;
+	bool metadataPresent = false;
+	bool metadataComplete = false;
+	bool indexPublished = false;
 };
 
 struct HistoryEntry {

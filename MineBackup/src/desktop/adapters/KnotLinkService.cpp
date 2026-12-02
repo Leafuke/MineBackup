@@ -15,6 +15,7 @@
 #include "FolderRewindFormat.h"
 #include "Globals.h"
 #include "HistoryManager.h"
+#include "CloudSyncService.h"
 #include "TaskCoordinator.h"
 #include "text_to_text.h"
 
@@ -325,6 +326,14 @@ interop::Backend DesktopBackend() {
     b.verify = [](const RestoreRequest& r, std::stop_token st) {
         return PreflightDesktopRestore(r.config, r.world.relativePath, r.archive.wstring(),
                                        r.mode == RestoreMode::Clean ? 0 : 1, st, &r);
+    };
+    b.cloudUpload = [](const Config& c, int index, const HistoryEntry& entry) {
+        if (g_appState.profileRecoveryRequired.load() || !CanUseCloudActions(c)) return CloudCommandResult{};
+        return UploadHistoryEntry(c, index, entry);
+    };
+    b.cloudHistoryPull = [](const Config& c, int index) {
+        if (g_appState.profileRecoveryRequired.load() || !CanUseCloudActions(c)) return CloudSyncResult{};
+        return SyncConfigFromCloud(c, index, CloudSyncMode::HistoryOnly);
     };
     b.restore = ExecuteInteropDesktopRestore;
     b.restoreWhitelist = [] { return SettingsState().restoreWhitelist; };
