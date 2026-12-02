@@ -135,7 +135,6 @@ bool RcloneRemoteConfigured(
 OperationCode CatalogCode(ProfileCatalogStatus status) {
 	switch (status) {
 	case ProfileCatalogStatus::Loaded: return OperationCode::Success;
-	case ProfileCatalogStatus::MigrationRequired: return OperationCode::MigrationRequired;
 	case ProfileCatalogStatus::Missing:
 	case ProfileCatalogStatus::Invalid: return OperationCode::InvalidProfile;
 	}

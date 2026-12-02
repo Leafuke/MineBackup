@@ -9,6 +9,7 @@
 #include "ProfileConfigRepository.h"
 #include "ProfileManifest.h"
 #include "text_to_text.h"
+#include "json.hpp"
 
 #include <fstream>
 
@@ -223,25 +224,26 @@ void RunProfileManifestTests(
 			&& Read(paths.HistoryFile()).find(wstring_to_utf8(orphanConfig.configId)) != string::npos,
 		"Prune apply and runtime reload should preserve orphan history by ConfigId");
 
-	const auto profileBeforeLegacyPrune = ProfileConfigRepository(paths.ConfigFile()).Load();
-	const auto legacyConfigWrite = ProfileConfigRepository(paths.ConfigFile()).Save(
-		configsWithOrphan,
-		profileBeforeLegacyPrune.restorePreserve,
-		true);
-	Write(paths.HistoryFile(),
-		R"([{"configIndex":2,"timestamp":"2026-08-14T00:00:00",)"
+	const auto currentHistory = Read(paths.HistoryFile());
+	const auto configBeforeRejectedPrune = Read(paths.ConfigFile());
+	const auto jobsBeforeRejectedPrune = Read(paths.JobsFile());
+	const string oldEntry =
+		R"({"configIndex":2,"timestamp":"2026-08-14T00:00:00",)"
 		R"("worldPath":"orphan/world","worldName":"world",)"
-		R"("backupFile":"[Full]-Legacy.7z","backupType":"Full"}])");
-	const auto legacyPrunePlan = ProfileManifest::Plan(paths, changedManifest, true);
-	const auto legacyPruneApplied = ProfileManifest::Apply(paths, legacyPrunePlan);
-	HistoryRepository legacyReloaded;
-	test.Expect(legacyConfigWrite.success
-			&& legacyPruneApplied.code == OperationCode::Success
-			&& legacyReloaded.Load(paths.HistoryFile(), legacyPrunePlan.configs)
-			&& legacyReloaded.EntriesForConfig(orphanConfig.configId)->size() == 1
-			&& Read(paths.HistoryFile()).find("\"ConfigId\": \""
-				+ wstring_to_utf8(orphanConfig.configId) + "\"") != string::npos,
-		"Prune apply should migrate legacy config-index history before removing its Config");
+		R"("backupFile":"[Full]-Legacy.7z","backupType":"Full"})";
+	auto mixedHistory = nlohmann::json::parse(currentHistory);
+	mixedHistory.push_back(nlohmann::json::parse(oldEntry));
+	for (const auto& unsupported : {string("[") + oldEntry + "]", mixedHistory.dump()}) {
+		Write(paths.HistoryFile(), unsupported);
+		const auto plan = ProfileManifest::Plan(paths, changedManifest, true);
+		const auto applied = ProfileManifest::Apply(paths, plan);
+		test.Expect(applied.code == OperationCode::InvalidProfile
+				&& Read(paths.ConfigFile()) == configBeforeRejectedPrune
+				&& Read(paths.JobsFile()) == jobsBeforeRejectedPrune
+				&& Read(paths.HistoryFile()) == unsupported,
+			"Prune must reject old or mixed history and preserve all profile files");
+	}
+	Write(paths.HistoryFile(), currentHistory);
 
 	const auto exported = ProfileManifest::Export(paths);
 	test.Expect(exported.IsLoaded()

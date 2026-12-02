@@ -15,7 +15,6 @@
 #include "FolderRewindFormat.h"
 #include "Globals.h"
 #include "HistoryManager.h"
-#include "MigrationCoordinator.h"
 #include "TaskCoordinator.h"
 #include "text_to_text.h"
 
@@ -330,7 +329,7 @@ interop::Backend DesktopBackend() {
     b.restore = ExecuteInteropDesktopRestore;
     b.restoreWhitelist = [] { return SettingsState().restoreWhitelist; };
     b.setImportance = [](const Config& c, const std::wstring& world, const std::wstring& file, bool flag) {
-        if (g_appState.profileRecoveryRequired.load() || MigrationCoordinator::IsHistoryPersistenceBlocked())
+        if (g_appState.profileRecoveryRequired.load())
             return ImportanceResult{};
         return GetHistoryRepository().SetImportance(c, world, file, flag, GetAppPaths().HistoryFile(),
                                                     SnapshotConfigState().configs);
@@ -917,8 +916,8 @@ std::string KnotLinkService::HandleRequest(
         const bool marking = request.command == "MARK_IMPORTANT";
         const auto important = ParseBoolean(request.Get("important"));
         if (marking && !important.has_value()) return error("important=true|false is required.");
-        if (g_appState.profileRecoveryRequired.load() || MigrationCoordinator::IsHistoryPersistenceBlocked()) {
-            return error("History persistence is blocked by pending migration.");
+        if (g_appState.profileRecoveryRequired.load()) {
+            return error("Reload the profile before accessing history importance.");
         }
         ImportanceResult result;
         if (marking) {

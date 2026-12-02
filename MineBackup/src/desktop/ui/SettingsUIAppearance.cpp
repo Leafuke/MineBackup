@@ -535,40 +535,4 @@ void DrawCloudSyncSettings(Config& cfg) {
 	}
 	if (!canRunCloudActions) ImGui::EndDisabled();
 	EndUiCard();
-
-#if MINEBACKUP_ENABLE_V15_MIGRATION
-	ImGui::Spacing();
-	ImGui::SeparatorText(L("CLOUD_LEGACY_MIGRATION_CARD"));
-	BeginUiCard("##CloudLegacyMigration");
-	if (!canRunCloudActions) ImGui::BeginDisabled();
-	if (ImGui::Button(L("LEGACY_REMOTE_IMPORT_BUTTON"),
-		ImVec2(GetStandardActionWidth(), 0.0f))) {
-		if (ConfirmMessageBox(
-			L("LEGACY_REMOTE_IMPORT_TITLE"),
-			L("LEGACY_REMOTE_IMPORT_MESSAGE"))) {
-			const Config configCopy = cfg;
-			map<int, Config> configsCopy;
-			{
-
-				configsCopy = UiConfigView();
-			}
-			TaskCoordinator::Instance().Submit(L"Prepare legacy remote configuration import",
-				{TaskCoordinator::CloudResourceKey(GetAppPaths().profileIdentity)},
-				[configCopy, configsCopy, configIndex](stop_token) {
-					const auto preparation = PrepareLegacyPortableConfigImport(configCopy, configsCopy);
-					TaskEvent event{L"portable-config-preview", preparation.result.detail};
-					event.values[L"success"] = preparation.result.success ? L"1" : L"0";
-					event.values[L"action"] = L"import";
-					event.values[L"config-index"] = to_wstring(configIndex);
-					event.values[L"payload"] = utf8_to_wstring(preparation.payload);
-					event.values[L"local-fingerprint"] = PortableConfigFingerprint(configsCopy);
-					event.values[L"preview"] = FormatPortableConfigPreview(
-						preparation.preview, L"Import filtered legacy remote config.ini to this device");
-					TaskCoordinator::Instance().PostEvent(std::move(event));
-				});
-		}
-	}
-	if (!canRunCloudActions) ImGui::EndDisabled();
-	EndUiCard();
-#endif
 }

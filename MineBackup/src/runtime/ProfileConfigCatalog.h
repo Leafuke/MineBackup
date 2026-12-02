@@ -10,8 +10,7 @@
 enum class ProfileCatalogStatus {
 	Loaded,
 	Missing,
-	Invalid,
-	MigrationRequired
+	Invalid
 };
 
 struct ProfileConfigCatalog {

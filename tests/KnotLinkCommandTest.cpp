@@ -1,7 +1,6 @@
 #include "AppState.h"
 #include "AppPaths.h"
 #include "HistoryManager.h"
-#include "MigrationCoordinator.h"
 #include "KnotLinkProtocol.h"
 #include "KnotLinkService.h"
 
@@ -239,12 +238,12 @@ void TestImportanceCommands(KnotLinkService& service) {
         "importance query returns the exact local archive, boolean, and caller metadata");
     Check(GetHistoryRepository().Snapshot()->revision == revision,
         "importance query must not mutate history");
-    MigrationCoordinator::SetHistoryPersistenceBlocked(true);
+    g_appState.profileRecoveryRequired.store(true);
     CheckError(service.HandlePayload("cmd=MARK_IMPORTANT" + target + file + ";important=true"),
-        "desktop migration gate blocks a protected history mutation");
+        "profile recovery blocks a protected history mutation");
     CheckError(service.HandlePayload("cmd=GET_IMPORTANCE" + target + file),
-        "migration-blocked query cannot confirm unsaved in-memory history");
-    MigrationCoordinator::SetHistoryPersistenceBlocked(false);
+        "an unresolved profile cannot confirm importance");
+    g_appState.profileRecoveryRequired.store(false);
     for (int attempt = 0; attempt < 2; ++attempt) {
         response = ParseResponse(service.HandlePayload("cmd=MARK_IMPORTANT" + target + file + ";important=true"));
         Check(response.values.at("status") == "ok" && response.values.at("file") == "archive space.7z"

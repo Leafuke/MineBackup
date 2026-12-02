@@ -637,8 +637,8 @@ BackupResult BackupService::RunCore(
 	}
     auto historyWritable = [&] { return !dependencies_.canPersistHistory || dependencies_.canPersistHistory(); };
     if (request.protect && !historyWritable())
-        return MakeBackupFailure(OperationCode::MigrationRequired, BackupOutcome::Rejected,
-            "backup.protection.history_blocked", "History migration must finish before protected backup.");
+        return MakeBackupFailure(OperationCode::InvalidProfile, BackupOutcome::Rejected,
+            "backup.protection.history_blocked", "Reload the profile before running a protected backup.");
 	const bool independentPartial = selection.IsPartial();
     if (request.protect && (independentPartial || request.auxiliarySource || !config.blacklist.empty()
             || !dependencies_.history || dependencies_.historyConfigs.empty()
@@ -666,18 +666,7 @@ BackupResult BackupService::RunCore(
 	if (cancelled()) {
 		return MakeBackupFailure(
 			OperationCode::Cancelled, BackupOutcome::Rejected,
-			"backup.cancelled", "Cancellation was requested before migration.");
-	}
-	MigrationUnitResult migration;
-	if (dependencies_.ensureMigration) {
-		migration = dependencies_.ensureMigration(request);
-	}
-	const bool forceFullForMigration = migration.status == MigrationStatus::Failed || migration.status == MigrationStatus::Degraded;
-	if (migration.status == MigrationStatus::Failed) {
-		BACKUP_WARNING("Legacy metadata migration failed; this backup will establish a new Full chain: %s", wstring_to_utf8(migration.message).c_str());
-	}
-	else if (migration.status == MigrationStatus::Degraded) {
-		BACKUP_WARNING("Legacy metadata was only partially migrated; forcing a safe Full backup.");
+			"backup.cancelled", "Cancellation was requested before backup preparation.");
 	}
 
 	BACKUP_INFO("Starting backup preparation for %s", wstring_to_utf8(displayName).c_str());
@@ -788,7 +777,6 @@ BackupResult BackupService::RunCore(
             }
         }
     }
-	if (forceFullForMigration) forceFullBackup = true;
 	if (independentPartial) forceFullBackup = true;
     if (forceFullBackup)
 		BACKUP_INFO("A full backup is required.");
@@ -869,8 +857,8 @@ BackupResult BackupService::RunCore(
         if (options.finishLiveRead && !options.finishLiveRead())
             return reject("World freeze continuity could not be confirmed.");
         if (cancelled()) return reject("Cancelled before protection commit.");
-        if (!historyWritable()) return MakeBackupFailure(OperationCode::MigrationRequired, BackupOutcome::Failed,
-            "backup.protection.history_blocked", "History migration blocks the protection commit.");
+        if (!historyWritable()) return MakeBackupFailure(OperationCode::InvalidProfile, BackupOutcome::Failed,
+            "backup.protection.history_blocked", "Profile recovery blocks the protection commit.");
         const auto pinned = dependencies_.history->SetImportance(config, worldName, previousLastBackupFile,
             true, dependencies_.paths.HistoryFile(), dependencies_.historyConfigs);
         if (!pinned.success || !pinned.entry) return reject(pinned.error);
@@ -1259,8 +1247,8 @@ BackupResult BackupService::RunCore(
   if (request.protect && !historyWritable()) {
       error_code cleanupError;
       NativeFs::remove(NativeFs::path(archivePath), cleanupError);
-      return MakeBackupFailure(OperationCode::MigrationRequired, BackupOutcome::Failed,
-          "backup.protection.history_blocked", "History migration blocks the protection commit.");
+      return MakeBackupFailure(OperationCode::InvalidProfile, BackupOutcome::Failed,
+          "backup.protection.history_blocked", "Profile recovery blocks the protection commit.");
   }
   const auto metadataRecovery=stagingRoot/L"metadata-recovery";
   NativeFs::create_directories(metadataRecovery);

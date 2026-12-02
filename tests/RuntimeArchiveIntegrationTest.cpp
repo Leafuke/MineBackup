@@ -616,7 +616,7 @@ void TestProtectedLocalReceipt(ArchiveIntegrationTest& test, Fixture& fixture) {
         "cloud exception becomes a warning without retracting the committed protected result");
 }
 
-void TestProtectedMigrationGate(ArchiveIntegrationTest& test, Fixture& fixture) {
+void TestProtectedProfileRecovery(ArchiveIntegrationTest& test, Fixture& fixture) {
     if (!fixture.Apply(test)) return;
     HistoryRepository history;
     BackupServiceDependencies dependencies;
@@ -628,8 +628,8 @@ void TestProtectedMigrationGate(ArchiveIntegrationTest& test, Fixture& fixture) 
     request.config = fixture.Configuration(); request.world = {request.config.configId, fixture.WorldName()};
     request.sourcePath = fixture.world; request.protect = true;
     const auto blocked = BackupService(dependencies).Run(request);
-    test.Expect(blocked.code == OperationCode::MigrationRequired && !blocked.historyEntry,
-        "migration gate rejects protected backup before creation");
+    test.Expect(blocked.code == OperationCode::InvalidProfile && !blocked.historyEntry,
+        "profile recovery guard rejects protected backup before creation");
     writable = true;
     dependencies.processExecutor = [&](const ProcessSpec& process, std::stop_token token) {
         auto result = ProcessRunner::Run(process, token);
@@ -638,15 +638,15 @@ void TestProtectedMigrationGate(ArchiveIntegrationTest& test, Fixture& fixture) 
         return result;
     };
     const auto midOperationBlocked = BackupService(dependencies).Run(request);
-    test.Expect(midOperationBlocked.code == OperationCode::MigrationRequired && !midOperationBlocked.historyEntry,
-        "migration gate is rechecked after compression before protected commit");
+    test.Expect(midOperationBlocked.code == OperationCode::InvalidProfile && !midOperationBlocked.historyEntry,
+        "profile recovery guard is rechecked after compression before protected commit");
     FolderRewindFormat::StoragePaths storage;
     FolderRewindFormat::TryResolveStoragePaths(request.config.backupPath, fixture.WorldName(), fixture.world.wstring(), storage);
     test.Expect(!fs::exists(storage.statePath) && history.EntriesForConfig(request.config.configId)->empty()
-        && fs::is_empty(storage.backupSubDir), "mid-operation migration gate preserves state and removes uncommitted archive");
+        && fs::is_empty(storage.backupSubDir), "mid-operation recovery guard preserves state and removes uncommitted archive");
     writable = true; dependencies.processExecutor = {};
     const auto created = BackupService(dependencies).Run(request);
-    test.Expect(created.historyEntry && created.historyEntry->isImportant, "unblocked migration permits protected creation");
+    test.Expect(created.historyEntry && created.historyEntry->isImportant, "a writable profile permits protected creation");
     if (!created.historyEntry) return;
     history.SetImportance(request.config, fixture.WorldName(), created.historyEntry->backupFile, false,
         fixture.paths.HistoryFile(), dependencies.historyConfigs);
@@ -656,9 +656,9 @@ void TestProtectedMigrationGate(ArchiveIntegrationTest& test, Fixture& fixture) 
         return result;
     };
     const auto reused = BackupService(dependencies).Run(request);
-    test.Expect(reused.code == OperationCode::MigrationRequired
+    test.Expect(reused.code == OperationCode::InvalidProfile
         && !history.QueryImportance(request.config, fixture.WorldName(), created.historyEntry->backupFile).important,
-        "migration gate is rechecked after reuse verification without pinning");
+        "profile recovery guard is rechecked after reuse verification without pinning");
 }
 
 void TestProtectedRetention(ArchiveIntegrationTest& test, Fixture& fixture) {
@@ -979,8 +979,8 @@ int main(int argc, char** argv) {
         }
         Fixture protectedCloud(root / "protected-cloud", sevenZip);
         TestProtectedLocalReceipt(test, protectedCloud);
-        Fixture protectedMigration(root / "protected-migration", sevenZip);
-        TestProtectedMigrationGate(test, protectedMigration);
+        Fixture protectedRecovery(root / "protected-recovery", sevenZip);
+        TestProtectedProfileRecovery(test, protectedRecovery);
         Fixture protectedRetention(root / "protected-retention", sevenZip);
         TestProtectedRetention(test, protectedRetention);
         Fixture protectedCancellation(root / "protected-cancellation", sevenZip);

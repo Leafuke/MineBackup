@@ -72,9 +72,8 @@ struct BackupServiceDependencies {
     AppPaths paths;
     HistoryRepository* history = nullptr;
     std::map<int, Config> historyConfigs;
-    // Desktop migration keeps legacy history write-blocked until safely mapped.
+    // Desktop profile recovery can block history writes.
     std::function<bool()> canPersistHistory;
-	std::function<MigrationUnitResult(const BackupRequest&)> ensureMigration;
 	std::function<bool(const std::filesystem::path&)> isFileLocked;
 	std::function<bool(const HistoryEntry&)> addHistory;
 	std::function<bool(const std::filesystem::path&, const std::wstring&)> deleteMetadataRecord;

@@ -27,7 +27,6 @@ namespace {
 OperationCode CatalogCode(ProfileCatalogStatus status) {
 	switch (status) {
 	case ProfileCatalogStatus::Loaded: return OperationCode::Success;
-	case ProfileCatalogStatus::MigrationRequired: return OperationCode::MigrationRequired;
 	case ProfileCatalogStatus::Missing:
 	case ProfileCatalogStatus::Invalid: return OperationCode::InvalidProfile;
 	}
@@ -135,11 +134,6 @@ ProfileRuntimeInitialization ProfileRuntime::Reload() {
                 backupDependencies.coordinatePhysicalTargets = true;
                 backupDependencies.history = &state->history;
                 backupDependencies.historyConfigs = state->catalog.configs;
-		backupDependencies.ensureMigration = [](const BackupRequest&) {
-			MigrationUnitResult migration;
-			migration.status = MigrationStatus::NotNeeded;
-			return migration;
-		};
 		backupDependencies.isFileLocked = IsRuntimeFileLocked;
 		backupDependencies.hotBackup = std::move(hotBackup);
 		backupDependencies.eventSink = std::move(eventSink);

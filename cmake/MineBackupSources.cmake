@@ -26,8 +26,6 @@ set(MINEBACKUP_DATA_CORE_SOURCES
     ${MINEBACKUP_SRC_DIR}/infra/InteropTargetGuard.cpp
     ${MINEBACKUP_SRC_DIR}/infra/KnotLinkProtocol.cpp
     ${MINEBACKUP_SRC_DIR}/infra/KnownUserFolders.cpp
-    ${MINEBACKUP_SRC_DIR}/infra/LegacyLocationDiscovery.cpp
-    ${MINEBACKUP_SRC_DIR}/infra/LegacyLocationMigration.cpp
     ${MINEBACKUP_SRC_DIR}/infra/LegacyServicePolicy.cpp
     ${MINEBACKUP_SRC_DIR}/infra/Logging.cpp
     ${MINEBACKUP_SRC_DIR}/infra/NetworkService.cpp
@@ -68,7 +66,6 @@ set(MINEBACKUP_RUNTIME_SOURCES
     ${MINEBACKUP_SRC_DIR}/runtime/JobRunner.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/KnownMinecraftLocationProvider.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/LauncherDiscoveryUtils.cpp
-    ${MINEBACKUP_SRC_DIR}/runtime/MigrationCoordinator.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/MinecraftInstanceDiscoveryService.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/MinecraftInstanceInspector.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/ModrinthDiscoveryProvider.cpp
@@ -94,14 +91,6 @@ set(MINEBACKUP_RUNTIME_SOURCES
     ${MINEBACKUP_SRC_DIR}/runtime/RuntimeRetentionService.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/TaskCoordinator.cpp
     ${MINEBACKUP_SRC_DIR}/runtime/WizardSession.cpp
-)
-
-set(MINEBACKUP_V15_DATA_SOURCES
-    ${MINEBACKUP_SRC_DIR}/infra/legacy/LegacyMineBackup15Reader.cpp
-)
-
-set(MINEBACKUP_V15_DESKTOP_SOURCES
-    ${MINEBACKUP_SRC_DIR}/desktop/legacy/V15MigrationAdapter.cpp
 )
 
 set(MINEBACKUP_APPLICATION_SOURCES
@@ -144,7 +133,6 @@ set(MINEBACKUP_UI_SOURCES
     ${MINEBACKUP_SRC_DIR}/desktop/ui/HistoryUI.cpp
 	${MINEBACKUP_SRC_DIR}/desktop/ui/HistoryViewModel.cpp
     ${MINEBACKUP_SRC_DIR}/desktop/ui/LogPanel.cpp
-    ${MINEBACKUP_SRC_DIR}/desktop/ui/MigrationReportUI.cpp
 	${MINEBACKUP_SRC_DIR}/desktop/ui/MinecraftSetupUI.cpp
     ${MINEBACKUP_SRC_DIR}/desktop/ui/SettingsUI.cpp
     ${MINEBACKUP_SRC_DIR}/desktop/ui/SettingsUIApplication.cpp
@@ -219,8 +207,6 @@ set(MINEBACKUP_DATA_CORE_HEADERS
     ${MINEBACKUP_SRC_DIR}/infra/KnotLinkPackageManager.h
     ${MINEBACKUP_SRC_DIR}/infra/KnotLinkProtocol.h
     ${MINEBACKUP_SRC_DIR}/infra/KnownUserFolders.h
-    ${MINEBACKUP_SRC_DIR}/infra/LegacyLocationDiscovery.h
-    ${MINEBACKUP_SRC_DIR}/infra/LegacyLocationMigration.h
     ${MINEBACKUP_SRC_DIR}/infra/LegacyServicePolicy.h
     ${MINEBACKUP_SRC_DIR}/infra/Logging.h
     ${MINEBACKUP_SRC_DIR}/infra/NetworkService.h
@@ -239,7 +225,6 @@ set(MINEBACKUP_DATA_CORE_HEADERS
     ${MINEBACKUP_SRC_DIR}/infra/config/JobDocument.h
     ${MINEBACKUP_SRC_DIR}/infra/config/LegacyIniConfigCodec.h
     ${MINEBACKUP_SRC_DIR}/infra/config/PortableConfigDocument.h
-    ${MINEBACKUP_SRC_DIR}/infra/legacy/LegacyMineBackup15Reader.h
     ${MINEBACKUP_SRC_DIR}/infra/platform/NetworkBackendFactory.h
     ${MINEBACKUP_SRC_DIR}/infra/platform/PlatformCompat.h
     ${MINEBACKUP_SRC_DIR}/infra/storage/CloudHistoryAnalysis.h
@@ -254,7 +239,6 @@ set(MINEBACKUP_DATA_CORE_INCLUDE_DIRS
     ${MINEBACKUP_SRC_DIR}/domain
     ${MINEBACKUP_SRC_DIR}/infra
     ${MINEBACKUP_SRC_DIR}/infra/config
-    ${MINEBACKUP_SRC_DIR}/infra/legacy
     ${MINEBACKUP_SRC_DIR}/infra/platform
     ${MINEBACKUP_SRC_DIR}/infra/storage
     ${MINEBACKUP_SRC_DIR}/infra/text
@@ -275,7 +259,6 @@ set(MINEBACKUP_RUNTIME_HEADERS
     ${MINEBACKUP_SRC_DIR}/runtime/JobRunner.h
     ${MINEBACKUP_SRC_DIR}/runtime/KnownMinecraftLocationProvider.h
     ${MINEBACKUP_SRC_DIR}/runtime/LauncherDiscoveryUtils.h
-    ${MINEBACKUP_SRC_DIR}/runtime/MigrationCoordinator.h
     ${MINEBACKUP_SRC_DIR}/runtime/MinecraftDiscovery.h
     ${MINEBACKUP_SRC_DIR}/runtime/MinecraftInstanceDiscoveryService.h
     ${MINEBACKUP_SRC_DIR}/runtime/MinecraftInstanceInspector.h
@@ -331,7 +314,6 @@ set(MINEBACKUP_DESKTOP_HEADERS
     ${MINEBACKUP_SRC_DIR}/desktop/app/LaunchOptions.h
     ${MINEBACKUP_SRC_DIR}/desktop/app/MainUI.h
     ${MINEBACKUP_SRC_DIR}/desktop/legacy/LegacyServiceCleanup.h
-    ${MINEBACKUP_SRC_DIR}/desktop/legacy/V15MigrationAdapter.h
     ${MINEBACKUP_SRC_DIR}/desktop/platform/DesktopPlatform.h
     ${MINEBACKUP_SRC_DIR}/desktop/platform/DesktopServices.h
     ${MINEBACKUP_SRC_DIR}/desktop/platform/LinuxDesktopPortal.h
@@ -348,7 +330,6 @@ set(MINEBACKUP_DESKTOP_HEADERS
     ${MINEBACKUP_SRC_DIR}/desktop/ui/IconsFontAwesome6.h
     ${MINEBACKUP_SRC_DIR}/desktop/ui/LogPanel.h
     ${MINEBACKUP_SRC_DIR}/desktop/ui/MainUiController.h
-    ${MINEBACKUP_SRC_DIR}/desktop/ui/MigrationReportUI.h
     ${MINEBACKUP_SRC_DIR}/desktop/ui/MinecraftSetupUI.h
     ${MINEBACKUP_SRC_DIR}/desktop/ui/SettingsAutoSave.h
     ${MINEBACKUP_SRC_DIR}/desktop/ui/SettingsUI.h

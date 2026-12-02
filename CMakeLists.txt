@@ -28,7 +28,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(MINEBACKUP_ENABLE_V15_MIGRATION "Build the MineBackup 1.15 compatibility adapter" ON)
 if(NOT MINEBACKUP_BUILD_GUI AND NOT MINEBACKUP_BUILD_CLI)
     message(FATAL_ERROR "At least one of MINEBACKUP_BUILD_GUI or MINEBACKUP_BUILD_CLI must be enabled.")
 endif()
@@ -61,11 +60,6 @@ endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MineBackupSources.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MineBackupGenerateArtifacts.cmake)
-
-if(MINEBACKUP_ENABLE_V15_MIGRATION AND MINEBACKUP_BUILD_GUI)
-    list(APPEND MINEBACKUP_APPLICATION_SOURCES
-        ${MINEBACKUP_V15_DATA_SOURCES} ${MINEBACKUP_V15_DESKTOP_SOURCES})
-endif()
 
 set(MINEBACKUP_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 minebackup_generate_artifacts(${MINEBACKUP_GENERATED_DIR} ${MINEBACKUP_SOURCE_DIR})
@@ -137,8 +131,6 @@ set(MINEBACKUP_TEST_INCLUDE_DIRS
     ${MINEBACKUP_IMGUI_DIR} ${MINEBACKUP_STB_DIR}
 )
 
-target_compile_definitions(minebackup_data_core PUBLIC MINEBACKUP_ENABLE_V15_MIGRATION=$<BOOL:${MINEBACKUP_ENABLE_V15_MIGRATION}>)
-target_compile_definitions(minebackup_runtime PUBLIC MINEBACKUP_ENABLE_V15_MIGRATION=$<BOOL:${MINEBACKUP_ENABLE_V15_MIGRATION}>)
 target_include_directories(minebackup_data_core PUBLIC
     ${MINEBACKUP_DATA_CORE_INCLUDE_DIRS} ${MINEBACKUP_JSON_DIR} ${MINEBACKUP_KNOTLINK_DIR}
     ${MINEBACKUP_GENERATED_DIR})
@@ -152,7 +144,6 @@ if(NOT WIN32)
     target_link_libraries(minebackup_data_core PUBLIC Iconv::Iconv)
 endif()
 if(MINEBACKUP_BUILD_GUI)
-    target_compile_definitions(minebackup_desktop PUBLIC MINEBACKUP_ENABLE_V15_MIGRATION=$<BOOL:${MINEBACKUP_ENABLE_V15_MIGRATION}>)
     target_include_directories(minebackup_desktop PUBLIC ${MINEBACKUP_DESKTOP_INCLUDE_DIRS}
         PRIVATE ${MINEBACKUP_SOURCE_DIR} ${MINEBACKUP_STB_DIR})
     target_link_libraries(minebackup_desktop PUBLIC
@@ -492,7 +483,7 @@ if(BUILD_TESTING)
         tests/LegacyIniConfigCodecTests.cpp
 		tests/OperationResultTests.cpp
         tests/PathIdentityTests.cpp
-        tests/StorageMigrationTests.cpp
+        tests/StorageTests.cpp
         tests/ProcessToolTests.cpp
         tests/ProcessLifecycleTests.cpp
         tests/ProfileConfigCatalogTests.cpp
@@ -656,6 +647,12 @@ if(BUILD_TESTING)
             target_compile_options(minebackup_ui_model_tests PRIVATE /utf-8 /FS)
         endif()
         add_test(NAME minebackup.ui_models COMMAND minebackup_ui_model_tests)
+        find_program(MINEBACKUP_TEST_RCLONE NAMES rclone)
+        if(MINEBACKUP_TEST_RCLONE)
+            add_test(NAME minebackup.cloud_data_formats
+                COMMAND minebackup_ui_model_tests "${MINEBACKUP_TEST_RCLONE}")
+            set_tests_properties(minebackup.cloud_data_formats PROPERTIES TIMEOUT 60)
+        endif()
 
         add_executable(minebackup_font_mapping_tests tests/FontMappingTest.cpp)
         target_link_libraries(minebackup_font_mapping_tests PRIVATE

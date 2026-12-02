@@ -91,9 +91,20 @@ void RunProfileConfigCatalogTests(
 		"Read-only catalog loading should ignore legacy special sections without writing JSON");
 
 	WriteText(config, StableProfile(false));
-	const auto legacy = ProfileConfigCatalogLoader::Load(config);
-	test.Expect(legacy.status == ProfileCatalogStatus::MigrationRequired,
-		"Profiles without stable identities should require GUI compatibility migration");
+	const auto missing = ProfileConfigCatalogLoader::Load(config);
+	test.Expect(missing.status == ProfileCatalogStatus::Invalid
+			&& any_of(missing.diagnostics.begin(), missing.diagnostics.end(), [](const auto& diagnostic) {
+				return diagnostic.eventId == "config.identity.missing";
+			}),
+		"Profiles require persisted stable identities");
+
+	WriteText(config, StableProfile() + "[Config2]\nConfigId=CONFIG-ID\n");
+	const auto duplicate = ProfileConfigCatalogLoader::Load(config);
+	test.Expect(duplicate.status == ProfileCatalogStatus::Invalid
+			&& any_of(duplicate.diagnostics.begin(), duplicate.diagnostics.end(), [](const auto& diagnostic) {
+				return diagnostic.eventId == "config.identity.duplicate";
+			}),
+		"ConfigIds that differ only by case must be rejected");
 
 	string invalidProfile = StableProfile();
 	invalidProfile.replace(invalidProfile.find("ZipLevel=5"), 10, "ZipLevel=not-a-number");

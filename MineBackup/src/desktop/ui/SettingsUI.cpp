@@ -1,6 +1,5 @@
 #include "SettingsUI.h"
 #include "SettingsUIPrivate.h"
-#include "MigrationReportUI.h"
 #include "SettingsAutoSave.h"
 #include "ThemePalette.h"
 
@@ -12,7 +11,6 @@ enum class SettingsCategory {
 	Application,
 	Appearance,
 	Integration,
-	Migration,
 	Jobs,
 	NormalOverview,
 	NormalWorlds,
@@ -31,7 +29,6 @@ constexpr CategoryItem kApplicationCategories[] = {
 	{SettingsCategory::Application, "SETTINGS_CATEGORY_APPLICATION"},
 	{SettingsCategory::Appearance, "SETTINGS_CATEGORY_APPEARANCE"},
 	{SettingsCategory::Integration, "SETTINGS_CATEGORY_INTEGRATION"},
-	{SettingsCategory::Migration, "SETTINGS_CATEGORY_MIGRATION"},
 	{SettingsCategory::Jobs, "SETTINGS_CATEGORY_SPECIAL_TASKS"}
 };
 constexpr CategoryItem kNormalCategories[] = {
@@ -267,9 +264,6 @@ void DrawSelectedContent(Config& normalConfig) {
 		ImGui::Spacing();
 		ImGui::SeparatorText(L("CAPABILITIES_HEADER"));
 		DrawDesktopCapabilitySummary();
-		break;
-	case SettingsCategory::Migration:
-		MigrationReportUI::DrawSettings();
 		break;
 	case SettingsCategory::Jobs:
 		DrawJobSettings();

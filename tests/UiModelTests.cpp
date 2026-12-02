@@ -1,7 +1,11 @@
 #include "BackupManager.h"
 #include "AppState.h"
+#include "AppPaths.h"
 #include "CloudHistoryAnalysis.h"
 #include "CloudSyncInternal.h"
+#include "FolderRewindHistoryStore.h"
+#include "FolderRewindMetadataStore.h"
+#include "HistoryManager.h"
 #include "GameSessionManager.h"
 #include "TaskCoordinator.h"
 #include <barrier>
@@ -67,6 +71,122 @@ namespace {
         { lock_guard lock(g_appState.cloudTask.mutex);
           Expect(!g_appState.cloudTask.busy && g_appState.cloudTask.lastMessage == L"download failed",
             "cloud operation completion clears busy without replacing failure by success"); }
+    }
+
+    void WriteCloudFixture(const filesystem::path& path, const string& content) {
+        filesystem::create_directories(path.parent_path());
+        ofstream(path, ios::binary | ios::trunc) << content;
+    }
+
+    string ReadCloudFixture(const filesystem::path& path) {
+        ifstream in(path, ios::binary);
+        return {istreambuf_iterator<char>(in), {}};
+    }
+
+    void TestCloudDataFormats(const filesystem::path& root, const filesystem::path& rclone) {
+        AppPaths appPaths;
+        appPaths.dataRoot = root / "data";
+        appPaths.runtimeRoot = root / "runtime";
+        appPaths.toolsRoot = root / "tools";
+        filesystem::create_directories(appPaths.runtimeRoot);
+        SetCurrentAppPaths(appPaths);
+
+        Config config;
+        config.configId = L"cloud-fixture";
+        config.name = "cloud-fixture";
+        config.saveRoot = (root / "saves").wstring();
+        config.backupPath = (root / "backups").wstring();
+        config.rcloneRemotePath = (root / "remote").generic_wstring();
+        config.rclonePath = rclone.wstring();
+        config.cloudRetryCount = 0;
+        config.worlds = {{L"world", L""}};
+        g_appState.configuration.Write().Configs() = {{1, config}};
+
+        HistoryEntry entry = Entry(L"world", L"smart.7z", L"2026-10-04T00:00:00");
+        entry.configId = config.configId;
+        entry.backupType = L"Smart";
+        entry.worldPath = (filesystem::path(config.saveRoot) / "world").wstring();
+        filesystem::create_directories(entry.worldPath);
+        const auto remoteHistory = filesystem::path(FolderRewindFormat::BuildGlobalHistoryRemotePath(config));
+        const auto modern = nlohmann::json::array({FolderRewindHistoryStore::SerializeHistoryItem(config, entry)});
+        const auto legacy = nlohmann::json::parse(R"({"configIndex":1,"worldName":"world","backupFile":"old.7z"})");
+        auto mixed = modern;
+        mixed.push_back(legacy);
+        Expect(GetHistoryRepository().ReplaceAll({{config.configId, {entry}}}, appPaths.HistoryFile(), {{1, config}}, true),
+            "cloud history fixture persists");
+        const auto historyBefore = ReadCloudFixture(appPaths.HistoryFile());
+        for (const auto& unsupported : {nlohmann::json::array({legacy}).dump(), mixed.dump()}) {
+            WriteCloudFixture(remoteHistory, unsupported);
+            Expect(!ExportHistoryToCloud(config, 1).success
+                && ReadCloudFixture(remoteHistory) == unsupported,
+                "export rejects old or mixed remote history without replacing it");
+            Expect(!ImportHistoryFromCloud(config, 1, false).success
+                && ReadCloudFixture(appPaths.HistoryFile()) == historyBefore,
+                "import rejects old or mixed remote history without replacing local history");
+        }
+
+        WriteCloudFixture(remoteHistory, modern.dump());
+        const auto legacyManifest = root / "remote" / config.name / "_minebackup" / "active-history.json";
+        WriteCloudFixture(legacyManifest, R"({"entries":[]})");
+        const auto activeManifest = filesystem::path(FolderRewindFormat::BuildActiveHistoryManifestRemotePath(config));
+        Expect(AnalyzeCloudHistory(config, 1).success && !filesystem::exists(activeManifest)
+            && ReadCloudFixture(legacyManifest) == R"({"entries":[]})",
+            "analysis accepts missing modern active history without converting the old manifest");
+
+        const auto paths = CloudSyncInternal::BuildHistoryPaths(config, entry);
+        WriteCloudFixture(filesystem::path(paths.archiveRemotePath), "archive payload");
+        WriteCloudFixture(filesystem::path(paths.metadataStateRemotePath),
+            R"({"version":2,"fileStates":{},"lastBackupFileName":"smart.7z"})");
+        FolderRewindFormat::MetadataState localState;
+        localState.lastBackupFileName = L"full.7z";
+        FolderRewindFormat::ChangeRecord record;
+        record.archiveFileName = entry.backupFile;
+        record.backupType = L"Smart";
+        record.createdAtUtc = L"local";
+        Expect(FolderRewindMetadataStore::SaveDetailed(paths.metadataDir, localState, record).IsDurable(),
+            "local metadata fixture persists");
+        const auto stateBefore = ReadCloudFixture(paths.metadataStateLocalPath);
+        const auto recordBefore = ReadCloudFixture(paths.metadataRecordLocalPath);
+        record.createdAtUtc = L"remote";
+        const auto remoteMetadata = filesystem::path(paths.metadataStateRemotePath).parent_path();
+        Expect(FolderRewindMetadataStore::SaveRecordDetailed(remoteMetadata, record).IsDurable(),
+            "remote modern record fixture persists");
+        Expect(!DownloadHistoryEntry(config, 1, entry).success
+            && ReadCloudFixture(paths.metadataStateLocalPath) == stateBefore
+            && ReadCloudFixture(paths.metadataRecordLocalPath) == recordBefore,
+            "invalid remote state never replaces a Smart backup's current metadata pair");
+
+        HistoryEntry full = entry;
+        full.backupType = L"Full";
+        full.backupFile = L"full.7z";
+        const auto fullPaths = CloudSyncInternal::BuildHistoryPaths(config, full);
+        WriteCloudFixture(filesystem::path(fullPaths.archiveRemotePath), "full archive payload");
+        const auto downloadedFull = DownloadHistoryEntry(config, 1, full);
+        Expect(downloadedFull.success && filesystem::exists(fullPaths.archiveLocalPath)
+            && ReadCloudFixture(paths.metadataStateLocalPath) == stateBefore,
+            "Full downloads still recover the standalone archive when metadata is invalid");
+
+        auto remoteState = localState;
+        remoteState.lastBackupFileName = entry.backupFile;
+        Expect(FolderRewindMetadataStore::SaveStateDetailed(remoteMetadata, remoteState).IsDurable(),
+            "remote modern state fixture persists");
+        const auto downloaded = DownloadHistoryEntry(config, 1, entry);
+        FolderRewindFormat::MetadataState loadedState;
+        FolderRewindFormat::ChangeRecord loadedRecord;
+        Expect(downloaded.success
+            && FolderRewindMetadataStore::LoadState(paths.metadataDir, loadedState)
+            && FolderRewindMetadataStore::LoadRecord(paths.metadataDir, entry.backupFile, loadedRecord)
+            && loadedState.lastBackupFileName == entry.backupFile && loadedRecord.createdAtUtc == L"remote",
+            "a modern Smart download commits validated metadata");
+
+        WriteCloudFixture(paths.metadataDir / "metadata.json", "old metadata");
+        WriteCloudFixture(paths.metadataDir / ".cloud-v15-migrated", "old marker");
+        Expect(UploadWorldBackupFolderToCloud(config, 1, entry.worldName).success
+            && filesystem::exists(activeManifest)
+            && !filesystem::exists(remoteMetadata / "metadata.json")
+            && !filesystem::exists(remoteMetadata / ".cloud-v15-migrated")
+            && AnalyzeCloudHistory(config, 1).success,
+            "bulk upload publishes current history and excludes legacy metadata artifacts");
     }
 
     void TestGameSessions(const filesystem::path& root) {
@@ -366,9 +486,14 @@ namespace {
 	}
 }
 
-int main() {
+int main(int argc, char* argv[]) {
 	const filesystem::path root = TemporaryRoot();
 	filesystem::create_directories(root);
+	if (argc == 2) {
+		TestCloudDataFormats(filesystem::canonical(root), filesystem::path(argv[1]));
+		filesystem::remove_all(root);
+		return failures == 0 ? 0 : 1;
+	}
 	Config restoreConfig;
 	restoreConfig.configId = L"legacy-restore-target";
 	restoreConfig.saveRoot = (root / "saves").wstring();

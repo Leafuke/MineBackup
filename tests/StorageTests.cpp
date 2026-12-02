@@ -5,10 +5,7 @@
 #include "FolderRewindFormat.h"
 #include "FolderRewindHistoryStore.h"
 #include "FolderRewindMetadataStore.h"
-#include "MigrationCoordinator.h"
 #include "SingleInstanceService.h"
-#include "LegacyLocationDiscovery.h"
-#include "LegacyLocationMigration.h"
 #include "Logging.h"
 #include "KnotLinkPackageManager.h"
 #include "ProcessRunner.h"
@@ -51,7 +48,7 @@
 extern char** environ;
 #endif
 
-#include "StorageMigrationTests.h"
+#include "StorageTests.h"
 
 namespace {
 
@@ -61,10 +58,10 @@ void TestFormat(TestContext& test) {
     const auto sanitized = FolderRewindFormat::SanitizePathSegment(L"../World");
     test.Expect(FolderRewindFormat::IsSafeSinglePathSegment(sanitized), "sanitized world name should be a safe segment");
     test.Expect(FolderRewindFormat::IsSmartBackupType(L"[Smart]-World.7z"), "smart archive should be recognized");
-    const auto generatedConfigId = FolderRewindFormat::EnsureConfigId(L"");
+    const auto generatedConfigId = FolderRewindFormat::GenerateGuidString();
     test.Expect(generatedConfigId.size() == 36 && generatedConfigId[8] == L'-' && generatedConfigId[13] == L'-'
         && generatedConfigId[18] == L'-' && generatedConfigId[23] == L'-',
-        "empty ConfigId should produce a canonical UUID on every platform");
+        "new identities should use a canonical UUID on every platform");
 }
 
 void TestUnicodeFilesystemPath(TestContext& test, const std::filesystem::path& root) {
@@ -393,47 +390,6 @@ void TestHistoryRoundTrip(TestContext& test, const std::filesystem::path& root) 
     }
 }
 
-void TestMigrationCoordinator(TestContext& test, const std::filesystem::path& root) {
-    MigrationCoordinator::MigrationPaths paths;
-    paths.configFile = root / "profile" / "config.ini";
-    paths.historyFile = root / "profile" / "history.json";
-    paths.reportFile = root / "profile" / "state" / "migration.json";
-    paths.snapshotRoot = root / "profile" / "snapshots";
-    MigrationCoordinator::ConfigurePaths(paths);
-
-    MigrationUnitResult first;
-    first.unitId = L"startup:test";
-    first.status = MigrationStatus::Failed;
-    first.message = L"first attempt";
-    first.snapshotPath = (paths.snapshotRoot / "transaction").wstring();
-    MigrationCoordinator::RecordUnit(first);
-
-    MigrationUnitResult retried = first;
-    retried.status = MigrationStatus::Succeeded;
-    retried.message = L"retry succeeded";
-    retried.snapshotPath.clear();
-    MigrationCoordinator::RecordUnit(retried);
-
-    const auto report = MigrationCoordinator::GetMigrationReport();
-    test.Expect(report.units.size() == 1, "recording the same migration unit should be idempotent");
-    if (report.units.size() == 1) {
-        test.Expect(report.units.front().status == MigrationStatus::Succeeded, "a retry should replace the unit status");
-        test.Expect(report.units.front().snapshotPath == first.snapshotPath, "a retry should retain the recovery snapshot");
-    }
-    test.Expect(report.status == MigrationStatus::Succeeded, "the report should recompute its aggregate status");
-    test.Expect(ReadFile(paths.reportFile).find("startup:test") != std::string::npos,
-        "the coordinator should persist its report through the atomic writer");
-
-    MigrationCoordinator::ConfigurePaths(paths);
-    const auto reloaded = MigrationCoordinator::GetMigrationReport();
-    test.Expect(reloaded.units.size() == 1 && reloaded.units.front().status == MigrationStatus::Succeeded,
-        "the coordinator should reload a valid persisted report idempotently");
-
-    MigrationCoordinator::SetHistoryPersistenceBlocked(true);
-    test.Expect(MigrationCoordinator::IsHistoryPersistenceBlocked(), "the coordinator should expose the history write gate");
-    MigrationCoordinator::SetHistoryPersistenceBlocked(false);
-}
-
 void TestLaunchOptionsAndAppPaths(TestContext& test, const std::filesystem::path& root) {
 	LaunchOptions options;
 	LaunchOptions rejected;
@@ -742,79 +698,15 @@ void TestSingleInstance(TestContext& test, const std::filesystem::path& root) {
     test.Expect(!cleanupError, "the single-instance test runtime should be removable");
 }
 
-void TestLegacyLocationDiscovery(TestContext& test, const std::filesystem::path& root) {
-    const auto targetConfig = root / "profile" / "config" / "config.ini";
-    const auto targetHistory = root / "profile" / "data" / "history.json";
-    const auto legacy = root / "legacy";
-    std::filesystem::create_directories(legacy);
-    std::ofstream(legacy / "config.ini") << "[General]\n";
-    std::ofstream(legacy / "history.json") << "[]\n";
-
-    auto result = DiscoverLegacyLocations(targetConfig, targetHistory, {
-        {legacy, LegacyLocationOrigin::ExecutableDirectory},
-        {legacy / ".", LegacyLocationOrigin::OriginalWorkingDirectory},
-        {targetConfig.parent_path(), LegacyLocationOrigin::KnownPlatformLocation}
-    });
-    test.Expect(!result.targetInitialized, "an empty 1.16 destination should be reported as uninitialized");
-    test.Expect(result.candidates.size() == 1 && result.candidates.front().origins.size() == 2,
-        "legacy source aliases should be normalized and deduplicated");
-    test.Expect(!result.candidates.front().configFile.empty() && !result.candidates.front().historyFile.empty(),
-        "a legacy candidate should report its available data units");
-
-    std::filesystem::create_directories(targetConfig.parent_path());
-    std::ofstream(targetConfig) << "[General]\n";
-    result = DiscoverLegacyLocations(targetConfig, targetHistory, {
-        {legacy, LegacyLocationOrigin::ExecutableDirectory},
-        {targetConfig.parent_path(), LegacyLocationOrigin::KnownPlatformLocation}
-    });
-    test.Expect(result.targetInitialized, "an existing target config should forbid automatic startup merging");
-    test.Expect(result.candidates.size() == 1, "the current target must not be rediscovered as a legacy source");
-}
-
-void TestLegacyLocationMigration(TestContext& test, const std::filesystem::path& root) {
-    const auto sourceRoot = root / "legacy-import";
-    const auto targetConfig = root / "imported-profile" / "config" / "config.ini";
-    const auto targetHistory = root / "imported-profile" / "data" / "history.json";
-    std::filesystem::create_directories(sourceRoot);
-    const std::string sourceConfig = "[General]\nLanguage=en_US\n";
-    const std::string sourceHistory = "[]\n";
-    std::ofstream(sourceRoot / "config.ini", std::ios::binary) << sourceConfig;
-    std::ofstream(sourceRoot / "history.json", std::ios::binary) << sourceHistory;
-    LegacyLocationCandidate source{sourceRoot, sourceRoot / "config.ini", sourceRoot / "history.json", {}};
-
-    auto result = ImportLegacyLocation(source, targetConfig, targetHistory);
-    test.Expect(result.success, "a selected legacy location should import transactionally into an empty profile");
-    test.Expect(ReadText(targetConfig) == sourceConfig && ReadText(targetHistory) == sourceHistory,
-        "startup location migration should preserve source bytes");
-    test.Expect(ReadText(source.configFile) == sourceConfig && ReadText(source.historyFile) == sourceHistory,
-        "startup location migration must not move, rename, or delete legacy files");
-    test.Expect(!ImportLegacyLocation(source, targetConfig, targetHistory).success,
-        "startup location migration should refuse to merge into an initialized target");
-
-    const auto invalidRoot = root / "invalid-legacy-import";
-    std::filesystem::create_directories(invalidRoot);
-    std::ofstream(invalidRoot / "config.ini") << "[General]\n";
-    std::ofstream(invalidRoot / "history.json") << "not-json";
-    const auto rejectedConfig = root / "rejected-profile" / "config" / "config.ini";
-    const auto rejectedHistory = root / "rejected-profile" / "data" / "history.json";
-    result = ImportLegacyLocation({invalidRoot, invalidRoot / "config.ini", invalidRoot / "history.json", {}},
-        rejectedConfig, rejectedHistory);
-    test.Expect(!result.success && !std::filesystem::exists(rejectedConfig) && !std::filesystem::exists(rejectedHistory),
-        "invalid legacy history should leave the destination untouched");
-}
-
 } // namespace
 
-void RunStorageMigrationTests(TestContext& test, const std::filesystem::path& root) {
+void RunStorageTests(TestContext& test, const std::filesystem::path& root) {
     TestFormat(test);
     TestUnicodeFilesystemPath(test, root);
     TestAtomicWriter(test, root);
     TestMetadataRoundTrip(test, root);
     TestHistoryRoundTrip(test, root);
-    TestMigrationCoordinator(test, root);
     TestLaunchOptionsAndAppPaths(test, root);
     TestLegacyServicePolicy(test);
     TestSingleInstance(test, root);
-    TestLegacyLocationDiscovery(test, root);
-    TestLegacyLocationMigration(test, root);
 }

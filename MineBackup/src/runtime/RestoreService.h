@@ -80,7 +80,7 @@ struct RestoreResult {
 
 struct RestoreServiceDependencies {
     bool coordinatePhysicalTargets = false;
-    // Attempt existing cloud/migration repair once, only after identity and storage checks.
+    // Attempt cloud repair once, only after identity and storage checks.
     std::function<void(const RestoreRequest&, std::stop_token)> repairArchiveChain;
     AppPaths paths;
     std::function<bool(const std::filesystem::path&)> isWorldOccupied;

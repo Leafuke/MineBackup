@@ -16,7 +16,6 @@
     <ProjectGuid>{e9f4f082-2812-4c6c-a65a-82bb9b613f49}</ProjectGuid>
     <RootNamespace>MineBackup</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
-	<MineBackupEnableV15Migration Condition="'$(MineBackupEnableV15Migration)'==''">1</MineBackupEnableV15Migration>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
@@ -54,12 +53,12 @@
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <AdditionalOptions>/utf-8 /FS /Zc:preprocessor %(AdditionalOptions)</AdditionalOptions>
-      <PreprocessorDefinitions>MINEBACKUP_ENABLE_V15_MIGRATION=$(MineBackupEnableV15Migration);IMGUI_DISABLE_OBSOLETE_FUNCTIONS;SPDLOG_COMPILED_LIB;SPDLOG_WCHAR_FILENAMES;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>IMGUI_DISABLE_OBSOLETE_FUNCTIONS;SPDLOG_COMPILED_LIB;SPDLOG_WCHAR_FILENAMES;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <DisableSpecificWarnings>4996;%(DisableSpecificWarnings)</DisableSpecificWarnings>
-      <AdditionalIncludeDirectories>$(MineBackupGlfwBuildDir)\_deps\glfw-src\include;$(ProjectDir)$(IntDir)generated;.\;.\src\cli;.\src\desktop\adapters;.\src\desktop\app;.\src\desktop\legacy;.\src\desktop\platform;.\src\desktop\ui;.\src\domain;.\src\infra;.\src\infra\config;.\src\infra\legacy;.\src\infra\platform;.\src\infra\storage;.\src\infra\text;.\src\runtime;.\third_party;.\third_party\imgui;.\third_party\json;.\third_party\stb;.\third_party\knotlink-sdk-cpp-2.0;.\third_party\spdlog\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MineBackupGlfwBuildDir)\_deps\glfw-src\include;$(ProjectDir)$(IntDir)generated;.\;.\src\cli;.\src\desktop\adapters;.\src\desktop\app;.\src\desktop\legacy;.\src\desktop\platform;.\src\desktop\ui;.\src\domain;.\src\infra;.\src\infra\config;.\src\infra\platform;.\src\infra\storage;.\src\infra\text;.\src\runtime;.\third_party;.\third_party\imgui;.\third_party\json;.\third_party\stb;.\third_party\knotlink-sdk-cpp-2.0;.\third_party\spdlog\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -79,10 +78,10 @@
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
       <AdditionalOptions>/utf-8 /FS /Zc:preprocessor %(AdditionalOptions)</AdditionalOptions>
-      <PreprocessorDefinitions>MINEBACKUP_ENABLE_V15_MIGRATION=$(MineBackupEnableV15Migration);IMGUI_DISABLE_OBSOLETE_FUNCTIONS;SPDLOG_COMPILED_LIB;SPDLOG_WCHAR_FILENAMES;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>IMGUI_DISABLE_OBSOLETE_FUNCTIONS;SPDLOG_COMPILED_LIB;SPDLOG_WCHAR_FILENAMES;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>$(MineBackupGlfwBuildDir)\_deps\glfw-src\include;$(ProjectDir)$(IntDir)generated;.\;.\src\cli;.\src\desktop\adapters;.\src\desktop\app;.\src\desktop\legacy;.\src\desktop\platform;.\src\desktop\ui;.\src\domain;.\src\infra;.\src\infra\config;.\src\infra\legacy;.\src\infra\platform;.\src\infra\storage;.\src\infra\text;.\src\runtime;.\third_party;.\third_party\imgui;.\third_party\json;.\third_party\stb;.\third_party\knotlink-sdk-cpp-2.0;.\third_party\spdlog\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MineBackupGlfwBuildDir)\_deps\glfw-src\include;$(ProjectDir)$(IntDir)generated;.\;.\src\cli;.\src\desktop\adapters;.\src\desktop\app;.\src\desktop\legacy;.\src\desktop\platform;.\src\desktop\ui;.\src\domain;.\src\infra;.\src\infra\config;.\src\infra\platform;.\src\infra\storage;.\src\infra\text;.\src\runtime;.\third_party;.\third_party\imgui;.\third_party\json;.\third_party\stb;.\third_party\knotlink-sdk-cpp-2.0;.\third_party\spdlog\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
       <DisableSpecificWarnings>4996;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
@@ -135,8 +134,6 @@
     <ClCompile Include="src\infra\storage\FolderRewindFormat.cpp" />
     <ClCompile Include="src\infra\storage\FolderRewindHistoryStore.cpp" />
     <ClCompile Include="src\infra\storage\FolderRewindMetadataStore.cpp" />
-	<ClCompile Include="src\infra\legacy\LegacyMineBackup15Reader.cpp" Condition="'$(MineBackupEnableV15Migration)'=='1'" />
-    <ClCompile Include="src\runtime\MigrationCoordinator.cpp" />
 	<ClCompile Include="src\domain\OperationResult.cpp" />
 	<ClCompile Include="src\runtime\HotRestoreCoordinator.cpp" />
 	<ClCompile Include="src\runtime\HmclDiscoveryProvider.cpp" />
@@ -166,7 +163,6 @@
 	<ClCompile Include="src\runtime\RuntimeCloudPostHook.cpp" />
 	<ClCompile Include="src\runtime\RuntimeFileLock.cpp" />
 	<ClCompile Include="src\runtime\RuntimeRetentionService.cpp" />
-	<ClCompile Include="src\desktop\legacy\V15MigrationAdapter.cpp" Condition="'$(MineBackupEnableV15Migration)'=='1'" />
     <ClCompile Include="src\desktop\adapters\GameSessionManager.cpp" />
     <ClCompile Include="src\desktop\adapters\HistoryManager.cpp" />
     <ClCompile Include="src\runtime\HistoryRepository.cpp" />
@@ -183,8 +179,6 @@
     <ClCompile Include="src\infra\DiagnosticLogExporter.cpp" />
     <ClCompile Include="src\infra\AppPaths.cpp" />
     <ClCompile Include="src\infra\SingleInstanceService.cpp" />
-    <ClCompile Include="src\infra\LegacyLocationDiscovery.cpp" />
-    <ClCompile Include="src\infra\LegacyLocationMigration.cpp" />
     <ClCompile Include="src\infra\config\LegacyIniConfigCodec.cpp" />
     <ClCompile Include="src\infra\KnownUserFolders.cpp" />
     <ClCompile Include="src\infra\Logging.cpp" />
@@ -220,7 +214,6 @@
     <ClCompile Include="src\desktop\ui\HistoryViewModel.cpp" />
     <ClCompile Include="src\desktop\ui\LogPanel.cpp" />
     <ClCompile Include="src\desktop\ui\MainUI.cpp" />
-    <ClCompile Include="src\desktop\ui\MigrationReportUI.cpp" />
     <ClCompile Include="src\desktop\ui\MinecraftSetupUI.cpp" />
     <ClCompile Include="src\desktop\ui\SettingsUIAppearance.cpp" />
     <ClCompile Include="src\desktop\ui\SettingsUIConfig.cpp" />
@@ -287,8 +280,6 @@
     <ClInclude Include="src\infra\storage\FolderRewindHistoryStore.h" />
     <ClInclude Include="src\infra\storage\FolderRewindMetadataStore.h" />
     <ClInclude Include="src\desktop\adapters\GameSessionManager.h" />
-	<ClInclude Include="src\infra\legacy\LegacyMineBackup15Reader.h" />
-	<ClInclude Include="src\runtime\MigrationCoordinator.h" />
 	<ClInclude Include="src\domain\OperationResult.h" />
 	<ClInclude Include="src\runtime\HotRestoreCoordinator.h" />
 	<ClInclude Include="src\runtime\HmclDiscoveryProvider.h" />
@@ -321,7 +312,6 @@
 	<ClInclude Include="src\runtime\RuntimeCloudPostHook.h" />
 	<ClInclude Include="src\runtime\RuntimeFileLock.h" />
 	<ClInclude Include="src\runtime\RuntimeRetentionService.h" />
-	<ClInclude Include="src\desktop\legacy\V15MigrationAdapter.h" />
     <ClInclude Include="src\desktop\adapters\HistoryManager.h" />
     <ClInclude Include="src\runtime\HistoryRepository.h" />
     <ClInclude Include="src\runtime\TaskCoordinator.h" />
@@ -337,8 +327,6 @@
     <ClInclude Include="src\infra\DiagnosticLogExporter.h" />
     <ClInclude Include="src\infra\AppPaths.h" />
     <ClInclude Include="src\infra\SingleInstanceService.h" />
-    <ClInclude Include="src\infra\LegacyLocationDiscovery.h" />
-    <ClInclude Include="src\infra\LegacyLocationMigration.h" />
     <ClInclude Include="src\infra\config\LegacyIniConfigCodec.h" />
     <ClInclude Include="src\infra\KnownUserFolders.h" />
     <ClInclude Include="src\infra\ProcessRunner.h" />
@@ -369,7 +357,6 @@
     <ClInclude Include="src\desktop\ui\HistoryViewModel.h" />
     <ClInclude Include="src\desktop\ui\LogPanel.h" />
     <ClInclude Include="src\desktop\ui\MainUiController.h" />
-    <ClInclude Include="src\desktop\ui\MigrationReportUI.h" />
     <ClInclude Include="src\desktop\ui\MinecraftSetupUI.h" />
     <ClInclude Include="src\desktop\ui\SettingsUI.h" />
     <ClInclude Include="src\desktop\ui\SettingsUIHotkeys.h" />

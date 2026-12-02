@@ -30,7 +30,6 @@ NormalConfigIndexAllocatorState SnapshotNormalConfigIndexAllocator();
 void RestoreNormalConfigIndexAllocator(NormalConfigIndexAllocatorState state);
 int AllocateNormalConfigIndex();
 void AssignFreshNormalConfigId(int configIndex);
-void EnsureConfigIds();
 std::vector<std::wstring> DefaultBackupBlacklist();
 std::vector<std::wstring> DefaultRestoreWhitelist();
 std::vector<std::wstring> BuildEffectiveRestoreWhitelist(const std::vector<std::wstring>& userWhitelist);

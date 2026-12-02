@@ -4,9 +4,6 @@
 
 #include "AtomicFileWriter.h"
 #include "FolderRewindFormat.h"
-#if MINEBACKUP_ENABLE_V15_MIGRATION
-#include "V15MigrationAdapter.h"
-#endif
 #include "i18n.h"
 #include "text_to_text.h"
 
@@ -160,46 +157,6 @@ PortableConfigTransferPreparation PreparePortableConfigImport(
 	operation.Finish(preparation.result);
 	return preparation;
 }
-
-#if MINEBACKUP_ENABLE_V15_MIGRATION
-PortableConfigTransferPreparation PrepareLegacyPortableConfigImport(
-	const Config& config,
-	const map<int, Config>& localConfigs) {
-	PortableConfigTransferPreparation preparation;
-	const int configIndex = ResolveConfigIndexForCloud(config);
-	unique_lock<mutex> lock(g_cloudMutex);
-	CloudOperationScope operation(configIndex, utf8_to_wstring(L("CLOUD_STATUS_DOWNLOADING_CONFIG")));
-	CloudCommandResult configError;
-	if (!EnsureCloudConfigured(config, configError)) {
-		preparation.result = configError;
-		operation.Finish(configError.message, false, false);
-		return preparation;
-	}
-	TemporaryCloudFile tempFile(L"MineBackup_legacy_remote_config", L".ini");
-	preparation.result = ExecuteCommandWithRetry(
-		config, configIndex,
-		BuildRcloneCopyToCommand(config,
-			FolderRewindFormat::AppendRemotePath(config.rcloneRemotePath, {L"config.ini"}), tempFile.path.wstring()),
-		"CLOUD_STATUS_DOWNLOADING_CONFIG", 50);
-	if (preparation.result.success) {
-		PortableConfigDocument filtered;
-		wstring filterError;
-		if (!V15MigrationAdapter::ImportLegacyRemoteIni(tempFile.path, filtered, filterError)) {
-			preparation.result.success = false;
-			preparation.result.detail = filterError;
-		}
-		else {
-			preparation.payload = filtered.Serialize();
-			preparation.preview = PortableConfigDocument::PreviewImport(localConfigs, filtered);
-		}
-	}
-	preparation.result.message = preparation.result.success
-		? L"Legacy remote config.ini import preview is ready."
-		: utf8_to_wstring(L("CLOUD_CONFIG_IMPORT_FAILED"));
-	operation.Finish(preparation.result);
-	return preparation;
-}
-#endif
 
 CloudCommandResult CommitPortableConfigUpload(
 	const Config& config,

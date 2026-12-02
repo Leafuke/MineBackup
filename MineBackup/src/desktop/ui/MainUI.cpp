@@ -22,8 +22,6 @@
 #include "BackupManager.h"
 #include "CloudSyncService.h"
 #include "CoreValidation.h"
-#include "MigrationCoordinator.h"
-#include "MigrationReportUI.h"
 #include "FileName.h"
 #include "GameSessionManager.h"
 #include "LogPanel.h"
@@ -255,12 +253,21 @@ if (ImGui::BeginMenuBar()) {
 		float importBtnW = CalcPairButtonWidth(L("BUTTON_CONFIRM"), L("BUTTON_CANCEL"));
 		if (ImGui::Button(L("BUTTON_CONFIRM"), ImVec2(importBtnW, 0))) {
 			LoadConfigs(NativeFs::path(pendingImportPath));
-			FinalizeUiScaleMigration(ImGui::GetMainViewport()->DpiScale);
-			ApplyTheme();
-			SaveConfigs(); // 保存到默认位置
-			MB_LOG_I18N_INFO(minebackup::logging::LogCategory::Application,
-				"application.config.imported", "LOG_CONFIG_IMPORTED",
-				wstring_to_utf8(pendingImportPath).c_str());
+			if (LastConfigLoadHasFatalDiagnostics()) {
+				MessageBoxWin("MineBackup", L("PROFILE_CONFIG_LOAD_FAILED"), 2);
+			}
+			else {
+				FinalizeUiScaleMigration(ImGui::GetMainViewport()->DpiScale);
+				ApplyTheme();
+				if (SaveConfigs()) {
+					MB_LOG_I18N_INFO(minebackup::logging::LogCategory::Application,
+						"application.config.imported", "LOG_CONFIG_IMPORTED",
+						wstring_to_utf8(pendingImportPath).c_str());
+				}
+				else {
+					MessageBoxWin("MineBackup", L("PROFILE_CONFIG_IMPORT_SAVE_FAILED"), 2);
+				}
+			}
 			showImportConfigConfirm = false;
 			ImGui::CloseCurrentPopup();
 		}
@@ -326,7 +333,7 @@ if (ImGui::BeginMenuBar()) {
             if(!historyPreview->error.empty())ImGui::TextWrapped("%s",historyPreview->error.c_str());
             for(size_t i=0;i<(min)(historyPreview->warnings.size(),size_t(8));++i)ImGui::TextWrapped("%s",historyPreview->warnings[i].c_str());
         }
-        ImGui::BeginDisabled(!historyPreview || !historyPreview->valid || MigrationCoordinator::IsHistoryPersistenceBlocked()
+        ImGui::BeginDisabled(!historyPreview || !historyPreview->valid
             || g_appState.profileRecoveryRequired.load());
         if(ImGui::Button(L("BUTTON_CONFIRM"))) {
             string error;

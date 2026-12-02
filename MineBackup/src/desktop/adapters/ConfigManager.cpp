@@ -11,7 +11,6 @@
 #include "ConfigFactory.h"
 #include "FolderRewindFormat.h"
 #include "JobDocument.h"
-#include "MigrationCoordinator.h"
 #include "Globals.h"
 #include "Logging.h"
 #include "LegacyIniConfigCodec.h"
@@ -25,7 +24,6 @@
 #include <stdexcept>
 #include <algorithm>
 #include <cmath>
-#include <set>
 #include <optional>
 #include <limits>
 using namespace std;
@@ -249,28 +247,47 @@ void AssignFreshNormalConfigId(int configIndex) {
     it->second.configId = FolderRewindFormat::GenerateGuidString();
 }
 
-void EnsureConfigIds() {
-    auto configAccess = g_appState.configuration.Write();
-	for (auto& kv : configAccess.Configs()) {
-		kv.second.configId = FolderRewindFormat::EnsureConfigId(kv.second.configId);
-	}
-}
-
-void LoadConfigs() {
-	LoadConfigs(GetAppPaths().ConfigFile());
-}
-
-void LoadConfigs(const NativeFs::path& filename) {
-    AppPaths transactionPaths = GetAppPaths();
-    transactionPaths.configRoot = NativeFs::absolute(filename).parent_path();
+static void LoadConfigsFile(const NativeFs::path& filename, bool startup) {
+    g_configLoadDiagnostics.clear();
     vector<Diagnostic> recoveryDiagnostics;
-    if (!ProfileTransaction::Recover(transactionPaths, recoveryDiagnostics)) {
-        g_configLoadDiagnostics.clear();
-        RecordConfigDiagnostic(LegacyIniConfigCodec::DiagnosticSeverity::Fatal, 0, L"General", L"transaction", "Configuration transaction recovery failed");
+    const bool profileReady = startup
+        ? ProfileTransaction::Recover(GetAppPaths(), recoveryDiagnostics)
+        : !g_appState.profileRecoveryRequired.load() && ProfileTransaction::Inspect(filename, recoveryDiagnostics);
+    if (!profileReady) {
+        RecordConfigDiagnostic(LegacyIniConfigCodec::DiagnosticSeverity::Fatal, 0,
+            L"General", L"transaction", "Configuration transaction recovery failed");
         return;
     }
 
-	map<int, Config> loadedConfigs;
+    error_code fileError;
+    const bool exists = NativeFs::exists(filename, fileError);
+    if (fileError || (exists && !NativeFs::is_regular_file(filename, fileError)) || (!exists && !startup)) {
+        RecordConfigDiagnostic(LegacyIniConfigCodec::DiagnosticSeverity::Fatal, 0,
+            L"General", L"file", "Cannot read the configuration file");
+        return;
+    }
+
+    string contents;
+    if (exists) {
+        NativeFs::ifstream input(filename, ios::binary);
+        try {
+            if (input) contents.assign(istreambuf_iterator<char>(input), {});
+        } catch (const ios_base::failure&) {
+            input.setstate(ios::badbit);
+        }
+        if (!input) {
+            RecordConfigDiagnostic(LegacyIniConfigCodec::DiagnosticSeverity::Fatal, 0,
+                L"General", L"file", "Cannot read the configuration file");
+            return;
+        }
+    }
+    auto decoded = ConfigIniCodec::Parse(contents);
+    for (const auto& diagnostic : decoded.diagnostics) {
+        RecordConfigDiagnostic(LegacyIniConfigCodec::DiagnosticSeverity::Fatal, 0, L"Config", L"", diagnostic.detail);
+    }
+    if (!decoded.valid) return;
+
+    map<int, Config> loadedConfigs = std::move(decoded.configs);
     JobDocument loadedJobs;
     int loadedSelected = SelectedConfigIndex();
     int loadedNext = 2;
@@ -282,10 +299,6 @@ void LoadConfigs(const NativeFs::path& filename) {
         nextConfigId = loadedNext;
         g_appState.profileRecoveryRequired.store(false);
     };
-	g_configLoadDiagnostics.clear();
-	loadedNext = 2;
-	loadedConfigs.clear();
-	loadedJobs = JobDocument{};
 	AppearanceState().theme = static_cast<int>(ThemeId::NordLight);
 	AppearanceState().lastValidTheme = static_cast<int>(ThemeId::NordLight);
 	AppearanceState().fontPath.clear();
@@ -303,22 +316,13 @@ void LoadConfigs(const NativeFs::path& filename) {
 	optional<wstring> configuredLogViewLevel;
 	optional<bool> legacyAutoLog;
 	bool configuredRestoreWhitelist = false;
-	NativeFs::ifstream in(filename, ios::binary);
-	if (!in.is_open()) {
+	if (!exists) {
 		EnsureDefaultRestoreWhitelist();
 		AppearanceState().fontPath = GetDefaultFontPath();
 		minebackup::logging::SetFileLevel(SettingsState().logFileLevel);
         publish();
 		return;
 	}
-    const string contents((istreambuf_iterator<char>(in)), {});
-    const auto decoded = ConfigIniCodec::Parse(contents);
-    loadedConfigs = decoded.configs;
-    for (const auto& diagnostic : decoded.diagnostics) {
-        RecordConfigDiagnostic(LegacyIniConfigCodec::DiagnosticSeverity::Fatal, 0, L"Config", L"", diagnostic.detail);
-    }
-    in.clear();
-    in.seekg(0);
 	optional<int> configuredGlobalTheme;
 	optional<int> configuredThemeFallback;
 	optional<int> configuredSystemThemeLight;
@@ -332,6 +336,7 @@ void LoadConfigs(const NativeFs::path& filename) {
 	// cur作为一个指针，指向 loadedConfigs 这个全局 map<int, Config> 中的元素 Config
 	Config* cur = nullptr;
 	size_t lineNumber = 0;
+	istringstream in(std::move(contents));
 
 	while (getline(in, line1)) {
 		++lineNumber;
@@ -611,7 +616,6 @@ void LoadConfigs(const NativeFs::path& filename) {
 	}
 	minebackup::logging::SetFileLevel(SettingsState().logFileLevel);
 	if (!configuredRestoreWhitelist) EnsureDefaultRestoreWhitelist();
-	set<wstring> usedConfigIds;
 	if (!loadedConfigs.empty()) {
 		const int maximumIndex = loadedConfigs.rbegin()->first;
 		if (loadedNext <= maximumIndex) {
@@ -629,31 +633,6 @@ void LoadConfigs(const NativeFs::path& filename) {
                     cfg.worlds.push_back({it->path().filename().wstring(), L""});
             }
         }
-
-		if (cfg.configId.empty()) {
-			cfg.configId = MigrationCoordinator::GenerateLegacyConfigId(cfg, kv.first);
-			cfg.legacyConfigIdGenerated = true;
-		}
-		else {
-			cfg.configId = FolderRewindFormat::EnsureConfigId(cfg.configId);
-		}
-
-		wstring identity = cfg.configId;
-		transform(identity.begin(), identity.end(), identity.begin(), ::towlower);
-		if (!usedConfigIds.insert(identity).second) {
-			do {
-				cfg.configId = FolderRewindFormat::GenerateGuidString();
-				identity = cfg.configId;
-				transform(identity.begin(), identity.end(), identity.begin(), ::towlower);
-			} while (!usedConfigIds.insert(identity).second);
-			cfg.legacyConfigIdGenerated = true;
-			MigrationUnitResult collision;
-			collision.unitId = L"startup:config-id-collision:" + to_wstring(kv.first);
-			collision.status = MigrationStatus::Succeeded;
-			collision.message = L"A duplicate ConfigId was replaced; the first configuration retained its identity.";
-			collision.migratedItems = 1;
-			MigrationCoordinator::RecordUnit(collision);
-		}
 	}
 
 	const auto jobs = JobStorage::Load(JobsPathForConfig(filename));
@@ -735,7 +714,15 @@ void LoadConfigs(const NativeFs::path& filename) {
 	AppearanceState().userScaleV2 = configuredUiScaleV2 || !configuredUiScaleFound;
 	AppearanceState().pendingScaleMigration = configuredUiScaleFound && !configuredUiScaleV2;
 	AppearanceState().userScale = (std::clamp)(AppearanceState().userScale, 0.75f, 2.5f);
-    publish();
+    if (!LastConfigLoadHasFatalDiagnostics()) publish();
+}
+
+void LoadConfigs() {
+    LoadConfigsFile(GetAppPaths().ConfigFile(), true);
+}
+
+void LoadConfigs(const NativeFs::path& filename) {
+    LoadConfigsFile(filename, false);
 }
 
 void FinalizeUiScaleMigration(float primaryDpiScale) {

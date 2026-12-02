@@ -12,9 +12,8 @@
 void AddHistoryEntry(int configIndex, const std::wstring& worldName, const std::wstring& backupFile, const std::wstring& backupType, const std::wstring& comment, const std::wstring& worldPath);
 void RemoveHistoryEntry(int configIndex, const std::wstring& backupFileToRemove);
 void RemoveHistoryEntry(int configIndex, const std::wstring& worldName, const std::wstring& backupFileToRemove);
-void LoadHistory();
+bool LoadHistory();
 bool ExportHistoryToFile(const std::wstring& destinationPath, int configIndex = -1);
-bool ImportHistoryFromFile(const std::wstring& sourcePath, int configIndex, bool mergeExisting);
 std::vector<HistoryEntry> GetHistoryEntriesForConfig(int configIndex);
 std::vector<HistoryEntry> GetHistoryEntriesForWorld(int configIndex, const std::wstring& worldName);
 HistoryRepository::EntriesView GetHistoryEntriesViewForConfig(int configIndex);

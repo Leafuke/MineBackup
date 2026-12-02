@@ -14,7 +14,6 @@
 #include "ConfigManager.h"
 #include "text_to_text.h"
 #include "HistoryManager.h"
-#include "MigrationCoordinator.h"
 #include "BackupManager.h"
 #include "CloudSyncService.h"
 #include "DesktopPlatform.h"
@@ -520,8 +519,8 @@ void ShowHistoryWindow(int requestedConfigIndex,
 			if (ImGui::Button(selectedEntry->isImportant
 				? L("HISTORY_UNMARK_IMPORTANT") : L("HISTORY_MARK_IMPORTANT"))) {
 				const bool important = !selectedEntry->isImportant;
-                if (g_appState.profileRecoveryRequired.load() || MigrationCoordinator::IsHistoryPersistenceBlocked()) {
-                    importanceError = "History migration must finish before importance can be saved.";
+                if (g_appState.profileRecoveryRequired.load()) {
+                    importanceError = L("PROFILE_RECOVERY_REQUIRED");
                 } else {
                     const auto result = GetHistoryRepository().SetImportance(config, *selectedEntry, important,
                         GetAppPaths().HistoryFile(), SnapshotConfigState().configs);

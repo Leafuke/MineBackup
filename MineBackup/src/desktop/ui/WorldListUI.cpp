@@ -21,8 +21,6 @@
 #include "BackupManager.h"
 #include "CloudSyncService.h"
 #include "CoreValidation.h"
-#include "MigrationCoordinator.h"
-#include "MigrationReportUI.h"
 #include "FileName.h"
 #include "GameSessionManager.h"
 #include "LogPanel.h"

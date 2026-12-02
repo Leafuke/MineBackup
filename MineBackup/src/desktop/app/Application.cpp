@@ -11,7 +11,6 @@
 #include "Broadcast.h"
 #include "Globals.h"
 #include "SettingsUI.h"
-#include "MigrationReportUI.h"
 #include "UIHelpers.h"
 #include "MainUI.h"
 #include "MainUiController.h"
@@ -52,16 +51,10 @@
 #include "CoreValidation.h"
 #include "FileName.h"
 #include "GameSessionManager.h"
-#include "MigrationCoordinator.h"
 #include "LogPanel.h"
 #include "SingleInstanceService.h"
-#include "LegacyLocationDiscovery.h"
-#include "LegacyLocationMigration.h"
 #include "Logging.h"
 #include "Sha256.h"
-#if MINEBACKUP_ENABLE_V15_MIGRATION
-#include "V15MigrationAdapter.h"
-#endif
 
 #include <cstdio>
 #include <algorithm>
@@ -184,8 +177,6 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 #ifdef _WIN32
 	HINSTANCE hInstance = reinterpret_cast<HINSTANCE>(entryContext.nativeInstance);
 #endif
-	const NativeFs::path originalWorkingDirectory = NativeFs::current_path();
-	(void)originalWorkingDirectory;
 	LaunchOptions launchOptions;
 	wstring launchError;
 	if (!ParseLaunchOptions(launchArguments, launchOptions, launchError)) {
@@ -299,69 +290,12 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 				"Recovery failed: %s", wstring_to_utf8(error).c_str());
 		}
 	}
-	vector<LegacyLocationProbe> locationProbes = {
-		{GetExecutablePath().parent_path(), LegacyLocationOrigin::ExecutableDirectory},
-		{originalWorkingDirectory, LegacyLocationOrigin::OriginalWorkingDirectory}
-	};
-#ifdef _WIN32
-
-	wchar_t localAppData[MAX_PATH] = {};
-	if (GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH) > 0) {
-		locationProbes.push_back({NativeFs::path(localAppData) / L"MineBackup", LegacyLocationOrigin::KnownPlatformLocation});
-	}
-#else
-	if (const char* home = getenv("HOME")) {
-		locationProbes.push_back({NativeFs::path(home) / ".minebackup", LegacyLocationOrigin::KnownPlatformLocation});
-#ifdef __APPLE__
-		locationProbes.push_back({NativeFs::path(home) / "Library" / "Application Support" / "MineBackup",
-			LegacyLocationOrigin::KnownPlatformLocation});
-
-#else
-		locationProbes.push_back({NativeFs::path(home) / ".config" / "MineBackup", LegacyLocationOrigin::KnownPlatformLocation});
-		locationProbes.push_back({NativeFs::path(home) / ".local" / "share" / "MineBackup", LegacyLocationOrigin::KnownPlatformLocation});
-#endif
-	}
-#endif
-	const auto locationDiscovery = DiscoverLegacyLocations(paths.ConfigFile(), paths.HistoryFile(), locationProbes);
-	optional<LegacyLocationCandidate> importedLegacyLocation;
-	if (!locationDiscovery.targetInitialized) {
-		for (const auto& candidate : locationDiscovery.candidates) {
-			if (candidate.configFile.empty()) continue;
-			const string source = wstring_to_utf8(candidate.root.wstring());
-			const string configRoot = wstring_to_utf8(paths.configRoot.wstring());
-			const string dataRoot = wstring_to_utf8(paths.dataRoot.wstring());
-			const string prompt = wstring_to_utf8(MineFormatMessage(
-				"LEGACY_LOCATION_PROMPT", source.c_str(), configRoot.c_str(), dataRoot.c_str()));
-			if (!ConfirmMessageBox(L("LEGACY_LOCATION_TITLE"), prompt)) continue;
-			const auto migration = ImportLegacyLocation(candidate, paths.ConfigFile(), paths.HistoryFile());
-			if (!migration.success) {
-				MessageBoxWin("MineBackup", wstring_to_utf8(migration.error), 2);
-				return 5;
-			}
-			importedLegacyLocation = candidate;
-			break;
-		}
-	}
-	MigrationCoordinator::ConfigurePaths({
-		paths.ConfigFile(),
-		paths.HistoryFile(),
-		paths.stateRoot / L"migration" / L"1.15-to-1.16.json",
-		paths.dataRoot / L"migration-snapshots" / L"1.15"
-	});
-	if (importedLegacyLocation) {
-		MigrationUnitResult locationUnit;
-		locationUnit.unitId = L"startup:legacy-location";
-		locationUnit.status = MigrationStatus::Succeeded;
-		locationUnit.message = L"Imported legacy data from " + importedLegacyLocation->root.wstring()
-			+ L". The source files were retained.";
-		locationUnit.migratedItems = importedLegacyLocation->historyFile.empty() ? 1 : 2;
-		MigrationCoordinator::RecordUnit(locationUnit);
-	}
-#if MINEBACKUP_ENABLE_V15_MIGRATION
-	V15MigrationAdapter::Install();
-#endif
 	LoadConfigs();
-    if (LastConfigLoadHasFatalDiagnostics()) return 1;
+    if (LastConfigLoadHasFatalDiagnostics()) {
+        MessageBoxWin("MineBackup", string(L("PROFILE_CONFIG_LOAD_FAILED"))
+            + "\n\n" + wstring_to_utf8(paths.ConfigFile().wstring()), 2);
+        return 1;
+    }
 	if (launchOptions.autostart && SettingsState().silentStartupToTray) {
 		launchSilentStartup = true;
 	}
@@ -374,9 +308,12 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 	struct LoggingShutdownGuard {
 		~LoggingShutdownGuard() { minebackup::logging::Shutdown(); }
 	} loggingShutdownGuard;
-	MigrationCoordinator::RunStartupMigration();
+    if (!LoadHistory()) {
+        MessageBoxWin("MineBackup", string(L("PROFILE_HISTORY_LOAD_FAILED"))
+            + "\n\n" + wstring_to_utf8(paths.HistoryFile().wstring()), 2);
+        return 1;
+    }
 	CheckForConfigConflicts();
-	LoadHistory();
 	if (!launchOptions.selectConfigId.empty()) {
 		const int index = FindConfigByStableId(
 			SnapshotConfigState().configs,
@@ -818,34 +755,11 @@ int RunApplication(const ApplicationEntryContext& entryContext)
             ImGui::End();
         }
 
-		const string migrationPopupTitle = string(L("MIGRATION_STARTUP_TITLE")) + "###MigrationSummary";
-        if (MigrationCoordinator::ShouldShowStartupSummary()) {
-            ImGui::OpenPopup(migrationPopupTitle.c_str());
-        }
-        ImGui::SetNextWindowViewport(ImGui::GetMainViewport()->ID);
-        if (ImGui::BeginPopupModal(migrationPopupTitle.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::PushTextWrapPos(
-                ImGui::GetCursorPosX() + GetUiMetrics().Em(30.0f));
-            ImGui::TextWrapped("%s", L("MIGRATION_SUMMARY"));
-			const auto migrationReport = MigrationCoordinator::GetMigrationReport();
-			for (const auto& unit : migrationReport.units) {
-				ImGui::BulletText("%s: %s", MigrationReportUI::UnitLabel(unit.unitId).c_str(),
-					MigrationReportUI::StatusLabel(unit.status));
-			}
-			ImGui::PopTextWrapPos();
-			if (ImGui::Button(L("BUTTON_OK"), ImVec2(CalcButtonWidth(L("BUTTON_OK")), 0))) {
-				MigrationCoordinator::DismissStartupSummary();
-				ImGui::CloseCurrentPopup();
-			}
-			ImGui::EndPopup();
-		}
-
 		const string knotLinkUpdatePopupTitle =
 			string(L("KNOTLINK_UPDATE_REMINDER_TITLE")) +
 			"###KnotLinkUpdateReminder";
 		if (showKnotLinkUpdateReminder &&
-			!knotLinkUpdateReminderOpened &&
-			!MigrationCoordinator::ShouldShowStartupSummary()) {
+			!knotLinkUpdateReminderOpened) {
 			ImGui::OpenPopup(knotLinkUpdatePopupTitle.c_str());
 			knotLinkUpdateReminderOpened = true;
 		}

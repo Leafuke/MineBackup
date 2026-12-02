@@ -77,7 +77,6 @@ struct ActiveHistoryManifest {
 };
 
 std::wstring GenerateGuidString();
-std::wstring EnsureConfigId(std::wstring currentValue);
 std::wstring MakeLocalTimestampString();
 std::wstring MakeLocalHistoryTimestampString();
 std::wstring HistoryTimestampToUtc(const std::wstring& timestamp);

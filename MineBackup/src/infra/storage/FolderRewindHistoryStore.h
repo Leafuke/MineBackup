@@ -17,7 +17,6 @@ using HistoryByConfigId = std::map<std::wstring, std::vector<HistoryEntry>>;
 
 nlohmann::json SerializeHistoryItem(const Config& config, const HistoryEntry& entry);
 bool TryParseHistoryItem(const nlohmann::json& item, HistoryEntry& outEntry, std::wstring& outConfigId);
-bool TryParseLegacyHistoryItem(const nlohmann::json& item, HistoryEntry& outEntry, int& outConfigIndex);
 int ResolveConfigIndexByConfigId(const std::map<int, Config>& configs, const std::wstring& configId, int fallbackConfigIndex = -1);
 bool LoadHistoryFile(const std::filesystem::path& path, const std::map<int, Config>& configs, std::map<int, std::vector<HistoryEntry>>& outHistory);
 bool SaveHistoryFile(const std::filesystem::path& path, const std::map<int, Config>& configs, const std::map<int, std::vector<HistoryEntry>>& history);

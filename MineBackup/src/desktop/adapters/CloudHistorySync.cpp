@@ -6,7 +6,6 @@
 #include "AppPaths.h"
 #include "FolderRewindFormat.h"
 #include "HistoryManager.h"
-#include "MigrationCoordinator.h"
 #include "TaskCoordinator.h"
 #include "i18n.h"
 #include "json.hpp"
@@ -167,15 +166,6 @@ CloudSyncResult SyncConfigFromCloud(const Config& config, int configIndex, Cloud
 CloudCommandResult UploadHistoryEntry(const Config& config, int configIndex, const HistoryEntry& entry) {
 	unique_lock<mutex> lock(g_cloudMutex);
 	CloudOperationScope operation(configIndex, utf8_to_wstring(L("CLOUD_STATUS_PREPARING")));
-	const MigrationUnitResult localMigration = MigrationCoordinator::EnsureWorldMigrated(config, configIndex, entry.worldName, entry.worldPath);
-	if (localMigration.status == MigrationStatus::Failed || localMigration.status == MigrationStatus::Degraded) {
-		CloudCommandResult blocked;
-		blocked.success = false;
-		blocked.message = L"Cloud upload requires complete local metadata migration: " + localMigration.message;
-		operation.Finish(blocked.message, false, false);
-
-		return blocked;
-	}
 	CloudCommandResult result = UploadHistoryEntryNoLock(config, configIndex, entry);
 	operation.Finish(result);
 	return result;
@@ -225,10 +215,14 @@ CloudCommandResult UploadWorldBackupFolderToCloud(const Config& config, int conf
 	wstring warningMessage;
 	const NativeFs::path metadataDir = storagePaths.metadataDir;
 	if (NativeFs::exists(metadataDir)) {
-		CloudCommandResult metadataResult = ExecuteCommandWithRetry(
+		auto command = BuildRcloneCopyCommand(config, metadataDir.wstring(),
+			FolderRewindFormat::AppendRemotePath(remoteWorldRoot, { FolderRewindFormat::kMetadataRootDirName }));
+		command.arguments.insert(command.arguments.end(),
+			{L"--include", L"/state.json", L"--include", L"/records/*.json"});
+		const auto metadataResult = ExecuteCommandWithRetry(
 			config,
 			configIndex,
-			BuildRcloneCopyCommand(config, metadataDir.wstring(), FolderRewindFormat::AppendRemotePath(remoteWorldRoot, { FolderRewindFormat::kMetadataRootDirName })),
+			command,
 			"CLOUD_STATUS_UPLOADING_METADATA",
 			70);
 		if (!metadataResult.success) {

@@ -17,7 +17,6 @@
 #include "HotRestoreCoordinator.h"
 #include "KnotLinkService.h"
 #include "Logging.h"
-#include "MigrationCoordinator.h"
 #include "DesktopPlatform.h"
 #include "RestoreService.h"
 #include "WorldIdentity.h"
@@ -60,8 +59,6 @@ RestoreServiceDependencies DesktopVerificationDependencies() {
         });
         if (request.config.cloudAutoDownloadBeforeRestore && index >= 0 && entry != entries->end())
             EnsureRestoreChainAvailable(request.config, index, *entry);
-        if (!token.stop_requested()) MigrationCoordinator::EnsureWorldMigrated(request.config, index,
-            request.world.relativePath, (NativeFs::path(request.config.saveRoot) / request.world.relativePath).wstring());
     };
     return dependencies;
 }

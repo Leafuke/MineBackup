@@ -15,7 +15,6 @@
 #include "Globals.h"
 #include "HistoryManager.h"
 #include "Logging.h"
-#include "MigrationCoordinator.h"
 #include "DesktopPlatform.h"
 #include "text_to_text.h"
 #include "i18n.h"
@@ -86,18 +85,6 @@ void DeleteBackupWithMode(
 		return;
 	}
 
-	const auto migration = MigrationCoordinator::EnsureWorldMigrated(
-		config,
-		configIndex,
-		entry.worldName,
-		entry.worldPath);
-	if (migration.status == MigrationStatus::Failed
-		|| migration.status == MigrationStatus::Degraded) {
-		BACKUP_ERROR(
-			"Local archive deletion is blocked until metadata migration succeeds: %s",
-			wstring_to_utf8(migration.message).c_str());
-		return;
-	}
 	if (mode == BackupDeleteMode::LocalArchiveOnly) {
 		if (DeleteLocalArchiveOnly(config, entry)) {
 			InvalidateBackupMetadata(config, entry.worldName, entry.backupFile);
@@ -142,15 +129,6 @@ void DoSafeDeleteBackupShared(
 	const Config& config,
 	const HistoryEntry& entry,
 	int configIndex) {
-	const auto migration = MigrationCoordinator::EnsureWorldMigrated(
-		config, configIndex, entry.worldName, entry.worldPath);
-	if (migration.status == MigrationStatus::Failed
-		|| migration.status == MigrationStatus::Degraded) {
-		BACKUP_WARNING(
-			"Safe retention requires complete metadata migration: %s",
-			wstring_to_utf8(migration.message).c_str());
-		return;
-	}
 	FolderRewindFormat::StoragePaths storage;
 	if (!FolderRewindFormat::TryResolveStoragePaths(
 			config.backupPath, entry.worldName, entry.worldPath, storage)) {

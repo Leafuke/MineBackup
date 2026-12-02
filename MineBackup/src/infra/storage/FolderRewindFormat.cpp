@@ -243,11 +243,6 @@ wstring GenerateGuidString() {
     return fallback.str();
 }
 
-wstring EnsureConfigId(wstring currentValue) {
-    currentValue = Trim(currentValue);
-    return currentValue.empty() ? GenerateGuidString() : currentValue;
-}
-
 wstring MakeLocalTimestampString() {
     time_t now = time(nullptr);
     tm localTime{};

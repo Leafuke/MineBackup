@@ -7,10 +7,10 @@
 #include "ConfigManager.h"
 #include "AppPaths.h"
 #include "HistoryManager.h"
+#include "BackupManagerInternal.h"
 #include "FolderRewindFormat.h"
 #include "FolderRewindHistoryStore.h"
 #include "FolderRewindMetadataStore.h"
-#include "MigrationCoordinator.h"
 #include "Logging.h"
 #include "TaskCoordinator.h"
 #include "ExternalToolManager.h"
@@ -31,28 +31,6 @@ using namespace std;
 
 namespace CloudSyncInternal {
 	mutex g_cloudMutex;
-
-	vector<HistoryEntry> LoadRemoteHistoryEntriesNoLock(const Config& config, int configIndex, CloudCommandResult& outResult);
-	bool BelongsToConfiguration(const Config& config, const HistoryEntry& entry);
-	bool TryResolveKnownConfigId(const HistoryEntry& entry, wstring& outConfigId);
-
-	bool IsLegacyHistoryJson(const nlohmann::json& root) {
-		if (!root.is_array()) return false;
-		return any_of(root.begin(), root.end(), [](const nlohmann::json& item) {
-			return item.is_object() && (item.contains("backupFile") || item.contains("configIndex"));
-		});
-	}
-
-	wstring NormalizeRemotePath(const wstring& value) {
-		wstring result = value;
-		for (wchar_t& ch : result) {
-			if (ch == L'\\') ch = L'/';
-		}
-		while (!result.empty() && result.back() == L'/') {
-			result.pop_back();
-		}
-		return result;
-	}
 
 	ExternalToolResolution ResolveRcloneExecutable(const Config& config) {
 		return ExternalToolManager::ResolveRclone(
@@ -228,45 +206,19 @@ namespace CloudSyncInternal {
 		return FolderRewindHistoryStore::SerializeHistoryItem(config, entry);
 	}
 
-	bool TryParseHistoryEntryFromCloudJson(const nlohmann::json& item, HistoryEntry& outEntry, wstring& outConfigId) {
-		outConfigId.clear();
-		if (FolderRewindHistoryStore::TryParseHistoryItem(item, outEntry, outConfigId)) {
-			return true;
-		}
-
-		int parsedConfigIndex = -1;
-		if (!FolderRewindHistoryStore::TryParseLegacyHistoryItem(item, outEntry, parsedConfigIndex)) {
-			return false;
-		}
-
-		if (parsedConfigIndex >= 0) {
-			auto configAccess = g_appState.configuration.Write();
-			auto it = configAccess.ReadConfigs().find(parsedConfigIndex);
-			if (it != configAccess.ReadConfigs().end()) {
-				outConfigId = it->second.configId;
-			}
-		}
-		if (outConfigId.empty()) {
-			TryResolveKnownConfigId(outEntry, outConfigId);
-		}
-		outEntry.configId = outConfigId;
-		return true;
-	}
-
 	bool TryParseCloudHistoryArray(const nlohmann::json& root, vector<HistoryEntry>& outEntries) {
-		outEntries.clear();
-		if (root.is_discarded() || !root.is_array()) {
-			return false;
-		}
+		if (!root.is_array()) return false;
+
+		vector<HistoryEntry> entries;
+		entries.reserve(root.size());
 		for (const auto& item : root) {
 			HistoryEntry entry;
-			wstring parsedConfigId;
-			if (TryParseHistoryEntryFromCloudJson(item, entry, parsedConfigId)) {
-				entry.configId = parsedConfigId;
-				outEntries.push_back(std::move(entry));
-			}
+			wstring configId;
+			if (!FolderRewindHistoryStore::TryParseHistoryItem(item, entry, configId)) return false;
+			entries.push_back(std::move(entry));
 		}
-		return root.empty() || !outEntries.empty();
+		outEntries = std::move(entries);
+		return true;
 	}
 
 	NativeFs::path BuildTempFilePath(const wchar_t* prefix, const wchar_t* extension) {
@@ -316,58 +268,13 @@ namespace CloudSyncInternal {
 		return root;
 	}
 
-	bool TryParseManifest(const nlohmann::json& root, CloudActiveHistoryManifest& manifest) {
-		return FolderRewindHistoryStore::TryParseActiveHistoryManifest(root, manifest);
-	}
-
 	bool ManifestContainsHistoryItem(const CloudActiveHistoryManifest& manifest, const HistoryEntry& entry) {
 		return FolderRewindHistoryStore::ManifestContainsHistoryItem(manifest, entry);
 	}
 
-	bool HasRemotePrefix(const wstring& value, const wstring& root) {
-		if (value.empty() || root.empty()) return false;
-		const wstring normalizedValue = NormalizeRemotePath(value);
-		const wstring normalizedRoot = NormalizeRemotePath(root);
-		return normalizedValue == normalizedRoot
-			|| normalizedValue.rfind(normalizedRoot + L"/", 0) == 0;
-	}
-
-	bool TryResolveKnownConfigId(const HistoryEntry& entry, wstring& outConfigId) {
-		auto configAccess = g_appState.configuration.Write();
-		const Config* matchedConfig = nullptr;
-		for (const auto& pair : configAccess.ReadConfigs()) {
-			if (!BelongsToConfiguration(pair.second, entry)) {
-				continue;
-			}
-			if (matchedConfig != nullptr) {
-				outConfigId.clear();
-				return false;
-			}
-			matchedConfig = &pair.second;
-		}
-		if (matchedConfig == nullptr || matchedConfig->configId.empty()) {
-			outConfigId.clear();
-			return false;
-		}
-		outConfigId = matchedConfig->configId;
-		return true;
-	}
-
 	bool BelongsToConfiguration(const Config& config, const HistoryEntry& entry) {
-		if (!entry.configId.empty() && !config.configId.empty()) {
-			return _wcsicmp(entry.configId.c_str(), config.configId.c_str()) == 0;
-		}
-
-		const wstring configRoot = FolderRewindFormat::BuildConfigCloudRoot(config);
-		if (HasRemotePrefix(entry.cloudArchiveRemotePath, configRoot)
-			|| HasRemotePrefix(entry.cloudMetadataRecordRemotePath, configRoot)
-			|| HasRemotePrefix(entry.cloudMetadataStateRemotePath, configRoot)) {
-			return true;
-		}
-		for (const auto& world : config.worlds) {
-			if (entry.worldName == world.first) return true;
-		}
-		return false;
+		return !config.configId.empty() && !entry.configId.empty()
+			&& _wcsicmp(entry.configId.c_str(), config.configId.c_str()) == 0;
 	}
 
 	CloudCommandResult UploadConfigurationHistorySnapshotNoLock(const Config& config, int configIndex) {
@@ -479,30 +386,6 @@ namespace CloudSyncInternal {
 		}
 
 		wstring warningMessage;
-		const NativeFs::path cloudMigrationMarker = paths.metadataDir / L".cloud-v15-migrated";
-		const bool needsLegacyMetadataSnapshot = NativeFs::exists(paths.metadataDir / L"metadata.json")
-			&& !NativeFs::exists(cloudMigrationMarker);
-		if (needsLegacyMetadataSnapshot) {
-			const wstring stamp = FolderRewindFormat::MakeLocalTimestampString();
-			const wstring snapshotRoot = FolderRewindFormat::AppendRemotePath(config.rcloneRemotePath,
-				{ L"_minebackup", L"migration-backups", L"1.15", stamp, utf8_to_wstring(config.name), entry.worldName });
-			// Missing remote metadata is normal for archives that were never uploaded by 1.15.
-			CloudCommandResult stateSnapshot = ExecuteCommandWithRetry(config, configIndex,
-				BuildRcloneCopyToCommand(config, paths.metadataStateRemotePath,
-					FolderRewindFormat::AppendRemotePath(snapshotRoot, { L"state.json" })), "CLOUD_STATUS_UPLOADING_METADATA", 52);
-			if (!stateSnapshot.success && !IsRemoteObjectMissing(stateSnapshot)) {
-				stateSnapshot.message = L"Remote metadata snapshot failed; converted metadata was not uploaded.";
-				return stateSnapshot;
-			}
-			CloudCommandResult recordSnapshot = ExecuteCommandWithRetry(config, configIndex,
-				BuildRcloneCopyToCommand(config, paths.metadataRecordRemotePath,
-					FolderRewindFormat::AppendRemotePath(snapshotRoot, { L"records", entry.backupFile + L".json" })), "CLOUD_STATUS_UPLOADING_METADATA", 54);
-			if (!recordSnapshot.success && !IsRemoteObjectMissing(recordSnapshot)) {
-				recordSnapshot.message = L"Remote metadata record snapshot failed; converted metadata was not uploaded.";
-				return recordSnapshot;
-			}
-		}
-		bool metadataUploadComplete = true;
 		if (NativeFs::exists(paths.metadataStateLocalPath)) {
 			CloudCommandResult metadataStateResult = ExecuteCommandWithRetry(
 				config,
@@ -512,7 +395,6 @@ namespace CloudSyncInternal {
 				60);
 			if (!metadataStateResult.success) {
 				warningMessage = utf8_to_wstring(L("CLOUD_METADATA_PARTIAL"));
-				metadataUploadComplete = false;
 			}
 		}
 
@@ -525,12 +407,7 @@ namespace CloudSyncInternal {
 				75);
 			if (!metadataRecordResult.success) {
 				warningMessage = utf8_to_wstring(L("CLOUD_METADATA_PARTIAL"));
-				metadataUploadComplete = false;
 			}
-		}
-		if (needsLegacyMetadataSnapshot && metadataUploadComplete) {
-			NativeFs::ofstream marker(cloudMigrationMarker, ios::binary | ios::trunc);
-			marker << "FolderRewind v3 metadata uploaded after 1.15 recovery snapshot.";
 		}
 
 		UpdateHistoryCloudState(
@@ -558,20 +435,86 @@ namespace CloudSyncInternal {
 		return result;
 	}
 
+	static CloudCommandResult DownloadHistoryMetadata(
+		const Config& config,
+		int configIndex,
+		const HistoryEntry& entry,
+		const HistoryCloudPaths& paths,
+		bool smart) {
+		const auto staging = GetAppPaths().runtimeRoot
+			/ (L"MineBackup_cloud_metadata_" + FolderRewindFormat::GenerateGuidString());
+		error_code error;
+		if (!NativeFs::create_directory(staging, error)) {
+			return MakeConfigErrorResult("CLOUD_METADATA_PARTIAL", staging.wstring());
+		}
+		BackupManagerInternal::ScopedRuntimeArtifact cleanup(staging);
+		const auto recordPath = FolderRewindMetadataStore::TryGetRecordPath(staging, entry.backupFile);
+		if (!recordPath || !NativeFs::create_directory(recordPath->parent_path(), error)) {
+			return MakeConfigErrorResult("CLOUD_METADATA_PARTIAL", staging.wstring());
+		}
+
+		auto stateResult = ExecuteCommandWithRetry(config, configIndex,
+			BuildRcloneCopyToCommand(config, paths.metadataStateRemotePath,
+				FolderRewindMetadataStore::GetStatePath(staging).wstring()),
+			"CLOUD_STATUS_DOWNLOADING_METADATA", 65);
+		auto recordResult = ExecuteCommandWithRetry(config, configIndex,
+			BuildRcloneCopyToCommand(config, paths.metadataRecordRemotePath, recordPath->wstring()),
+			"CLOUD_STATUS_DOWNLOADING_METADATA", 80);
+
+		FolderRewindFormat::MetadataState state;
+		if (!stateResult.success) {
+			stateResult.message = utf8_to_wstring(L("CLOUD_METADATA_PARTIAL"));
+		}
+		else if (!FolderRewindMetadataStore::LoadState(staging, state)) {
+			stateResult = MakeConfigErrorResult("CLOUD_METADATA_INVALID", paths.metadataStateRemotePath);
+		}
+		FolderRewindFormat::ChangeRecord record;
+		if (!recordResult.success) {
+			recordResult.message = utf8_to_wstring(L("CLOUD_METADATA_PARTIAL"));
+		}
+		else if (!FolderRewindMetadataStore::LoadRecord(staging, entry.backupFile, record)) {
+			recordResult = MakeConfigErrorResult("CLOUD_METADATA_INVALID", paths.metadataRecordRemotePath);
+		}
+
+		if (TaskCoordinator::CurrentStopToken().stop_requested()) {
+			return MakeConfigErrorResult("CLOUD_METADATA_PARTIAL");
+		}
+
+		if (stateResult.success && recordResult.success) {
+			const auto saved = FolderRewindMetadataStore::SaveDetailed(paths.metadataDir, state, record);
+			if (saved.IsDurable()) return recordResult;
+			return MakeConfigErrorResult("CLOUD_METADATA_PARTIAL", saved.error);
+		}
+		if (!smart) {
+			if (stateResult.success) {
+				const auto saved = FolderRewindMetadataStore::SaveStateDetailed(paths.metadataDir, state);
+				if (!saved.IsDurable()) return MakeConfigErrorResult("CLOUD_METADATA_PARTIAL", saved.error);
+			}
+			if (recordResult.success) {
+				const auto saved = FolderRewindMetadataStore::SaveRecordDetailed(paths.metadataDir, record);
+				if (!saved.IsDurable()) return MakeConfigErrorResult("CLOUD_METADATA_PARTIAL", saved.error);
+			}
+		}
+
+		return !stateResult.success ? std::move(stateResult) : std::move(recordResult);
+	}
+
 	CloudCommandResult DownloadHistoryEntryNoLock(const Config& config, int configIndex, const HistoryEntry& entry) {
 		CloudCommandResult configError;
 		if (!EnsureCloudConfigured(config, configError)) {
 			return configError;
 		}
 
-		HistoryCloudPaths paths = BuildHistoryPaths(config, entry);
+		if (!FolderRewindFormat::IsSafeSinglePathSegment(entry.backupFile)) {
+			return MakeConfigErrorResult("ERROR_INVALID_ARCHIVE_MSG", entry.backupFile);
+		}
+		const HistoryCloudPaths paths = BuildHistoryPaths(config, entry);
 		if (paths.archiveRemotePath.empty()) {
 			return MakeConfigErrorResult("CLOUD_NO_REMOTE_COPY");
 		}
 
 		error_code ec;
 		NativeFs::create_directories(paths.archiveLocalPath.parent_path(), ec);
-		NativeFs::create_directories(paths.metadataDir, ec);
 
 		CloudCommandResult result = ExecuteCommandWithRetry(
 			config,
@@ -584,54 +527,8 @@ namespace CloudSyncInternal {
 			return result;
 		}
 
-		wstring warningMessage;
-		CloudCommandResult metadataStateResult = ExecuteCommandWithRetry(
-			config,
-			configIndex,
-			BuildRcloneCopyToCommand(config, paths.metadataStateRemotePath, paths.metadataStateLocalPath.wstring()),
-
-			"CLOUD_STATUS_DOWNLOADING_METADATA",
-			65);
-		if (!metadataStateResult.success) {
-			warningMessage = utf8_to_wstring(L("CLOUD_METADATA_PARTIAL"));
-		}
-
-		CloudCommandResult metadataRecordResult = ExecuteCommandWithRetry(
-			config,
-			configIndex,
-			BuildRcloneCopyToCommand(config, paths.metadataRecordRemotePath, paths.metadataRecordLocalPath.wstring()),
-			"CLOUD_STATUS_DOWNLOADING_METADATA",
-			80);
-		if (!metadataRecordResult.success) {
-			warningMessage = utf8_to_wstring(L("CLOUD_METADATA_PARTIAL"));
-		}
-
-		// A 1.15 cloud state used the state.json destination but contained metadata v2 camelCase.
-		// Convert the downloaded small JSON files locally; the archive remains untouched.
-		bool downloadedLegacyState = false;
-        bool legacyMigrationFailed = false;
-		try {
-			NativeFs::ifstream stateIn(paths.metadataStateLocalPath, ios::binary);
-			nlohmann::json stateRoot = nlohmann::json::parse(stateIn, nullptr, false);
-			downloadedLegacyState = stateRoot.is_object() && stateRoot.contains("fileStates") && !stateRoot.contains("FileStates");
-		}
-		catch (...) {}
-		if (downloadedLegacyState) {
-			const NativeFs::path legacySummary = paths.metadataDir / L"metadata.json";
-			const NativeFs::path legacyRecord = paths.metadataDir / (entry.backupFile + L".json");
-			error_code migrateEc;
-			NativeFs::copy_file(paths.metadataStateLocalPath, legacySummary, NativeFs::copy_options::overwrite_existing, migrateEc);
-			migrateEc.clear();
-			if (NativeFs::exists(paths.metadataRecordLocalPath))
-				NativeFs::copy_file(paths.metadataRecordLocalPath, legacyRecord, NativeFs::copy_options::overwrite_existing, migrateEc);
-			NativeFs::remove(paths.metadataStateLocalPath, migrateEc);
-			NativeFs::remove(paths.metadataRecordLocalPath, migrateEc);
-			const MigrationUnitResult migrated = MigrationCoordinator::EnsureWorldMigrated(config, configIndex, entry.worldName, entry.worldPath);
-			if (migrated.status == MigrationStatus::Failed || migrated.status == MigrationStatus::Degraded) {
-                legacyMigrationFailed = true;
-                warningMessage = L"Downloaded legacy metadata could not be migrated completely: " + migrated.message;
-            }
-		}
+		const bool smart = IsIncrementalBackupType(entry.backupType) || IsIncrementalBackupType(entry.backupFile);
+		const auto metadataResult = DownloadHistoryMetadata(config, configIndex, entry, paths, smart);
 
 		UpdateHistoryCloudState(
 			configIndex,
@@ -643,196 +540,54 @@ namespace CloudSyncInternal {
 			paths.metadataRecordRemotePath,
 			paths.metadataStateRemotePath);
 
-        if (IsIncrementalBackupType(entry.backupType) || IsIncrementalBackupType(entry.backupFile)) {
-            if (!metadataStateResult.success || !metadataRecordResult.success || legacyMigrationFailed) {
-                auto failed = !metadataStateResult.success ? metadataStateResult : metadataRecordResult;
-                failed.success = false;
-                if (failed.exitCode == 0) failed.exitCode = -1;
-                failed.message = warningMessage;
-                return failed;
-            }
-        }
+		if (smart && !metadataResult.success) return metadataResult;
 
-		result.success = true;
-		result.exitCode = 0;
-		result.message = warningMessage.empty()
+		result.message = metadataResult.success
 			? MineFormatMessage("CLOUD_DOWNLOAD_SUCCEEDED", wstring_to_utf8(entry.backupFile).c_str())
-			: warningMessage;
+			: metadataResult.message;
+		if (!metadataResult.success) result.detail = metadataResult.detail;
 		return result;
 	}
 
 	vector<HistoryEntry> LoadRemoteHistoryEntriesNoLock(const Config& config, int configIndex, CloudCommandResult& outResult) {
-		vector<HistoryEntry> entries;
-		const MigrationUnitResult cloudGate = MigrationCoordinator::EnsureCloudMigrated(configIndex);
-		if (cloudGate.status == MigrationStatus::Failed) {
-			outResult.success = false;
-			outResult.message = cloudGate.message;
-			return entries;
-		}
-		const NativeFs::path tempPath = BuildTempFilePath(L"MineBackup_cloud_analysis", L".json");
-		const wstring remoteHistoryPath = FolderRewindFormat::BuildGlobalHistoryRemotePath(config);
-		outResult = ExecuteCommandWithRetry(
-			config,
-			configIndex,
-			BuildRcloneCopyToCommand(config, remoteHistoryPath, tempPath.wstring()),
-			"CLOUD_STATUS_ANALYZING",
-			20);
-		if (!outResult.success) {
-			error_code ec;
-			NativeFs::remove(tempPath, ec);
-			return entries;
-		}
+		const auto tempPath = BuildTempFilePath(L"MineBackup_cloud_analysis", L".json");
+		BackupManagerInternal::ScopedRuntimeArtifact cleanup(tempPath);
+		outResult = ExecuteCommandWithRetry(config, configIndex,
+			BuildRcloneCopyToCommand(config, FolderRewindFormat::BuildGlobalHistoryRemotePath(config), tempPath.wstring()),
+			"CLOUD_STATUS_ANALYZING", 20);
+		if (!outResult.success) return {};
 
+		vector<HistoryEntry> entries;
 		try {
 			NativeFs::ifstream in(tempPath, ios::binary);
-			nlohmann::json root = nlohmann::json::parse(in, nullptr, false);
-			if (!TryParseCloudHistoryArray(root, entries)) {
-				outResult.success = false;
-				outResult.message = utf8_to_wstring(L("CLOUD_HISTORY_IMPORT_FAILED"));
-			}
-			else if (IsLegacyHistoryJson(root)) {
-				const bool hasUnmapped = any_of(entries.begin(), entries.end(), [](const HistoryEntry& entry) { return entry.configId.empty(); });
-				if (hasUnmapped || entries.size() != root.size()) {
-					outResult.success = false;
-					outResult.message = L"Legacy cloud history contains entries that cannot be mapped safely; remote data was not changed.";
-					MigrationCoordinator::RecordCloudMigrationResult(configIndex, MigrationStatus::Failed, outResult.message);
-				}
-				else {
-					const wstring stamp = FolderRewindFormat::MakeLocalTimestampString();
-					const wstring backupRemote = FolderRewindFormat::AppendRemotePath(config.rcloneRemotePath,
-						{ L"_minebackup", L"migration-backups", L"1.15", stamp, L"history.json" });
-					CloudCommandResult snapshotResult = ExecuteCommandWithRetry(config, configIndex,
-						BuildRcloneCopyToCommand(config, remoteHistoryPath, backupRemote), "CLOUD_STATUS_ANALYZING", 24);
-					if (!snapshotResult.success) {
-						outResult = snapshotResult;
-						outResult.message = L"Could not create the remote 1.15 history snapshot; migration was aborted.";
-						MigrationCoordinator::RecordCloudMigrationResult(configIndex, MigrationStatus::Failed, outResult.message);
-					}
-					else {
-						nlohmann::json converted = nlohmann::json::array();
-						for (const auto& entry : entries) {
-							const Config* owner = nullptr;
-							for (const auto& [candidateIndex, candidate] : SnapshotConfigState().configs)
-								if (_wcsicmp(candidate.configId.c_str(), entry.configId.c_str()) == 0) { owner = &candidate; break; }
-							if (!owner) { outResult.success = false; break; }
-							converted.push_back(FolderRewindHistoryStore::SerializeHistoryItem(*owner, entry));
-						}
-						if (outResult.success) {
-							NativeFs::ofstream convertedOut(tempPath, ios::binary | ios::trunc);
-							convertedOut << converted.dump(2);
-							convertedOut.close();
-							outResult = ExecuteCommandWithRetry(config, configIndex,
-								BuildRcloneCopyToCommand(config, tempPath.wstring(), remoteHistoryPath), "CLOUD_STATUS_ANALYZING", 28);
-							if (outResult.success) MigrationCoordinator::RecordCloudMigrationResult(configIndex, MigrationStatus::Succeeded,
-								L"Legacy cloud history migrated; archive objects were left in place.", backupRemote);
-							else MigrationCoordinator::RecordCloudMigrationResult(configIndex, MigrationStatus::Failed,
-								L"Uploading converted cloud history failed; the recovery snapshot is intact.", backupRemote);
-						}
-					}
-				}
-			}
+			if (TryParseCloudHistoryArray(nlohmann::json::parse(in, nullptr, false), entries)) return entries;
 		}
-		catch (...) {
-			outResult.success = false;
-			outResult.message = utf8_to_wstring(L("CLOUD_HISTORY_IMPORT_FAILED"));
-		}
-
-		error_code ec;
-		NativeFs::remove(tempPath, ec);
-		return entries;
+		catch (...) {}
+		outResult = MakeConfigErrorResult("CLOUD_HISTORY_IMPORT_FAILED");
+		return {};
 	}
 
 	ActiveManifestLoadStatus TryLoadActiveManifestNoLock(const Config& config, int configIndex,
 		CloudActiveHistoryManifest& outManifest, CloudCommandResult& outResult) {
-		const NativeFs::path tempPath = BuildTempFilePath(L"MineBackup_cloud_active_history", L".json");
-		CloudCommandResult result = ExecuteCommandWithRetry(
-			config,
-			configIndex,
+		const auto tempPath = BuildTempFilePath(L"MineBackup_cloud_active_history", L".json");
+		BackupManagerInternal::ScopedRuntimeArtifact cleanup(tempPath);
+		outResult = ExecuteCommandWithRetry(config, configIndex,
 			BuildRcloneCopyToCommand(config, BuildActiveManifestRemotePath(config), tempPath.wstring()),
-			"CLOUD_STATUS_ANALYZING",
-			30);
-		if (!result.success) {
-			if (!IsRemoteObjectMissing(result)) {
-				outResult = result;
-				error_code ec; NativeFs::remove(tempPath, ec);
-				return ActiveManifestLoadStatus::Failed;
-			}
-			// 1.15 stored the manifest under _minebackup. Read and convert it lazily.
-			const wstring legacyRemote = FolderRewindFormat::AppendRemotePath(config.rcloneRemotePath,
-				{ utf8_to_wstring(config.name), L"_minebackup", L"active-history.json" });
-			result = ExecuteCommandWithRetry(config, configIndex,
-				BuildRcloneCopyToCommand(config, legacyRemote, tempPath.wstring()), "CLOUD_STATUS_ANALYZING", 30);
-			if (!result.success) {
-				outResult = result;
-				error_code ec; NativeFs::remove(tempPath, ec);
-				return IsRemoteObjectMissing(result) ? ActiveManifestLoadStatus::NotFound : ActiveManifestLoadStatus::Failed;
-			}
-			NativeFs::ifstream legacyIn(tempPath, ios::binary);
-			nlohmann::json legacy = nlohmann::json::parse(legacyIn, nullptr, false);
-			legacyIn.close();
-			if (!legacy.is_object() || !legacy.contains("entries") || !legacy["entries"].is_array()) {
-				outResult.success = false; outResult.message = L"Legacy active-history manifest is malformed.";
-				error_code ec; NativeFs::remove(tempPath, ec); return ActiveManifestLoadStatus::Failed;
-			}
-			CloudActiveHistoryManifest converted;
-			converted.configId = config.configId;
-			converted.configName = utf8_to_wstring(config.name);
-			converted.updatedAtUtc = legacy.value("updatedAtUtc", string{}).empty()
-				? FolderRewindFormat::MakeUtcTimestampString() : utf8_to_wstring(legacy.value("updatedAtUtc", string{}));
-			for (const auto& item : legacy["entries"]) {
-				if (!item.is_object()) continue;
-				CloudActiveHistoryEntry entry;
-				entry.folderPath = utf8_to_wstring(item.value("worldPath", string{}));
-				entry.folderName = utf8_to_wstring(item.value("worldName", string{}));
-				entry.fileName = utf8_to_wstring(item.value("backupFile", string{}));
-				entry.timestamp = utf8_to_wstring(item.value("timestamp", string{}));
-				if (!entry.folderName.empty() && !entry.fileName.empty()) converted.entries.push_back(std::move(entry));
-			}
-			const wstring stamp = FolderRewindFormat::MakeLocalTimestampString();
-			const wstring backupRemote = FolderRewindFormat::AppendRemotePath(config.rcloneRemotePath,
-				{ L"_minebackup", L"migration-backups", L"1.15", stamp, utf8_to_wstring(config.name), L"active-history.json" });
-			CloudCommandResult snapshot = ExecuteCommandWithRetry(config, configIndex,
-				BuildRcloneCopyToCommand(config, legacyRemote, backupRemote), "CLOUD_STATUS_ANALYZING", 31);
-			if (!snapshot.success) { outResult = snapshot; error_code ec; NativeFs::remove(tempPath, ec); return ActiveManifestLoadStatus::Failed; }
-			NativeFs::ofstream convertedOut(tempPath, ios::binary | ios::trunc);
-			convertedOut << SerializeManifest(converted).dump(2);
-			convertedOut.close();
-			CloudCommandResult upload = ExecuteCommandWithRetry(config, configIndex,
-				BuildRcloneCopyToCommand(config, tempPath.wstring(), BuildActiveManifestRemotePath(config)), "CLOUD_STATUS_ANALYZING", 32);
-			if (!upload.success) { outResult = upload; error_code ec; NativeFs::remove(tempPath, ec); return ActiveManifestLoadStatus::Failed; }
-			outManifest = std::move(converted);
-			outResult.success = true; outResult.exitCode = 0;
-			error_code ec; NativeFs::remove(tempPath, ec); return ActiveManifestLoadStatus::Loaded;
-
+			"CLOUD_STATUS_ANALYZING", 30);
+		if (!outResult.success) {
+			return IsRemoteObjectMissing(outResult) ? ActiveManifestLoadStatus::NotFound : ActiveManifestLoadStatus::Failed;
 		}
 
-		bool ok = false;
 		try {
 			NativeFs::ifstream in(tempPath, ios::binary);
-			nlohmann::json root = nlohmann::json::parse(in, nullptr, false);
-			if (!root.is_discarded()) {
-				ok = TryParseManifest(root, outManifest);
-				const bool looksLegacyManifest = root.is_object()
-					&& root.find("entries") != root.end()
-					&& root.find("Entries") == root.end();
-				if (looksLegacyManifest) {
-					ok = false;
-				}
+			if (FolderRewindHistoryStore::TryParseActiveHistoryManifest(
+					nlohmann::json::parse(in, nullptr, false), outManifest)) {
+				return ActiveManifestLoadStatus::Loaded;
 			}
 		}
-		catch (...) {
-			ok = false;
-		}
-
-		error_code ec;
-		NativeFs::remove(tempPath, ec);
-		if (!ok) {
-			outResult.success = false;
-			outResult.message = L"FolderRewind active-history manifest is malformed.";
-			return ActiveManifestLoadStatus::Failed;
-		}
-		outResult.success = true; outResult.exitCode = 0;
-		return ActiveManifestLoadStatus::Loaded;
+		catch (...) {}
+		outResult = MakeConfigErrorResult("CLOUD_ACTIVE_HISTORY_INVALID");
+		return ActiveManifestLoadStatus::Failed;
 	}
 
 	bool HasLocalBackupOrMetadataInternal(const Config& config, const HistoryEntry& entry) {

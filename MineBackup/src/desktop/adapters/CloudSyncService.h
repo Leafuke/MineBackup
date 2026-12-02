@@ -35,11 +35,6 @@ PortableConfigTransferPreparation PreparePortableConfigUpload(
 PortableConfigTransferPreparation PreparePortableConfigImport(
 	const Config& cloudConfig,
 	const std::map<int, Config>& localConfigs);
-#if MINEBACKUP_ENABLE_V15_MIGRATION
-PortableConfigTransferPreparation PrepareLegacyPortableConfigImport(
-	const Config& cloudConfig,
-	const std::map<int, Config>& localConfigs);
-#endif
 CloudCommandResult CommitPortableConfigUpload(
 	const Config& cloudConfig,
 	const std::string& payload);

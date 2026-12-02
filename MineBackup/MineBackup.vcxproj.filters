@@ -37,9 +37,6 @@
     <Filter Include="src\infra\config">
       <UniqueIdentifier>{3F156252-ABCE-528A-808B-64DED3F82B87}</UniqueIdentifier>
     </Filter>
-    <Filter Include="src\infra\legacy">
-      <UniqueIdentifier>{76906DCE-F4A3-52DB-9CD6-E36C84BB5A02}</UniqueIdentifier>
-    </Filter>
     <Filter Include="src\infra\platform">
       <UniqueIdentifier>{46226F04-37E6-50CA-A81C-F30C660933B3}</UniqueIdentifier>
     </Filter>
@@ -185,12 +182,6 @@
     <ClCompile Include="src\infra\storage\FolderRewindMetadataStore.cpp">
       <Filter>src\infra\storage</Filter>
     </ClCompile>
-    <ClCompile Include="src\infra\legacy\LegacyMineBackup15Reader.cpp">
-      <Filter>src\infra\legacy</Filter>
-    </ClCompile>
-    <ClCompile Include="src\runtime\MigrationCoordinator.cpp">
-      <Filter>src\runtime</Filter>
-    </ClCompile>
     <ClCompile Include="src\domain\OperationResult.cpp">
       <Filter>src\domain</Filter>
     </ClCompile>
@@ -278,9 +269,6 @@
     <ClCompile Include="src\runtime\RuntimeRetentionService.cpp">
       <Filter>src\runtime</Filter>
     </ClCompile>
-    <ClCompile Include="src\desktop\legacy\V15MigrationAdapter.cpp">
-      <Filter>src\desktop\legacy</Filter>
-    </ClCompile>
     <ClCompile Include="src\desktop\adapters\GameSessionManager.cpp">
       <Filter>src\desktop\adapters</Filter>
     </ClCompile>
@@ -324,12 +312,6 @@
       <Filter>src\infra</Filter>
     </ClCompile>
     <ClCompile Include="src\infra\SingleInstanceService.cpp">
-      <Filter>src\infra</Filter>
-    </ClCompile>
-    <ClCompile Include="src\infra\LegacyLocationDiscovery.cpp">
-      <Filter>src\infra</Filter>
-    </ClCompile>
-    <ClCompile Include="src\infra\LegacyLocationMigration.cpp">
       <Filter>src\infra</Filter>
     </ClCompile>
     <ClCompile Include="src\infra\config\LegacyIniConfigCodec.cpp">
@@ -414,9 +396,6 @@
       <Filter>src\desktop\ui</Filter>
     </ClCompile>
     <ClCompile Include="src\desktop\ui\MainUI.cpp">
-      <Filter>src\desktop\ui</Filter>
-    </ClCompile>
-    <ClCompile Include="src\desktop\ui\MigrationReportUI.cpp">
       <Filter>src\desktop\ui</Filter>
     </ClCompile>
     <ClCompile Include="src\desktop\ui\MinecraftSetupUI.cpp">
@@ -613,12 +592,6 @@
     <ClInclude Include="src\desktop\adapters\GameSessionManager.h">
       <Filter>src\desktop\adapters</Filter>
     </ClInclude>
-    <ClInclude Include="src\infra\legacy\LegacyMineBackup15Reader.h">
-      <Filter>src\infra\legacy</Filter>
-    </ClInclude>
-    <ClInclude Include="src\runtime\MigrationCoordinator.h">
-      <Filter>src\runtime</Filter>
-    </ClInclude>
     <ClInclude Include="src\domain\OperationResult.h">
       <Filter>src\domain</Filter>
     </ClInclude>
@@ -715,9 +688,6 @@
     <ClInclude Include="src\runtime\RuntimeRetentionService.h">
       <Filter>src\runtime</Filter>
     </ClInclude>
-    <ClInclude Include="src\desktop\legacy\V15MigrationAdapter.h">
-      <Filter>src\desktop\legacy</Filter>
-    </ClInclude>
     <ClInclude Include="src\desktop\adapters\HistoryManager.h">
       <Filter>src\desktop\adapters</Filter>
     </ClInclude>
@@ -755,12 +725,6 @@
       <Filter>src\infra</Filter>
     </ClInclude>
     <ClInclude Include="src\infra\SingleInstanceService.h">
-      <Filter>src\infra</Filter>
-    </ClInclude>
-    <ClInclude Include="src\infra\LegacyLocationDiscovery.h">
-      <Filter>src\infra</Filter>
-    </ClInclude>
-    <ClInclude Include="src\infra\LegacyLocationMigration.h">
       <Filter>src\infra</Filter>
     </ClInclude>
     <ClInclude Include="src\infra\config\LegacyIniConfigCodec.h">
@@ -851,9 +815,6 @@
       <Filter>src\desktop\ui</Filter>
     </ClInclude>
     <ClInclude Include="src\desktop\ui\MainUiController.h">
-      <Filter>src\desktop\ui</Filter>
-    </ClInclude>
-    <ClInclude Include="src\desktop\ui\MigrationReportUI.h">
       <Filter>src\desktop\ui</Filter>
     </ClInclude>
     <ClInclude Include="src\desktop\ui\MinecraftSetupUI.h">

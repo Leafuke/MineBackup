@@ -54,15 +54,10 @@ HistoryImportSource HistoryImportService::Read(const fs::path &path) {
     for (const auto &item : root) {
       HistoryEntry entry;
       wstring sourceId;
-      int legacy = -1;
       if (!FolderRewindHistoryStore::TryParseHistoryItem(item, entry,
-                                                         sourceId)) {
-        if (!FolderRewindHistoryStore::TryParseLegacyHistoryItem(item, entry,
-                                                                 legacy))
-          throw runtime_error("History contains an unrecognized record; no "
-                              "records were imported.");
-        sourceId = L"legacy-index:" + to_wstring(legacy);
-      }
+                                                        sourceId))
+        throw runtime_error("History contains a record without the FolderRewind "
+                            "history fields.");
       if (!FolderRewindFormat::IsSafeSinglePathSegment(entry.backupFile))
         throw runtime_error("History contains an unsafe archive filename.");
       const auto key = make_tuple(sourceId, entry.worldPath, entry.worldName);

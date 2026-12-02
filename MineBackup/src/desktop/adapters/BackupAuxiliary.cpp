@@ -3,7 +3,6 @@
 #include "BackupManager.h"
 #include "GameSessionManager.h"
 #include "HistoryManager.h"
-#include "MigrationCoordinator.h"
 #include "RuntimeRetentionService.h"
 #include "BackupManagerInternal.h"
 
@@ -259,7 +258,7 @@ void DoOthersBackup(const Config& config, NativeFs::path backupWhat, const wstri
         const auto configs = SnapshotConfigState().configs;
         if (none_of(configs.begin(), configs.end(), [&](const auto& pair) {
             return pair.second.configId == config.configId;
-        }) || MigrationCoordinator::IsHistoryPersistenceBlocked()) return false;
+        })) return false;
         const auto result = GetHistoryRepository().Mutate(config.configId, GetAppPaths().HistoryFile(), configs, true,
             [&](vector<HistoryEntry>& entries) {
                 if (any_of(entries.begin(), entries.end(), [&](const auto& old) {

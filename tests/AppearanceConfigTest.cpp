@@ -60,6 +60,7 @@ int main() {
 			<< "UIScale=1.5\n"
 			<< "[Config2]\n"
 			<< "Name=Active\n"
+			<< "ConfigId=appearance-fixture\n"
 			<< "SavePath=" << legacySaveRoot.string() << "\n"
 			<< "BackupPath=" << legacyBackupRoot.string() << "\n"
 			<< "KeepCount=0\n"
@@ -151,6 +152,20 @@ int main() {
 			&& g_appState.configuration.Write().Jobs().jobs[0].stages[0].steps[0].process.arguments.size() == 2
 			&& g_appState.configuration.Write().Jobs().jobs[0].stages[0].steps[0].process.arguments[1] == L"with spaces",
 		"GUI and CLI share the versioned Job document without shell argument loss");
+
+	const auto oldConfig = root / "missing-id.ini";
+	const std::string oldConfigBytes = "[General]\nTheme=ImGuiDark\n[Config2]\nConfigName=Old\n";
+	std::ofstream(oldConfig, std::ios::binary) << oldConfigBytes;
+	const auto beforeRejectedLoad = SnapshotConfigState();
+	const int themeBeforeRejectedLoad = AppearanceState().theme;
+	const auto savedBeforeRejectedLoad = ReadFile(roundTrip);
+	LoadConfigs(oldConfig);
+	Check(LastConfigLoadHasFatalDiagnostics()
+			&& ReadFile(oldConfig) == oldConfigBytes
+			&& ReadFile(roundTrip) == savedBeforeRejectedLoad
+			&& SnapshotConfigState().configs.at(2).configId == beforeRejectedLoad.configs.at(2).configId
+			&& AppearanceState().theme == themeBeforeRejectedLoad,
+		"desktop loading rejects a missing ConfigId before applying settings");
 
 	const std::filesystem::path malformed = root / "malformed.ini";
 	{
@@ -319,14 +334,14 @@ int main() {
     }
     for (const auto value : {"-1", "4", "1.5"}) {
         const auto invalidFile = root / "invalid-policy.ini";
-        { std::ofstream out(invalidFile); out << "[Config1]\nSmartBackup=" << value << "\n"; }
+        { std::ofstream out(invalidFile); out << "[Config1]\nConfigId=policy-fixture\nSmartBackup=" << value << "\n"; }
         LoadConfigs(invalidFile);
         Check(!GetLastConfigLoadDiagnostics().empty(), "invalid modes have explicit desktop diagnostics");
     }
 
     for (const auto value : {"-1", "100001", "1.5"}) {
         const auto invalidFile = root / "invalid-policy.ini";
-        { std::ofstream out(invalidFile); out << "[Config1]\nMaxSmartBackups=" << value << "\n"; }
+        { std::ofstream out(invalidFile); out << "[Config1]\nConfigId=policy-fixture\nMaxSmartBackups=" << value << "\n"; }
         LoadConfigs(invalidFile);
         Check(!GetLastConfigLoadDiagnostics().empty(), "invalid Smart counts have explicit desktop diagnostics");
     }

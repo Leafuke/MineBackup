@@ -157,6 +157,11 @@ int main() {
     const auto source = temp.path / "export.json",
                history = temp.path / "local" / "history.json";
     Write(source, json.dump());
+    const auto legacySource = temp.path / "old-history.json";
+    Write(legacySource, R"([{"configIndex":1,"worldName":"world","backupFile":"full.7z"}])");
+    const auto rejectedSource = HistoryImportService::Read(legacySource);
+    test.Expect(!rejectedSource.error.empty() && rejectedSource.groups.empty(),
+                "explicit history mapping rejects pre-FolderRewind records");
     auto parsed = HistoryImportService::Read(source);
     test.Expect(parsed.error.empty() && parsed.groups.size() == 1 &&
                     parsed.groups[0].sourceWorldPath == original.worldPath,

@@ -18,7 +18,6 @@ void MergeFields(Config& current, const Config& baseline, const Config& edited) 
     if (edited.backupBefore != baseline.backupBefore) current.backupBefore = edited.backupBefore;
     if (edited.theme != baseline.theme) current.theme = edited.theme;
     if (edited.name != baseline.name) current.name = edited.name;
-    if (edited.legacyConfigIdGenerated != baseline.legacyConfigIdGenerated) current.legacyConfigIdGenerated = edited.legacyConfigIdGenerated;
     if (edited.pendingLocalBinding != baseline.pendingLocalBinding) current.pendingLocalBinding = edited.pendingLocalBinding;
     if (edited.cpuThreads != baseline.cpuThreads) current.cpuThreads = edited.cpuThreads;
     if (edited.useLowPriority != baseline.useLowPriority) current.useLowPriority = edited.useLowPriority;

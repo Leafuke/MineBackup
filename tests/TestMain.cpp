@@ -14,7 +14,7 @@
 #include "PathIdentityTests.h"
 #include "RuntimeInfrastructureTests.h"
 #include "RestoreServiceTests.h"
-#include "StorageMigrationTests.h"
+#include "StorageTests.h"
 #include "TestSupport.h"
 #include "text_to_text.h"
 
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
     TestContext test;
     TemporaryDirectory temporary;
     const auto executable = std::filesystem::absolute(argv[0]);
-    RunStorageMigrationTests(test, temporary.path);
+    RunStorageTests(test, temporary.path);
     RunProcessToolTests(test, executable, temporary.path);
     RunBackupPipelineTests(test, temporary.path);
 	RunHistoryRepositoryTests(test, temporary.path);

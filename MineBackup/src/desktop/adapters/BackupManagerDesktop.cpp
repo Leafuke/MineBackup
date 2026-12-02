@@ -11,7 +11,6 @@
 #include "CloudSyncService.h"
 #include "HistoryManager.h"
 #include "KnotLinkService.h"
-#include "MigrationCoordinator.h"
 #include "DesktopPlatform.h"
 #include "RuntimeIntegration.h"
 #include "TaskCoordinator.h"
@@ -85,22 +84,13 @@ BackupResult RunDesktopBackup(
         dependencies.history = &GetHistoryRepository();
         dependencies.historyConfigs = SnapshotConfigState().configs;
         dependencies.canPersistHistory = [] {
-            return !g_appState.profileRecoveryRequired.load() &&
-                   !MigrationCoordinator::IsHistoryPersistenceBlocked();
+            return !g_appState.profileRecoveryRequired.load();
         };
-	dependencies.ensureMigration = [configIndex](const BackupRequest& value) {
-		return MigrationCoordinator::EnsureWorldMigrated(
-			value.config,
-			configIndex,
-			value.world.relativePath,
-			value.sourcePath.wstring());
-	};
 	dependencies.isFileLocked = [](const NativeFs::path& path) {
 		return IsFileLocked(path.wstring());
 	};
 	dependencies.hotBackup = make_shared<CallbackHotBackupBridge>(PrepareDesktopHotBackup);
 	dependencies.addHistory = [configIndex](const HistoryEntry& entry) {
-        if (entry.isImportant && MigrationCoordinator::IsHistoryPersistenceBlocked()) return false;
 		return UpsertHistoryEntry(configIndex, entry, false);
 	};
 	dependencies.removeHistory = [configIndex](

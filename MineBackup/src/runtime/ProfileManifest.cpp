@@ -340,7 +340,6 @@ Config MergeOwnedConfig(const Config& incoming, const Config* existing) {
 	merged.cloudRetryCount = incoming.cloudRetryCount;
 	merged.cloudSyncHistoryAfterUpload = incoming.cloudSyncHistoryAfterUpload;
 	merged.pendingLocalBinding = false;
-	merged.legacyConfigIdGenerated = false;
 	return merged;
 }
 

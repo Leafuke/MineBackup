@@ -97,6 +97,22 @@ if(NOT profile_config_after STREQUAL profile_config_before)
     message(FATAL_ERROR "read-only queries must not rewrite config.ini")
 endif()
 
+set(OLD_PROFILE "${TEST_ROOT}/cli-old-config-profile")
+file(MAKE_DIRECTORY "${OLD_PROFILE}/config")
+set(old_config "[Config1]\nConfigName=Old Profile\n")
+file(WRITE "${OLD_PROFILE}/config/config.ini" "${old_config}")
+execute_process(
+    COMMAND "${CLI}" --data-dir "${OLD_PROFILE}" --json --no-network config list
+    RESULT_VARIABLE old_profile_result
+    OUTPUT_VARIABLE old_profile_output)
+string(JSON old_profile_code ERROR_VARIABLE old_profile_json_error GET "${old_profile_output}" code)
+file(READ "${OLD_PROFILE}/config/config.ini" old_config_after)
+if(NOT old_profile_result EQUAL 5 OR old_profile_json_error
+        OR NOT old_profile_code STREQUAL "invalid_profile"
+        OR NOT old_config_after STREQUAL old_config)
+    message(FATAL_ERROR "CLI must reject a profile without ConfigIds and keep its configuration: ${old_profile_output}")
+endif()
+
 set(SCRIPT_PROFILE "${TEST_ROOT}/cli-doctor-script-profile")
 file(REMOVE_RECURSE "${SCRIPT_PROFILE}")
 file(MAKE_DIRECTORY "${SCRIPT_PROFILE}/config" "${SCRIPT_PROFILE}/server/world")

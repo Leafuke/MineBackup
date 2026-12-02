@@ -3,6 +3,8 @@
 #include "JobDocument.h"
 #include "LegacyIniConfigCodec.h"
 #include "text_to_text.h"
+#include <algorithm>
+#include <cwctype>
 #include <limits>
 #include <sstream>
 using namespace std;
@@ -152,7 +154,24 @@ DecodeResult Parse(const string& content) {
 		}
 	}
 
-    for (auto& [index, config] : result.configs) config.zipLevel = CompressionPolicy::NormalizeLevel(config.zipMethod, config.zipLevel);
+    set<wstring> configIds;
+    for (auto& [index, config] : result.configs) {
+        config.zipLevel = CompressionPolicy::NormalizeLevel(config.zipMethod, config.zipLevel);
+        if (config.configId.empty()) {
+            invalid = true;
+            AddDiagnostic(result, "config.identity.missing", DiagnosticSeverity::Error,
+                "Config" + to_string(index) + " has no ConfigId.");
+            continue;
+        }
+
+        wstring identity = config.configId;
+        transform(identity.begin(), identity.end(), identity.begin(), ::towlower);
+        if (!configIds.insert(identity).second) {
+            invalid = true;
+            AddDiagnostic(result, "config.identity.duplicate", DiagnosticSeverity::Error,
+                wstring_to_utf8(config.configId));
+        }
+    }
     result.valid = !invalid;
     return result;
 }

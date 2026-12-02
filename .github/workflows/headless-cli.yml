@@ -182,7 +182,6 @@ jobs:
           cmake -S . -B build/headless-windows -A x64 `
             -DMINEBACKUP_BUILD_GUI=OFF `
             -DMINEBACKUP_BUILD_CLI=ON `
-            -DMINEBACKUP_ENABLE_V15_MIGRATION=OFF `
             -DBUILD_TESTING=ON
           cmake --build build/headless-windows --config Release --parallel
 
