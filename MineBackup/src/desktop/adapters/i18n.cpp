@@ -1137,7 +1137,7 @@ std::unordered_map<std::string, std::unordered_map<std::string, Utf8Value>> g_La
 		{ "TASK_TRIGGER_LABEL", u8"触发方式:" },
 		// 1.16 只保留旧 Windows 服务的安全清理入口。
 		{ "SERVICE_MODE_TITLE", u8"旧 Windows 服务清理" },
-		{ "SERVICE_MODE_DESC", u8"Service Mode 已弃用，MineBackup 1.16 不再安装或启动服务。这里只能检查并清理由旧版本安装的服务。" },
+		{ "SERVICE_MODE_DESC", u8"可在此检查并移除旧版 MineBackup 安装的 Windows 服务。" },
 		{ "SERVICE_CONFIGURED_NAME", u8"旧配置中的服务名" },
 		{ "SERVICE_IMAGE_PATH", u8"已登记的 ImagePath" },
 		{ "SERVICE_STATUS_NOT_INSTALLED", u8"没有发现此名称的旧服务" },
@@ -2326,7 +2326,7 @@ std::unordered_map<std::string, std::unordered_map<std::string, Utf8Value>> g_La
 		{ "TASK_TRIGGER_LABEL", "Trigger Mode:" },
 		// 1.16 only retains a safe removal path for legacy Windows services.
 		{ "SERVICE_MODE_TITLE", "Legacy Windows Service Cleanup" },
-		{ "SERVICE_MODE_DESC", "Service Mode is deprecated. MineBackup 1.16 cannot install or start a service; this page can only inspect and remove a service installed by an older version." },
+		{ "SERVICE_MODE_DESC", "Use this page to inspect and remove a Windows service installed by an older version of MineBackup." },
 		{ "SERVICE_CONFIGURED_NAME", "Service name from the legacy configuration" },
 		{ "SERVICE_IMAGE_PATH", "Registered ImagePath" },
 		{ "SERVICE_STATUS_NOT_INSTALLED", "No legacy service with this name was found" },

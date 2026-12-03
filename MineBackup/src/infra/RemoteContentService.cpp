@@ -1,5 +1,6 @@
 #include "RemoteContentService.h"
 
+#include "MineBackupVersion.h"
 #include "NetworkService.h"
 #include "json.hpp"
 
@@ -167,7 +168,7 @@ UpdateCheckResult CheckMineBackupUpdate(
     UpdateCheckResult output;
     const auto response = FetchTextWithMirror(network,
         "https://api.github.com/repos/Leafuke/MineBackup/releases/latest",
-        "MineBackup Update Checker/1.16", stopToken);
+        "MineBackup Update Checker/" MINEBACKUP_VERSION_STRING, stopToken);
     if (response.status != NetworkStatus::Succeeded) {
         output.error = response.error;
         return output;
@@ -204,12 +205,12 @@ NoticeCheckResult CheckMineBackupNotice(
     NoticeCheckResult output;
     const string localizedUrl = "https://raw.githubusercontent.com/Leafuke/MineBackup/develop/notice_"
         + string(language == "zh_CN" ? "zh" : "en");
-    auto response = FetchTextWithMirror(network, localizedUrl, "MineBackup Notice Checker/1.16", stopToken);
+    auto response = FetchTextWithMirror(network, localizedUrl, "MineBackup Notice Checker/" MINEBACKUP_VERSION_STRING, stopToken);
     bool usedFallback = false;
     if (response.status != NetworkStatus::Succeeded) {
         response = FetchTextWithMirror(network,
             "https://raw.githubusercontent.com/Leafuke/MineBackup/develop/notice",
-            "MineBackup Notice Checker/1.16", stopToken);
+            "MineBackup Notice Checker/" MINEBACKUP_VERSION_STRING, stopToken);
         usedFallback = true;
     }
     if (response.status != NetworkStatus::Succeeded) {

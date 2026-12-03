@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "mineBackupVersion": "1.16.4",
+  "mineBackupVersion": "1.17.0",
   "dependencies": [
     {
       "name": "GLFW",

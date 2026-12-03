@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MineBackupVersion.h"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -28,7 +30,7 @@ enum class NetworkStatus {
 
 struct NetworkRequest {
     std::string url;
-    std::string userAgent = "MineBackup/1.16";
+    std::string userAgent = "MineBackup/" MINEBACKUP_VERSION_STRING;
     std::chrono::milliseconds connectTimeout{8000};
     std::chrono::milliseconds totalTimeout{30000};
     int maximumRedirects = 5;

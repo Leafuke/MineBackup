@@ -212,9 +212,9 @@ int RunApplication(const ApplicationEntryContext& entryContext)
 	}
 	if (launchOptions.legacyServiceMode) {
 		#ifdef _WIN32
-		OutputDebugStringW(L"MineBackup: --service is deprecated and disabled in 1.16.\n");
+		OutputDebugStringW(L"MineBackup: --service has been disabled since 1.16.\n");
 		#else
-		fputs("MineBackup: --service is deprecated and disabled in 1.16.\n", stderr);
+		fputs("MineBackup: --service has been disabled since 1.16.\n", stderr);
 		#endif
 		return 6;
 	}
