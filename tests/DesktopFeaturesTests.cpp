@@ -43,7 +43,8 @@ int main() {
       "manual enable creates a managed entry");
   auto content = Read(entry);
   test.Expect(
-      content.find("%%") != string::npos &&
+      content.find("Exec=/usr/bin/env -- \"") != string::npos &&
+          content.find("%%") != string::npos &&
           content.find("--autostart") != string::npos &&
           content.find("Hidden=false") != string::npos,
       "Exec uses literal field-code escaping and only the login marker");

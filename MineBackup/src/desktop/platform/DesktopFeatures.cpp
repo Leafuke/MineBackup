@@ -124,7 +124,9 @@ CapabilityStatus Update(const fs::path &entry, const fs::path &executable,
     const auto raw = wstring_to_utf8(executable.wstring());
     if (raw.find_first_of("\r\n=") == string::npos &&
         raw.find('\0') == string::npos) {
-      string quoted = "\"";
+      // GIO checks the executable before expanding literal percent escapes.
+      // Pass the real path as an argument to env so it is expanded first.
+      string quoted = raw.find('%') != string::npos ? "/usr/bin/env -- \"" : "\"";
       // Exec escaping followed by Desktop Entry string-value escaping.
       for (char ch : raw) {
         if (ch == '%')
