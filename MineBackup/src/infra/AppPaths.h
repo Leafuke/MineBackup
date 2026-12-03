@@ -37,6 +37,7 @@ bool ResolveAppPaths(
 	const AppPathRequest& request,
     const std::filesystem::path& executablePath,
     AppPaths& paths,
-    std::wstring& error);
+    std::wstring& error,
+    bool ensureDirectories = true);
 void SetCurrentAppPaths(AppPaths paths);
 const AppPaths& GetAppPaths();

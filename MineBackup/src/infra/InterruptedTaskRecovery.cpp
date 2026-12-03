@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "InterruptedTaskRecovery.h"
 
 #include "AtomicFileWriter.h"
@@ -29,38 +30,38 @@ bool HasRecoverablePrefix(const wstring& name) {
     return false;
 }
 
-bool IsLinkOrReparsePoint(const filesystem::path& path) {
+bool IsLinkOrReparsePoint(const NativeFs::path& path) {
     error_code error;
-    if (filesystem::is_symlink(filesystem::symlink_status(path, error))) return true;
+    if (NativeFs::is_symlink(NativeFs::symlink_status(path, error))) return true;
 #ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(path.c_str());
+    const DWORD attributes = GetFileAttributesW(NativePath::Io(path).c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 #else
     return false;
 #endif
 }
 
-bool HasLinkOrReparsePointInExistingPath(const filesystem::path& path) {
-    filesystem::path cursor;
-    for (const auto& component : filesystem::absolute(path)) {
+bool HasLinkOrReparsePointInExistingPath(const NativeFs::path& path) {
+    NativeFs::path cursor;
+    for (const auto& component : NativeFs::absolute(path)) {
         cursor /= component;
         error_code error;
-        if (filesystem::exists(cursor, error) && !error && IsLinkOrReparsePoint(cursor)) return true;
+        if (NativeFs::exists(cursor, error) && !error && IsLinkOrReparsePoint(cursor)) return true;
         if (error) return true;
     }
     return false;
 }
 
-bool TryCalculateBytes(const filesystem::path& path, uintmax_t& bytes) {
+bool TryCalculateBytes(const NativeFs::path& path, uintmax_t& bytes) {
     error_code error;
     bytes = 0;
-    if (filesystem::is_regular_file(path, error)) {
-        bytes = filesystem::file_size(path, error);
+    if (NativeFs::is_regular_file(path, error)) {
+        bytes = NativeFs::file_size(path, error);
         return !error;
     }
-    filesystem::recursive_directory_iterator iterator(
-        path, filesystem::directory_options::skip_permission_denied, error);
-    const filesystem::recursive_directory_iterator end;
+    NativeFs::recursive_directory_iterator iterator(
+        path, NativeFs::directory_options::skip_permission_denied, error);
+    const NativeFs::recursive_directory_iterator end;
     while (!error && iterator != end) {
         if (IsLinkOrReparsePoint(iterator->path())) {
             return false;
@@ -76,18 +77,18 @@ bool TryCalculateBytes(const filesystem::path& path, uintmax_t& bytes) {
 } // namespace
 
 InterruptedTaskRecoveryReport RecoverInterruptedTaskArtifacts(
-    const filesystem::path& runtimeRoot, const filesystem::path& requestedReportPath) {
+    const NativeFs::path& runtimeRoot, const NativeFs::path& requestedReportPath) {
     InterruptedTaskRecoveryReport report;
     error_code error;
-    if (!filesystem::is_directory(runtimeRoot, error) || error) return report;
+    if (!NativeFs::is_directory(runtimeRoot, error) || error) return report;
     if (HasLinkOrReparsePointInExistingPath(runtimeRoot)) {
         report.errors.push_back(L"Refused to recover interrupted tasks through a linked runtime path.");
         return report;
     }
 
-    vector<filesystem::path> candidates;
-    filesystem::directory_iterator iterator(runtimeRoot, filesystem::directory_options::skip_permission_denied, error);
-    const filesystem::directory_iterator end;
+    vector<NativeFs::path> candidates;
+    NativeFs::directory_iterator iterator(runtimeRoot, NativeFs::directory_options::skip_permission_denied, error);
+    const NativeFs::directory_iterator end;
     while (!error && iterator != end) {
         const auto path = iterator->path();
         if (HasRecoverablePrefix(path.filename().wstring())) candidates.push_back(path);
@@ -106,7 +107,7 @@ InterruptedTaskRecoveryReport RecoverInterruptedTaskArtifacts(
             }
             else {
                 error_code removeError;
-                filesystem::remove_all(path, removeError);
+                NativeFs::remove_all(path, removeError);
                 if (removeError) {
                     report.errors.push_back(L"Could not remove interrupted-task artifact: " + path.wstring());
                 }

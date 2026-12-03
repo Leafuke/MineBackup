@@ -14,7 +14,7 @@
 #include "PathIdentityTests.h"
 #include "RuntimeInfrastructureTests.h"
 #include "RestoreServiceTests.h"
-#include "StorageMigrationTests.h"
+#include "StorageTests.h"
 #include "TestSupport.h"
 #include "text_to_text.h"
 
@@ -41,9 +41,9 @@ extern char** environ;
 int main(int argc, char** argv) {
     if (const auto lifecycle = RunProcessLifecycleMode(argc, argv)) return *lifecycle;
     if (argc >= 2 && std::string(argv[1]) == "version") {
-        const auto executable = std::filesystem::absolute(argv[0]).wstring();
-        const bool managed = executable.find(ExternalToolManager::RcloneVersion) != std::wstring::npos;
-        std::cout << (managed ? "rclone v1.74.4\n" : "rclone v9.9.9\n");
+        const auto versionDirectory = std::filesystem::absolute(argv[0]).parent_path().filename().wstring();
+        const bool managed = versionDirectory == ExternalToolManager::RcloneVersion || versionDirectory == L"1.74.4";
+        std::cout << "rclone v" << (managed ? wstring_to_utf8(versionDirectory) : "9.9.9") << '\n';
         return 0;
     }
     if (argc >= 2 && std::string(argv[1]) == "--process-helper-echo") {
@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
     TestContext test;
     TemporaryDirectory temporary;
     const auto executable = std::filesystem::absolute(argv[0]);
-    RunStorageMigrationTests(test, temporary.path);
+    RunStorageTests(test, temporary.path);
     RunProcessToolTests(test, executable, temporary.path);
     RunBackupPipelineTests(test, temporary.path);
 	RunHistoryRepositoryTests(test, temporary.path);

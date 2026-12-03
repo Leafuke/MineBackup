@@ -1,12 +1,14 @@
 #include "BackupServiceTests.h"
 
 #include "BackupService.h"
+#include "BackupSelection.h"
 #include "ChainSafeRetention.h"
 #include "ExternalToolManager.h"
 #include "FolderRewindFormat.h"
 #include "FolderRewindHistoryStore.h"
 #include "FolderRewindMetadataStore.h"
 #include "RuntimeIntegration.h"
+#include "RestoreService.h"
 #include "RuntimeCloudPostHook.h"
 #include "RuntimeRetentionService.h"
 #include "text_to_text.h"
@@ -45,28 +47,59 @@ string ReadFixture(const filesystem::path& path) {
 	return string((istreambuf_iterator<char>(input)), istreambuf_iterator<char>());
 }
 
+string FileListingEntry(const string& path, uintmax_t size) {
+	return "Path = " + path + "\nFolder = -\nSize = " + to_string(size) + "\n\n";
+}
+
 ArchiveRunner MakeFakeArchiveRunner(
 	const shared_ptr<int>& processCount,
 	stop_token stopToken,
 	size_t archiveSize = 128 * 1024,
 	bool createArchive = true,
-	function<void(const ProcessSpec&)> inspect = {}) {
+	function<void(const ProcessSpec&)> inspect = {},
+	function<void(ProcessResult&)> inspectListing = {}) {
 	ExternalToolResolution resolution;
 	resolution.available = true;
 	resolution.executable = filesystem::path(L"fake-7zz");
 	resolution.source = ExternalToolSource::Managed;
+	auto listing = make_shared<string>();
 	return ArchiveRunner(
 		std::move(resolution),
 		stopToken,
-		[processCount, archiveSize, createArchive, inspect](const ProcessSpec& spec, stop_token token) {
+		[processCount, archiveSize, createArchive, inspect, inspectListing, listing](const ProcessSpec& spec, stop_token token) {
 			ProcessResult result;
 			if (token.stop_requested()) {
 				result.status = ProcessStatus::Cancelled;
 				return result;
 			}
+			result.status = ProcessStatus::Succeeded;
+			result.exitCode = 0;
+			if (spec.arguments.front() == L"t") return result;
+			if (spec.arguments.front() == L"l") {
+				result.standardOutput = *listing;
+				if (inspectListing) inspectListing(result);
+				return result;
+			}
 			++*processCount;
 			if (inspect) inspect(spec);
 			if (createArchive) {
+				*listing = "----------\n";
+				for (const auto& argument : spec.arguments) {
+					if (!argument.starts_with(L"@")) continue;
+					istringstream input(ReadFixture(filesystem::path(argument.substr(1))));
+					string line;
+					while (getline(input, line)) {
+						const auto relative = filesystem::path(utf8_to_wstring(line));
+						*listing += FileListingEntry(wstring_to_utf8(relative.generic_wstring()),
+							filesystem::file_size(spec.workingDirectory / relative));
+					}
+				}
+				if (spec.arguments.back() == L"*") {
+					const auto markerPath = filesystem::path(FolderRewindFormat::kInternalRestoreMarkerDirectoryName)
+						/ FolderRewindFormat::kInternalRestoreMarkerFileName;
+					*listing += FileListingEntry(wstring_to_utf8(markerPath.generic_wstring()),
+						filesystem::file_size(spec.workingDirectory / markerPath));
+				}
 				for (const auto& argument : spec.arguments) {
 					const filesystem::path candidate(argument);
 					if (candidate.extension() != L".7z") continue;
@@ -76,14 +109,12 @@ ArchiveRunner MakeFakeArchiveRunner(
 					break;
 				}
 			}
-			result.status = ProcessStatus::Succeeded;
-			result.exitCode = 0;
 			return result;
 		});
 }
 
 void RunScanReuseContracts(TestContext& test, const filesystem::path& temporaryRoot) {
-	for (const string mode : {"full", "forced-full", "smart", "excluded-only"}) {
+	for (const string mode : {"full", "forced-full", "smart", "excluded-only", "overwrite"}) {
 		const auto root = temporaryRoot / ("scan-reuse-" + mode);
 		const auto world = root / "saves" / "world";
 		WriteFixture(world / "level.dat", "original-level");
@@ -149,7 +180,7 @@ void RunScanReuseContracts(TestContext& test, const filesystem::path& temporaryR
 		test.Expect(set<wstring>(submittedLists.front().begin(), submittedLists.front().end()) == original,
 			"baseline Full must exclude user blacklists and both root and nested lock files");
 
-		config.backupMode = mode == "full" ? 1 : 2;
+		config.backupMode = mode == "overwrite" ? 3 : mode == "full" ? 1 : 2;
 		request.comment = utf8_to_wstring(mode); // Distinct archive names even within one clock second.
 		WriteFixture(world / "cache" / "temp.bin", "changed-excluded-cache");
 		WriteFixture(world / "session.lock", "changed-session-lock");
@@ -208,12 +239,315 @@ void RunScanReuseContracts(TestContext& test, const filesystem::path& temporaryR
 			test.Expect(archived == original && stateFiles == archived
 				&& record.fullFileList == vector<wstring>(original.begin(), original.end()),
 				"Full and Forced Full must archive exactly the filtered metadata snapshot");
-			test.Expect(record.backupType == L"Full" && record.previousBackupFileName.empty()
+			test.Expect(record.backupType == (mode == "overwrite" ? L"Overwrite" : L"Full") && record.previousBackupFileName.empty()
 				&& record.basedOnFullBackup == filename && state.basedOnFullBackup == filename
 				&& record.addedFiles == record.fullFileList && record.modifiedFiles.empty() && record.deletedFiles.empty(),
 				"Full and Forced Full must establish a new complete checkpoint");
 		}
 	}
+}
+
+void RunCaptureEvidenceContracts(TestContext& test, const filesystem::path& temporaryRoot) {
+	const auto root = temporaryRoot / "capture-evidence";
+	const auto world = root / "saves" / "world";
+	const auto changing = world / "region" / "r.0.0.mca";
+	WriteFixture(changing, "baseline");
+	WriteFixture(world / "inherited.dat", "parent payload");
+	WriteFixture(world / "deleted.dat", "removed in the delta");
+
+	BackupRequest request;
+	request.config.configId = L"capture";
+	request.config.saveRoot = (root / "saves").wstring();
+	request.config.backupPath = (root / "backups").wstring();
+	request.config.backupMode = 2;
+	request.config.maxSmartBackupsPerFull = 0;
+	request.world = {request.config.configId, L"world"};
+	request.sourcePath = world;
+
+	BackupServiceDependencies dependencies;
+	dependencies.paths.runtimeRoot = root / "runtime";
+	vector<HistoryEntry> history;
+	dependencies.addHistory = [&](const HistoryEntry& entry) { history.push_back(entry); return true; };
+	bool growDuringCapture = false;
+	function<void(ProcessResult&)> alterListing;
+	dependencies.archiveRunnerFactory = [&](const auto&, const auto&, stop_token token) {
+		return MakeFakeArchiveRunner(make_shared<int>(0), token, 1, true, [&](const ProcessSpec&) {
+			if (growDuringCapture) {
+				const auto time = filesystem::last_write_time(changing);
+				WriteFixture(changing, "grew after the initial inventory");
+				filesystem::last_write_time(changing, time);
+			}
+		}, alterListing);
+	};
+
+	const auto initial = BackupService(dependencies).Run(request);
+	test.Expect(initial.code == OperationCode::Success, "capture evidence fixture establishes a Full parent");
+	if (!initial.historyEntry) return;
+	FolderRewindFormat::StoragePaths storage;
+	if (!FolderRewindFormat::TryResolveStoragePaths(request.config.backupPath, L"world", world.wstring(), storage))
+		return;
+
+	WriteFixture(changing, "next");
+	WriteFixture(world / "added.dat", "new payload");
+	filesystem::remove(world / "deleted.dat");
+	growDuringCapture = true;
+	BackupExecutionOptions driftOptions;
+	int liveReadFinishes = 0;
+	int memberListings = 0;
+	driftOptions.finishLiveRead = [&] { ++liveReadFinishes; return true; };
+	alterListing = [&](ProcessResult&) {
+		++memberListings;
+		test.Expect(liveReadFinishes == 1, "ordinary live read finishes before offline listing");
+	};
+	const auto drifted = BackupService(dependencies).Run(request, {}, driftOptions);
+	alterListing = {};
+	growDuringCapture = false;
+	FolderRewindFormat::MetadataState state;
+	FolderRewindFormat::ChangeRecord record;
+	auto load = [&](const BackupResult& result) {
+		return result.historyEntry
+			&& FolderRewindMetadataStore::LoadState(storage.metadataDir, state)
+			&& FolderRewindMetadataStore::LoadRecord(storage.metadataDir, result.historyEntry->backupFile, record);
+	};
+	const bool loadedDrift = load(drifted);
+	test.Expect(drifted.code == OperationCode::Success && loadedDrift && memberListings == 1
+		&& ranges::any_of(drifted.diagnostics, [](const Diagnostic& d) {
+			return d.eventId == "capture.source_size_drift" && d.severity == DiagnosticSeverity::Warning;
+		}), "ordinary size drift commits with a warning");
+	if (!loadedDrift) return;
+	const wstring path = L"region/r.0.0.mca";
+	const bool matchingStats = state.fileStates.contains(path)
+		&& state.fileStates.at(path).size == filesystem::file_size(changing)
+		&& state.fileStates.at(path).lastWriteTimeUtc
+			== FolderRewindFormat::FormatFileTimeUtc(filesystem::last_write_time(changing));
+	test.Expect(matchingStats && state.hasRecapturePaths && state.fileStates.contains(L"inherited.dat")
+		&& state.fileStates.contains(L"added.dat") && !state.fileStates.contains(L"deleted.dat")
+		&& record.backupType == L"Smart" && record.captureSizeDrift && record.needsRecapture == vector<wstring>{path}
+		&& record.addedFiles == vector<wstring>{L"added.dat"} && record.modifiedFiles == vector<wstring>{path}
+		&& record.deletedFiles == vector<wstring>{L"deleted.dat"},
+		"Smart persists the actual delta size, inherited files, deletions and recapture requirement");
+
+	request.config.blacklist = {L"region"};
+	WriteFixture(world / "added.dat", "included change");
+	const auto excluded = BackupService(dependencies).Run(request);
+	test.Expect(load(excluded) && state.fileStates.contains(path) && state.hasRecapturePaths
+		&& record.needsRecapture == vector<wstring>{path} && !record.captureSizeDrift,
+		"Smart carries an excluded path's parent state and recapture requirement");
+
+	request.config.blacklist.clear();
+	const auto recaptured = BackupService(dependencies).Run(request);
+	test.Expect(recaptured.code == OperationCode::Success && load(recaptured)
+		&& record.modifiedFiles == vector<wstring>{path} && record.needsRecapture.empty()
+		&& !state.hasRecapturePaths, "a fresh service re-reads a marked file with identical size and timestamp");
+
+	BackupExecutionOptions options;
+	int finishes = 0;
+	options.finishLiveRead = [&] { ++finishes; return false; };
+	const auto unchanged = BackupService(dependencies).Run(request, {}, options);
+	test.Expect(unchanged.code == OperationCode::NoChanges && finishes == 1
+		&& ranges::any_of(unchanged.diagnostics, [](const Diagnostic& d) {
+			return d.eventId == "backup.coordination_lost";
+		}), "NoChanges finishes live reading and keeps its coordination warning");
+
+	WriteFixture(world / "dir" / "extra.dat", "one more file");
+	WriteFixture(world / "second.dat", "another file");
+	const auto parentState = ReadFixture(storage.statePath);
+	const auto originalHistoryCount = history.size();
+	const string validEntries = FileListingEntry("dir/extra.dat", 13) + FileListingEntry("second.dat", 12);
+	const string parentDirectory = "Path = dir\nFolder = +\nSize = 0\n\n";
+	for (const auto& badListing : {
+		FileListingEntry("dir/extra.dat", 13),
+		validEntries + FileListingEntry("unplanned.dat", 10),
+		validEntries + FileListingEntry("dir/extra.dat", 13),
+		validEntries + FileListingEntry("../escaped.dat", 10),
+		validEntries + "Path = unrelated\nFolder = +\nSize = 0\n\n",
+		validEntries + parentDirectory + parentDirectory}) {
+		alterListing = [&](ProcessResult& listing) { listing.standardOutput = "----------\n" + badListing; };
+		const auto rejected = BackupService(dependencies).Run(request);
+		test.Expect(rejected.code == OperationCode::VerificationFailed && !rejected.historyEntry
+			&& history.size() == originalHistoryCount && ReadFixture(storage.statePath) == parentState,
+			"invalid candidate inventory fails without changing history or the baseline");
+	}
+	alterListing = [&](ProcessResult& listing) { listing.standardOutput += parentDirectory; };
+	const auto withParentDirectory = BackupService(dependencies).Run(request);
+	test.Expect(withParentDirectory.code == OperationCode::Success,
+		"an explicit directory that is also an implied parent is accepted once");
+}
+
+void RunOneShotSelectionContracts(TestContext& test, const filesystem::path& temporaryRoot) {
+	const auto root = temporaryRoot / "one-shot-selection";
+	const auto world = root / "saves" / "world";
+	const vector<wstring> files = {L"level.dat", L"region/r.0.0.mca", L"region/r.-1.-1.mca",
+		L"region/r.1.1.mca", L"region/r.8.8.mca", L"region/c.999.999.mcc", L"entities/r.0.0.mca",
+		L"poi/r.0.0.mca", L"DIM-1/region/r.0.0.mca", L"DIM1/region/r.0.0.mca",
+		L"DIM-1/data/map.dat", L"playerdata/player.dat", L"cache/temp.bin", L"other.txt",
+		L"session.lock", L"region/write.lock", L"__FolderRewind_Internal/private.dat"};
+	for (const auto& file : files) WriteFixture(world / file, "original");
+	BackupRequest request;
+	auto& config = request.config;
+	config.configId = L"one-shot"; config.saveRoot = (root / "saves").wstring();
+	config.backupPath = (root / "backups").wstring(); config.zipPath = L"fake-7zz";
+	config.zipFormat = L"7z"; config.backupMode = 2; config.skipIfUnchanged = true;
+	config.blacklist = {L"cache"}; config.worlds = {{L"world", L"World"}};
+	request.world = {config.configId, L"world"}; request.sourcePath = world;
+	vector<HistoryEntry> history;
+	vector<set<wstring>> lists;
+	auto processCount = make_shared<int>(0);
+	bool failHistory = false;
+	int retentionCalls = 0;
+	BackupServiceDependencies dependencies;
+	dependencies.paths.runtimeRoot = root / "runtime";
+	dependencies.addHistory = [&](const auto& entry) { if (failHistory) return false; history.push_back(entry); return true; };
+	dependencies.enforceRetention = [&](const auto&, const auto&, stop_token) { ++retentionCalls; };
+	dependencies.archiveRunnerFactory = [&](const auto&, const auto&, stop_token token) {
+		return MakeFakeArchiveRunner(processCount, token, 128 * 1024, true, [&](const auto& spec) {
+			for (const auto& argument : spec.arguments) {
+				if (!argument.starts_with(L"@")) continue;
+				istringstream input(ReadFixture(filesystem::path(argument.substr(1))));
+				set<wstring> selected; string line;
+				while (getline(input, line)) selected.insert(FolderRewindFormat::NormalizeRelativePath(utf8_to_wstring(line)));
+				lists.push_back(std::move(selected));
+			}
+		});
+	};
+	BackupService service(dependencies);
+	const auto baseline = service.Run(request);
+	test.Expect(baseline.historyEntry && baseline.historyEntry->backupType == L"Full", "Selection fixture starts with an ordinary Full baseline");
+	if (!baseline.historyEntry) return;
+	FolderRewindFormat::StoragePaths storage;
+	FolderRewindFormat::TryResolveStoragePaths(config.backupPath, L"world", world.wstring(), storage);
+	const auto statePath = FolderRewindMetadataStore::GetStatePath(storage.metadataDir);
+	const auto baselineState = ReadFixture(statePath);
+	request.backupWhitelist = {L"region/*.mca", L"cache", L"*.lock", L"__FolderRewind_Internal"};
+	request.config.backupMode = 3;
+	const auto whitelist = service.Run(request);
+	const set<wstring> expectedWhitelist{L"region/r.0.0.mca", L"region/r.-1.-1.mca", L"region/r.1.1.mca", L"region/r.8.8.mca", L"cache/temp.bin"};
+	test.Expect(whitelist.historyEntry && whitelist.historyEntry->backupType == L"Partial"
+		&& whitelist.historyEntry->isPartialBackup && whitelist.historyEntry->backupFile.starts_with(L"[Partial]")
+		&& lists.back() == expectedWhitelist && ReadFixture(statePath) == baselineState && retentionCalls == 1,
+		"Whitelist snapshots override configured exclusions but preserve locks/internal exclusions, ignore Overwrite, and never advance baseline or retention");
+	if (whitelist.historyEntry) {
+		FolderRewindFormat::ChangeRecord record;
+		test.Expect(FolderRewindMetadataStore::LoadRecord(storage.metadataDir, whitelist.historyEntry->backupFile, record)
+			&& record.backupType == L"Partial" && record.basedOnFullBackup.empty() && record.previousBackupFileName.empty()
+			&& set<wstring>(record.fullFileList.begin(), record.fullFileList.end()) == expectedWhitelist
+			&& record.addedFiles == record.fullFileList && record.modifiedFiles.empty() && record.deletedFiles.empty(),
+			"Partial metadata records exactly its standalone selected snapshot without chain links");
+		HistoryEntry decoded; wstring id;
+		test.Expect(FolderRewindHistoryStore::TryParseHistoryItem(FolderRewindHistoryStore::SerializeHistoryItem(config, *whitelist.historyEntry), decoded, id)
+			&& decoded.isPartialBackup && decoded.backupType == L"Partial", "Partial history type and flag survive persistence");
+	}
+	request.backupWhitelist.clear(); request.backupScope = L"selected-regions";
+	request.scopeAreas = L"# reversed and negative block-coordinate boundaries\n0,0,-1,-1\n512,512,512,512";
+	request.scopeDimensions = L"world;DIM-1|minecraft:the_end";
+	const auto regional = service.Run(request);
+	const set<wstring> expectedRegions{L"level.dat", L"playerdata/player.dat", L"region/r.0.0.mca",
+		L"region/r.-1.-1.mca", L"region/r.1.1.mca", L"entities/r.0.0.mca",
+		L"poi/r.0.0.mca", L"DIM-1/region/r.0.0.mca", L"DIM1/region/r.0.0.mca", L"DIM-1/data/map.dat"};
+	test.Expect(regional.historyEntry && regional.historyEntry->backupType == L"Partial" && lists.back() == expectedRegions
+		&& ReadFixture(statePath) == baselineState && retentionCalls == 1,
+		"Selected regions include essentials, chosen dimension data, region/entities/poi and external chunks, without unrelated files");
+	request.scopeDimensions = L"overworld";
+	request.backupWhitelist = {L"*.mca"};
+	const auto intersection = service.Run(request);
+	test.Expect(intersection.historyEntry && lists.back() == set<wstring>{L"region/r.0.0.mca", L"region/r.-1.-1.mca", L"region/r.1.1.mca", L"entities/r.0.0.mca", L"poi/r.0.0.mca"},
+		"Whitelist intersects rooted scope and cannot pull in unselected dimensions");
+	const auto committedCount = history.size();
+	failHistory = true;
+	const auto failed = service.Run(request);
+	test.Expect(failed.code == OperationCode::BackupFailed && history.size() == committedCount && ReadFixture(statePath) == baselineState,
+		"Failed partial history commit leaves the world baseline byte-for-byte unchanged");
+	test.Expect(static_cast<size_t>(distance(filesystem::directory_iterator(storage.backupSubDir), filesystem::directory_iterator{})) == committedCount,
+		"Failed partial history commit removes the provisional archive");
+	failHistory = false;
+	request.backupWhitelist = {L"does-not-exist"};
+	const auto noMatch = service.Run(request);
+	test.Expect(noMatch.code == OperationCode::NoChanges && history.size() == committedCount && ReadFixture(statePath) == baselineState,
+		"Empty selections produce no archive or baseline mutation");
+	request.backupWhitelist.clear(); request.backupScope.clear(); request.scopeDimensions.clear(); request.scopeAreas.clear();
+	request.config.backupMode = 2;
+	WriteFixture(world / "region/r.0.0.mca", "changed selected file");
+	WriteFixture(world / "other.txt", "changed unselected file");
+	const auto next = service.Run(request);
+	FolderRewindFormat::ChangeRecord nextRecord;
+	test.Expect(next.historyEntry && next.historyEntry->backupType == L"Smart"
+		&& FolderRewindMetadataStore::LoadRecord(storage.metadataDir, next.historyEntry->backupFile, nextRecord)
+		&& nextRecord.previousBackupFileName == baseline.historyEntry->backupFile
+		&& nextRecord.basedOnFullBackup == baseline.historyEntry->backupFile
+		&& lists.back() == set<wstring>{L"other.txt", L"region/r.0.0.mca"},
+		"The next ordinary Smart backup still compares against the original full-world baseline and skips partial records");
+
+	for (const auto& scope : {L"", L"full", L"all", L"default", L"none"}) {
+		request.backupScope = scope;
+		BackupSelection selection; string error;
+		test.Expect(BackupSelection::TryBuild(request, selection, error) && !selection.IsPartial(), "Full scope aliases clear selection for one operation");
+	}
+	vector<pair<wstring, wstring>> invalidAreas{{L"0,0,1", L"invalid_region_area"}, {L"NaN,0,1,1", L"invalid_region_area"},
+		{L"30000001,0,0,0", L"invalid_region_area"}, {L"0,0,2097152,0", L"region_limit_exceeded"}, {L"# only comment", L"region_area_required"}};
+	request.backupScope = L"selected-regions"; request.scopeDimensions = L"overworld";
+	for (const auto& [areas, expected] : invalidAreas) {
+		request.scopeAreas = areas; BackupSelection selection; string error;
+		test.Expect(!BackupSelection::TryBuild(request, selection, error) && error == wstring_to_utf8(expected), "Invalid or oversized region areas are rejected");
+	}
+	{
+		BackupSelection bounded; string error;
+		request.scopeAreas.assign(32769, L' ');
+		test.Expect(!BackupSelection::TryBuild(request, bounded, error) && error == "region_input_too_large", "Region input bytes are bounded before parsing");
+		request.scopeAreas.clear();
+		for (int i = 0; i < 129; ++i) request.scopeAreas += L"0,0,0,0\n";
+		test.Expect(!BackupSelection::TryBuild(request, bounded, error) && error == "region_too_many_lines", "Region input line count is bounded even when areas overlap");
+		request.scopeAreas = L"0,0,2096640,0\n2097152,0,2097152,0";
+		test.Expect(!BackupSelection::TryBuild(request, bounded, error) && error == "region_limit_exceeded", "Union of individually valid rectangles cannot exceed 4096 regions");
+		request.scopeAreas = L"-30000000,-30000000,-30000000,-30000000\n30000000,30000000,30000000,30000000";
+		test.Expect(BackupSelection::TryBuild(request, bounded, error)
+			&& bounded.Includes(L"region/r.-58594.-58594.mca") && bounded.Includes(L"region/r.58593.58593.mca")
+			&& !bounded.Includes(L"region/c.directory/nested.0.mcc"), "Coordinate extremes use floor division and external chunk matches stay in their selected directory");
+	}
+	request.scopeAreas = L"0,0,0,0"; request.scopeDimensions = L"unknown";
+	const int beforeRejected = *processCount;
+	test.Expect(service.Run(request).code == OperationCode::InvalidArguments && *processCount == beforeRejected, "Invalid selections fail before starting an archive");
+	request.backupScope = L"directory"; request.scopeDimensions.clear(); request.scopeAreas.clear();
+	test.Expect(service.Run(request).code == OperationCode::InvalidArguments, "Unimplemented scopes fail explicitly instead of becoming whole-world backups");
+	request.backupScope.clear(); request.scopeAreas = L"0,0,0,0";
+	test.Expect(service.Run(request).code == OperationCode::InvalidArguments, "Scope parameters without selected-regions fail explicitly");
+	request.scopeAreas.clear();
+	for (const auto* rule : {L"regex:.*", L"../outside", L"/absolute", L"C:\\absolute", L"region\nfile"}) {
+		request.backupWhitelist = {rule};
+		test.Expect(service.Run(request).code == OperationCode::InvalidArguments, "Unsupported or unsafe whitelist rules fail explicitly");
+	}
+	request.backupWhitelist.clear(); request.backupScope = L"selected-regions"; request.scopeAreas = L"0,0,0,0";
+	WriteFixture(world / "dimensions/minecraft/overworld/region/r.0.0.mca", "modern");
+	BackupSelection selection; string error;
+	test.Expect(!BackupSelection::TryBuild(request, selection, error) && error == "dimension_layout_ambiguous", "Mixed legacy and modern overworld candidates are rejected");
+	filesystem::remove_all(world / "region"); filesystem::remove_all(world / "entities"); filesystem::remove_all(world / "poi");
+	request.scopeDimensions = L"overworld,nether";
+	test.Expect(!BackupSelection::TryBuild(request, selection, error) && error == "dimension_layout_mixed", "Cross-family dimension layouts are rejected");
+	request.scopeDimensions = L"overworld";
+	test.Expect(BackupSelection::TryBuild(request, selection, error)
+		&& selection.Includes(L"dimensions/minecraft/overworld/region/r.0.0.mca") && !selection.Includes(L"DIM-1/region/r.0.0.mca"), "Modern world dimension roots are supported with rooted matching");
+	filesystem::remove_all(world / "DIM-1"); WriteFixture(root / "saves/world_nether/DIM-1/region/r.0.0.mca", "outside");
+	request.scopeDimensions = L"nether";
+	test.Expect(!BackupSelection::TryBuild(request, selection, error) && error == "dimension_outside_source", "Paper sibling dimensions outside the configured source are explicitly rejected");
+#ifndef _WIN32
+	filesystem::create_directory_symlink(root / "saves/world_nether/DIM-1", world / "DIM-1");
+	test.Expect(!BackupSelection::TryBuild(request, selection, error) && error == "dimension_outside_source", "Symlinked dimensions cannot escape the world root");
+	filesystem::remove(world / "DIM-1");
+	WriteFixture(world / "linked-dimension/region/r.0.0.mca", "inside");
+	filesystem::create_directory_symlink(world / "linked-dimension", world / "DIM-1");
+	test.Expect(!BackupSelection::TryBuild(request, selection, error) && error == "dimension_symlink_unsupported", "Inside-root directory symlinks are rejected rather than silently omitting a dimension");
+	filesystem::remove(world / "DIM-1");
+#endif
+
+	// A first-ever partial snapshot must not manufacture a Smart checkpoint.
+	request.config.backupPath = (root / "fresh-backups").wstring();
+	request.backupScope.clear(); request.scopeDimensions.clear(); request.scopeAreas.clear(); request.backupWhitelist = {L"level.dat"};
+	const auto firstPartial = service.Run(request);
+	FolderRewindFormat::TryResolveStoragePaths(request.config.backupPath, L"world", world.wstring(), storage);
+	test.Expect(firstPartial.historyEntry && !filesystem::exists(FolderRewindMetadataStore::GetStatePath(storage.metadataDir)), "First-ever partial backup does not create state.json");
+	request.backupWhitelist.clear();
+	const auto firstFull = service.Run(request);
+	test.Expect(firstFull.historyEntry && firstFull.historyEntry->backupType == L"Full"
+		&& filesystem::exists(FolderRewindMetadataStore::GetStatePath(storage.metadataDir)), "The first ordinary backup after a Partial-only history still creates a Full baseline");
 }
 
 const BackupRuntimeEvent* FindLastEvent(
@@ -367,10 +701,10 @@ void RunDirectRemoveTransactionTests(
 		request.backupDirectory = storage.backupSubDir;
 		request.metadataDirectory = storage.metadataDir;
 		request.paths = paths;
-		request.commitHistory = [&](vector<HistoryEntry> updated) {
+		request.commitHistory = [&](const ChainSafeRetention::HistoryChanges& changes) {
 			commitCalled = true;
 			if (!commitSucceeds) return false;
-			currentHistory = std::move(updated);
+			if (!ChainSafeRetention::ApplyHistoryChanges(config, currentHistory, changes)) return false;
 			if (!injectCleanupFailure) return true;
 
 			error_code scanError;
@@ -458,7 +792,180 @@ void RunDirectRemoveTransactionTests(
 void RunBackupServiceTests(
 	TestContext& test,
 	const filesystem::path& temporaryRoot) {
+ for (const string fault : {"deploy", "metadata", "history", "rollback"}) {
+  const auto r = temporaryRoot / ("merge-fault-" + fault); const auto backup = r / "backups" / "world"; const auto meta = r / "backups" / "_metadata" / "world";
+  Config cfg; cfg.configId=L"merge"; cfg.saveRoot=(r/"saves").wstring(); cfg.backupPath=(r/"backups").wstring(); cfg.worlds={{L"world",L""}};
+  HistoryEntry full; full.configId=cfg.configId; full.worldName=L"world"; full.worldPath=(r/"saves"/"world").wstring(); full.backupFile=L"[Full]-base.7z"; full.backupType=L"Full"; full.timestamp_str=L"2024-01-01T00:00:00";
+  auto smart=full; smart.backupFile=L"[Smart]-tail.7z"; smart.backupType=L"Smart"; smart.timestamp_str=L"2024-01-01T00:01:00";
+  WriteFixture(backup/full.backupFile,"full"); WriteFixture(backup/smart.backupFile,"original");
+  FolderRewindFormat::ChangeRecord base; base.archiveFileName=full.backupFile; base.backupType=L"Full"; base.basedOnFullBackup=full.backupFile; base.fullFileList={L"level.dat"};
+  auto delta=base; delta.archiveFileName=smart.backupFile; delta.backupType=L"Smart"; delta.previousBackupFileName=full.backupFile;
+  FolderRewindMetadataStore::SaveRecord(meta,base); FolderRewindMetadataStore::SaveRecord(meta,delta);
+  ExternalToolResolution resolution; resolution.available=true; resolution.executable=L"fake";
+  ArchiveRunner runner(resolution,{},[](const ProcessSpec& spec,stop_token){
+   if(spec.arguments.front()==L"a") for(const auto& arg:spec.arguments) if(filesystem::path(arg).extension()==L".7z") WriteFixture(arg,"rebuilt");
+   ProcessResult result; result.status=ProcessStatus::Succeeded; return result;
+  });
+  ChainSafeRetention::Request req; req.config=cfg; req.entry=full; req.history={full,smart}; req.backupDirectory=backup; req.metadataDirectory=meta; req.archiveRunner=&runner;
+  req.commitHistory=[&](const ChainSafeRetention::HistoryChanges&){return fault!="history" && fault!="rollback";};
+  int replacements=0;
+  req.replacePrepared=[&](const filesystem::path& from,const filesystem::path& to){
+   ++replacements; if(fault=="deploy" || (fault=="rollback" && replacements>1)) return AtomicFileWriter::WriteResult{};
+   return AtomicFileWriter::ReplacePreparedFile(from,to);
+  };
+  if(fault=="metadata") req.beforeMetadataCommit=[] {throw runtime_error("metadata injection");};
+  const auto result=ChainSafeRetention::Remove(req);
+  test.Expect(result.warning && (fault=="rollback" ? filesystem::exists(result.recoveryPath/"target_backup.7z") : ReadFixture(backup/smart.backupFile)=="original"),
+   "failed merge preserves original archive or explicit recovery copy");
+  test.Expect(ReadFixture(backup/full.backupFile)=="full", "failed merge preserves deleted checkpoint");
+ }
+
+ {
+  const auto r=temporaryRoot/"unique-archives"; WriteFixture(r/"saves"/"world"/"level.dat","baseline");
+  BackupRequest req; req.config.configId=L"unique"; req.config.saveRoot=(r/"saves").wstring(); req.config.backupPath=(r/"backups").wstring(); req.config.worlds={{L"world",L""}}; req.config.backupMode=2; req.config.maxSmartBackupsPerFull=0; req.config.skipIfUnchanged=false; req.world={L"unique",L"world"}; req.sourcePath=r/"saves"/"world";
+  BackupServiceDependencies deps; deps.paths.runtimeRoot=r/"runtime"; deps.addHistory=[](const HistoryEntry&){return true;};
+  deps.archiveRunnerFactory=[](const filesystem::path&,const AppPaths&,stop_token token){return MakeFakeArchiveRunner(make_shared<int>(0),token);};
+  BackupService service(deps); const auto full=service.Run(req);
+  WriteFixture(req.sourcePath/"level.dat","first-change"); const auto one=service.Run(req);
+  WriteFixture(req.sourcePath/"level.dat","second-longer-change"); const auto two=service.Run(req);
+  FolderRewindFormat::ChangeRecord record;
+  test.Expect(IsSuccessful(full.code) && IsSuccessful(one.code) && IsSuccessful(two.code) && one.archivePath!=two.archivePath
+   && filesystem::exists(one.archivePath) && FolderRewindMetadataStore::LoadRecord(r/"backups"/"_metadata"/"world",two.archivePath.filename().wstring(),record)
+   && record.previousBackupFileName==one.archivePath.filename().wstring(),"rapid Smart checkpoints have unique archives and committed noncyclic predecessors");
+  const auto name = FolderRewindFormat::GenerateArchiveFileName(L"Full", L"[world]", L"[same]", L"7z");
+  const wstring_view prefix = L"[Full][", suffix = L"]world [same].7z";
+  test.Expect(name.starts_with(prefix) && name.ends_with(suffix) && name.size() == prefix.size() + 19 + suffix.size(),
+              "ordinary archive names match FolderRewind without a unique suffix");
+  const auto metadata = r / "backups" / "_metadata" / "world";
+  filesystem::path collision, recordedCollision, concurrentCollision;
+  deps.archiveRunnerFactory=[&](const filesystem::path&,const AppPaths&,stop_token token){
+   auto fake=MakeFakeArchiveRunner(make_shared<int>(0),token);
+   ExternalToolResolution resolution; resolution.available=true; resolution.executable=L"fake";
+   return ArchiveRunner(resolution,token,[&,fake](const ProcessSpec& spec,stop_token){
+    if(spec.arguments.front()==L"t" && collision.empty()) {
+     collision=r/"backups"/"world"/filesystem::path(spec.arguments.back()).filename();
+     WriteFixture(collision,"existing-archive");
+     recordedCollision = collision.parent_path() / (collision.stem().wstring() + L"-2.7z");
+     FolderRewindFormat::ChangeRecord older;
+     older.archiveFileName = recordedCollision.filename().wstring();
+     older.backupType = L"Full";
+     older.basedOnFullBackup = older.archiveFileName;
+     test.Expect(FolderRewindMetadataStore::SaveRecord(metadata, older),
+                 "fixture records an archive with no local file");
+    }
+    return fake.Execute(spec.arguments,spec.workingDirectory,spec.useLowPriority);
+   });
+  };
+  req.config.backupMode=1;
+  req.comment = L"same-second collision";
+  BackupExecutionOptions options;
+  std::wstring recordedName;
+  options.beforeNewHistoryEntry = [&](const HistoryEntry& entry, const auto&, const auto&) {
+   recordedName = entry.backupFile;
+   if (concurrentCollision.empty()) {
+    concurrentCollision = collision.parent_path() / entry.backupFile;
+    WriteFixture(concurrentCollision, "concurrent-archive");
+   }
+  };
+  const auto collided=BackupService(deps).Run(req, {}, options);
+  test.Expect(IsSuccessful(collided.code)
+   && concurrentCollision.filename().wstring() == collision.stem().wstring() + L"-3.7z"
+   && recordedName == collision.stem().wstring() + L"-4.7z" && collided.archivePath.filename() == recordedName
+   && ReadFixture(collision)=="existing-archive" && ReadFixture(concurrentCollision)=="concurrent-archive"
+   && !filesystem::exists(recordedCollision)
+   && FolderRewindMetadataStore::LoadRecord(metadata, recordedCollision.filename().wstring(), record)
+   && FolderRewindMetadataStore::LoadRecord(metadata, collided.archivePath.filename().wstring(), record)
+   && record.basedOnFullBackup==collided.archivePath.filename().wstring(),
+   "archive collisions with existing files and metadata use short suffixes and preserve earlier backups");
+  vector<HistoryEntry> tied;
+  for(int i=0;i<32;++i) {HistoryEntry e;e.configId=req.config.configId;e.worldName=L"world";e.backupFile=L"[Full]-"+to_wstring(32-i)+L".7z";e.timestamp_str=L"2024-01-01T00:00:00";tied.push_back(e);}
+  const auto manifest=FolderRewindHistoryStore::SerializeActiveHistoryManifest(req.config,tied);
+  test.Expect(manifest["Entries"][0]["FileName"]=="[Full]-32.7z"
+   && manifest["Entries"][31]["FileName"]=="[Full]-1.7z",
+   "same-second history serialization preserves committed order independently of archive filenames");
+ }
+
+#ifdef _WIN32
+ for(const wstring format:{L"7z",L"zip"}) {
+  const auto tool=filesystem::path(__FILE__).parent_path().parent_path()/"MineBackup"/"Assets"/"7za.exe";
+  const auto r=temporaryRoot/L"真实覆盖 空格"/format; const auto world=r/L"saves"/L"world";
+  WriteFixture(world/"level.dat","before"); WriteFixture(world/"deleted.txt","gone"); WriteFixture(world/"session.lock","excluded"); WriteFixture(world/"cache"/"secret.txt","excluded");
+  BackupRequest req; req.config.configId=L"real-overwrite"; req.config.saveRoot=(r/"saves").wstring(); req.config.backupPath=(r/"backups").wstring(); req.config.zipPath=tool.wstring(); req.config.zipFormat=format; req.config.zipMethod=format==L"zip"?L"Deflate":L"LZMA2"; req.config.backupMode=3; req.config.skipIfUnchanged=false; req.config.blacklist={L"cache"}; req.config.worlds={{L"world",L""}}; req.world={req.config.configId,L"world"}; req.sourcePath=world;
+  BackupServiceDependencies deps; deps.paths.runtimeRoot=r/"runtime"; deps.addHistory=[](const HistoryEntry&){return true;};
+  BackupService backup(deps);
+  req.config.backupMode=2; req.config.maxSmartBackupsPerFull=0;
+  const auto full=backup.Run(req); const auto originalFull=ReadFixture(full.archivePath);
+  WriteFixture(world/"level.dat","smart-content"); const auto smart=backup.Run(req);
+  const auto originalSmart=ReadFixture(smart.archivePath);
+  req.config.backupMode=3;
+  const auto before=backup.Run(req); filesystem::remove(world/"deleted.txt"); WriteFixture(world/"level.dat","after"); const auto after=backup.Run(req);
+  test.Expect(IsSuccessful(full.code) && IsSuccessful(smart.code)
+   && smart.archivePath.filename().wstring().starts_with(L"[Smart]")
+   && ReadFixture(full.archivePath)==originalFull && ReadFixture(smart.archivePath)==originalSmart,
+   "switching Smart to Overwrite preserves the original chain archives byte for byte");
+  const auto runner=ArchiveRunner::Resolve(tool,deps.paths); string error;
+  const auto listing=runner.Execute({L"l",L"-slt",after.archivePath.wstring()});
+  test.Expect(IsSuccessful(before.code) && IsSuccessful(after.code) && runner.ValidateMembers(after.archivePath,error)
+   && listing.standardOutput.find("deleted.txt")==string::npos && listing.standardOutput.find("session.lock")==string::npos && listing.standardOutput.find("secret.txt")==string::npos,
+   "real overwrite archives synchronize deletions and exclude mandatory locks and user rules");
+  RestoreRequest restore; restore.config=req.config; restore.world=req.world; restore.archive=after.archivePath;
+  RestoreServiceDependencies restoreDeps; restoreDeps.paths=deps.paths; RestoreService restoreService(restoreDeps);
+  WriteFixture(world/"level.dat","changed");
+  test.Expect(restoreService.Run(restore,false).code==OperationCode::Success && ReadFixture(world/"level.dat")=="after", "real overwrite restores level.dat at world root");
+  restore.archive=smart.archivePath;
+  test.Expect(restoreService.Run(restore,false).code==OperationCode::Success
+   && ReadFixture(world/"level.dat")=="smart-content" && ReadFixture(world/"deleted.txt")=="gone"
+   && !filesystem::exists(world/"cache"/"secret.txt"),
+   "real Smart chain remains restorable after Overwrite creates an independent checkpoint");
+  const auto legacy=r/"backups"/"world"/(L"[Overwrite]-legacy."+format);
+  runner.Execute({L"a",L"-t"+format,legacy.wstring(),L"-spf",world.wstring()+L"/*"}); restore.archive=legacy;
+  WriteFixture(world/"level.dat","keep-original");
+  test.Expect(restoreService.Run(restore,false).code==OperationCode::VerificationFailed && ReadFixture(world/"level.dat")=="keep-original" && filesystem::exists(legacy),"legacy absolute-path archive is rejected before world mutation");
+ }
+#endif
+
+	for (bool realLock : {false, true}) {
+#ifndef _WIN32
+		if (realLock) continue;
+#endif
+		const auto r = temporaryRoot / (realLock ? "record-rollback-lock" : "record-rollback-injection");
+		BackupRequest req; req.config.configId=L"record-rollback"; req.config.saveRoot=(r/"saves").wstring();
+		req.config.backupPath=(r/"backups").wstring(); req.config.worlds={{L"world",L""}};
+		req.config.backupMode=1; req.config.skipIfUnchanged=false; req.world={req.config.configId,L"world"}; req.sourcePath=r/"saves/world";
+		WriteFixture(req.sourcePath/"level.dat","original");
+		BackupServiceDependencies deps; deps.paths.runtimeRoot=r/"runtime"; bool failHistory=false; wstring failedName;
+#ifdef _WIN32
+		ScopedCleanupHandle recordLock;
+#endif
+		deps.archiveRunnerFactory=[](const filesystem::path&,const AppPaths&,stop_token token){return MakeFakeArchiveRunner(make_shared<int>(0),token);};
+		deps.addHistory=[&](const HistoryEntry& entry){
+			if (!failHistory) return true;
+			failedName=entry.backupFile;
+#ifdef _WIN32
+			if(realLock) test.Expect(recordLock.Open(r/"backups/_metadata/world/records"/(failedName+L".json")),"lock new metadata record before rollback");
+#endif
+			return false;
+		};
+		deps.deleteMetadataRecord=[&](const filesystem::path& metadata,const wstring& archive){
+			return realLock ? FolderRewindMetadataStore::DeleteRecord(metadata,archive) : false;
+		};
+		BackupService service(deps); const auto original=service.Run(req);
+		const auto originalState=ReadFixture(r/"backups/_metadata/world/state.json");
+		failHistory=true; WriteFixture(req.sourcePath/"level.dat","changed contents longer"); const auto failed=service.Run(req);
+		filesystem::path retained;
+		for(const auto& item:filesystem::directory_iterator(r/"backups")) if(item.path().filename().wstring().starts_with(L"MineBackup_Create_")) retained=item.path();
+		test.Expect(failed.code==OperationCode::BackupFailed && filesystem::exists(original.archivePath)
+			&& ReadFixture(r/"backups/_metadata/world/state.json")==originalState
+			&& filesystem::exists(failed.archivePath)
+			&& ReadFixture(retained/"metadata-recovery/state.json")==originalState
+			&& filesystem::exists(r/"backups/_metadata/world/records"/(failedName+L".json"))
+			&& any_of(failed.diagnostics.begin(),failed.diagnostics.end(),[&](const auto& d){return d.eventId=="backup.rollback.incomplete" && d.detail.find(wstring_to_utf8(retained.wstring()))!=string::npos;}),
+			"failed record rollback retains old archive, exact old state, new archive and reported recovery copy");
+	}
+
 	RunScanReuseContracts(test, temporaryRoot);
+	RunCaptureEvidenceContracts(test, temporaryRoot);
+	RunOneShotSelectionContracts(test, temporaryRoot);
 	const filesystem::path root = temporaryRoot / "backup-service";
 	const filesystem::path world = root / "saves" / "world";
 	WriteFixture(world / "level.dat", "world-data");
@@ -739,6 +1246,42 @@ void RunBackupServiceTests(
 			&& uploadedHistory->second.find("\"IsCloudArchived\": true") != string::npos,
 		"Cloud history upload should include the local cloud state committed by the same backup");
 
+    // Two portable runtimes share only an isolated simulated remote.
+    map<wstring, string> remoteObjects;
+    auto executeCloud = [&](const ProcessSpec& spec, stop_token) {
+        ProcessResult result;
+        const auto& from = spec.arguments.at(1);
+        const auto& to = spec.arguments.at(2);
+        if (from.starts_with(L"fixture:")) {
+            auto object = remoteObjects.find(from);
+            if (object == remoteObjects.end()) { result.exitCode = 4; return result; }
+            WriteFixture(filesystem::path(to), object->second);
+        } else remoteObjects[to] = ReadFixture(filesystem::path(from));
+        result.status = ProcessStatus::Succeeded; result.exitCode = 0;
+        return result;
+    };
+    auto tool = [](const filesystem::path&, const AppPaths&, stop_token) {
+        ExternalToolResolution result; result.available = true; result.executable = L"fake-rclone"; return result;
+    };
+    auto remoteHistory = FolderRewindFormat::BuildGlobalHistoryRemotePath(cloudConfig);
+    auto other = cloudEntry;
+    other.configId = L"another-project";
+    remoteObjects[remoteHistory] = nlohmann::json::array({FolderRewindHistoryStore::SerializeHistoryItem(Config{}, other)}).dump();
+    SynchronousRcloneCloudPostHook sender(AppPaths{.dataRoot=cloudRoot,.runtimeRoot=cloudRoot/"runtime"},
+        cloudHistory, [cloudConfigs] { return cloudConfigs; }, executeCloud, tool);
+    auto manualConfig = cloudConfig;
+    manualConfig.cloudSyncMode = static_cast<int>(CloudSyncMode::HistoryOnly);
+    auto published = sender.UploadEntry(manualConfig, cloudEntry, {});
+    test.Expect(published.success && published.metadataComplete && published.indexPublished && remoteObjects[remoteHistory].find("another-project") != string::npos,
+        "Manual upload publishes the selected archive and preserves unrelated remote history");
+    const auto receiverRoot = cloudRoot/"receiving-device";
+    HistoryRepository receivingHistory;
+    SynchronousRcloneCloudPostHook receiver(AppPaths{.dataRoot=receiverRoot,.runtimeRoot=receiverRoot/"runtime"},
+        receivingHistory, [cloudConfigs] { return cloudConfigs; }, executeCloud, tool);
+    const auto pulled = receiver.PullHistory(cloudConfig, {});
+    test.Expect(pulled.success && pulled.importedHistoryCount == 1 && receiver.PullHistory(cloudConfig, {}).duplicateHistoryCount == 1,
+        "History-only pull imports once and reports a duplicate on repeat");
+
 	cloudUploads.clear();
 	Config noRemoteHistoryConfig = cloudConfig;
 	noRemoteHistoryConfig.cloudSyncHistoryAfterUpload = false;
@@ -874,19 +1417,158 @@ void RunBackupServiceTests(
 	test.Expect(retentionHistory.ReplaceAll(
 		std::move(retentionItems), retentionHistoryFile, retentionConfigs, true),
 		"Retention fixture history should persist");
+    auto retentionTool = [](const auto&, const AppPaths&, stop_token) {
+        ExternalToolResolution tool; tool.available=true; tool.executable=L"fixture-7z"; return tool;
+    };
+    auto retentionProcess = [](const ProcessSpec& spec,stop_token) {
+        ProcessResult r; r.status=ProcessStatus::Succeeded;
+        if (spec.arguments.front()==L"l") r.standardOutput="----------\n"+FileListingEntry("level.dat",3);
+        return r;
+    };
+    for (const auto& entry:{oldEntry,newEntry}) {
+        FolderRewindFormat::ChangeRecord record;
+        record.backupType=L"Full"; record.archiveFileName=entry.backupFile;
+        test.Expect(FolderRewindMetadataStore::SaveRecord(retentionStorage.metadataDir,record),"Retention fixture record persists");
+    }
 	RuntimeRetentionService retention(
-		retentionHistory, retentionHistoryFile, retentionConfigs);
+		retentionHistory, retentionHistoryFile, retentionConfigs, {},retentionProcess,retentionTool);
 	BackupRequest retentionRequest = request;
 	retentionRequest.config = retentionConfig;
 	retentionRequest.world.configId = retentionConfig.configId;
+    WriteFixture(retentionStorage.backupSubDir / "README.md", "not a backup");
+    WriteFixture(retentionStorage.backupSubDir / "orphan.7z", "not managed");
 	retention.Enforce(retentionRequest, newEntry);
+    retention.Enforce(retentionRequest, newEntry);
 	test.Expect(!filesystem::exists(oldArchive) && filesystem::exists(newArchive)
 			&& retentionHistory.EntriesForConfig(retentionConfig.configId)->size() == 1,
-		"Runtime retention should atomically remove the oldest ordinary archive and history entry");
+		("Runtime retention removes the oldest verified archive: "+retention.Status(retentionConfig.configId,{}).dump()).c_str());
 	RunDirectRemoveTransactionTests(test, temporaryRoot / "direct-remove-transactions");
 
+    for (const string scenario : {"mods", "arbitrary", "important", "history-failed"}) {
+        const auto root = temporaryRoot / ("aux-" + scenario);
+        Config cfg = retentionConfig; cfg.configId = L"auxiliary-" + root.filename().wstring();
+        cfg.backupPath = (root / "backups").wstring(); cfg.backupMode = 3;
+        cfg.skipIfUnchanged = true; // Auxiliary backups retain their existing always-Full behavior.
+        const auto source = root / "outside" / (scenario == "mods" ? "mods" : "custom folder");
+        WriteFixture(source / "payload.dat", "auxiliary payload");
+        BackupRequest req; req.config = cfg; req.world = {cfg.configId, source.filename().wstring()};
+        req.sourcePath = source; req.auxiliarySource = true;
+        map<int,Config> configs{{5,cfg},{1,config}}; // UI could select another configuration.
+        HistoryRepository history; AppPaths app; app.runtimeRoot = root / "runtime";
+        const auto historyFile = root / "history.json";
+        BackupServiceDependencies deps; deps.paths = app;
+        deps.archiveRunnerFactory = [](const auto&,const auto&,stop_token token) {
+            return MakeFakeArchiveRunner(make_shared<int>(0), token);
+        };
+        bool failHistory = false; int retentionCalls = 0;
+        deps.addHistory = [&](const HistoryEntry& entry) {
+            if (failHistory) return false;
+            const auto result = history.Mutate(cfg.configId, historyFile, configs, true,
+                [&](auto& entries){entries.push_back(entry);return true;});
+            return result.changed && result.persisted;
+        };
+        deps.enforceRetention = [&](const BackupRequest& request, const HistoryEntry& entry, stop_token token) {
+            ++retentionCalls;
+            RuntimeRetentionService(history, historyFile, configs, app,retentionProcess,retentionTool).Request(request, entry);
+        };
+        BackupService service(deps);
+        const auto first = service.Run(req);
+        test.Expect(first.historyEntry && first.historyEntry->backupType == L"Full", "Auxiliary mode remains Full even with world Overwrite configured");
+        if (!first.historyEntry) continue;
+        const auto old = *first.historyEntry;
+        filesystem::last_write_time(first.archivePath, filesystem::file_time_type::clock::now() - chrono::hours(1));
+        if (scenario == "important") history.Mutate(cfg.configId, historyFile, configs, true,
+            [](auto& entries){entries.front().isImportant = true;return true;});
+        auto unrelated = old; unrelated.worldPath = (root / "another-source").wstring(); unrelated.worldName=L"other-source"; unrelated.backupFile = L"unrelated.7z";
+        history.Mutate(cfg.configId, historyFile, configs, true,
+            [&](auto& entries){entries.push_back(unrelated);return true;});
+        WriteFixture(first.archivePath.parent_path() / unrelated.backupFile, "other source");
+        failHistory = scenario == "history-failed";
+        FolderRewindFormat::StoragePaths auxiliaryStorage;
+        FolderRewindFormat::TryResolveStoragePaths(cfg.backupPath, old.worldName, old.worldPath, auxiliaryStorage);
+        const auto statePath = auxiliaryStorage.metadataDir / "state.json";
+        const auto oldState = ReadFixture(statePath);
+        const auto second = service.Run(req);
+        RuntimeRetentionService(history,historyFile,configs,app,retentionProcess,retentionTool).Pump();
+        test.Expect(!history.EntriesForConfig(config.configId)->size(), "Auxiliary backup history belongs to its config ID rather than UI selection");
+        test.Expect(ReadFixture(first.archivePath.parent_path() / unrelated.backupFile) == "other source", "Auxiliary retention never deletes another recorded source");
+        if (failHistory) {
+            test.Expect(!IsSuccessful(second.code) && retentionCalls == 1 && filesystem::exists(first.archivePath)
+                && history.EntriesForConfig(cfg.configId)->size() == 2 && ReadFixture(statePath) == oldState,
+                "Auxiliary history commit failure restores state and never runs retention");
+        } else {
+            const bool important = scenario == "important";
+            test.Expect(second.historyEntry && second.archivePath != first.archivePath && filesystem::exists(second.archivePath)
+                && filesystem::exists(first.archivePath) == important
+                && history.EntriesForConfig(cfg.configId)->size() == (important ? 3 : 2),
+                ("Auxiliary retention: " + scenario + " " + RuntimeRetentionService(history,historyFile,configs,app).Status(cfg.configId,{}).dump()).c_str());
+        }
+        auto alias = old; alias.worldPath = (source / ".").wstring();
+        test.Expect(ChainSafeRetention::SameAuxiliarySource(cfg, old, alias), "Auxiliary source paths are canonicalized");
+        alias.worldPath.clear();
+        test.Expect(!ChainSafeRetention::SameAuxiliarySource(cfg, old, alias)
+            && !ChainSafeRetention::SameAuxiliarySource(cfg, old, unrelated), "Unknown and different auxiliary source identities remain protected");
+        ChainSafeRetention::HistoryChanges changes; changes.auxiliarySource = true; changes.deletions = {old};
+        vector<HistoryEntry> latest{old}; latest.front().isImportant = true;
+        test.Expect(!ChainSafeRetention::ApplyHistoryChanges(cfg, latest, changes), "Concurrent important flag conflicts also protect auxiliary backups");
+        ChainSafeRetention::HistoryChanges rename; rename.auxiliarySource = true;
+        rename.renames.push_back({old, L"[Full] renamed.7z", L"Full"});
+        test.Expect(!ChainSafeRetention::ApplyHistoryChanges(cfg, latest, rename),
+            "Concurrent important flag conflicts protect renamed compaction targets too");
+        test.Expect(latest.front().backupFile == old.backupFile && latest.front().isImportant,
+            "Rejected compaction preserves the pinned exact filename and importance");
+    }
+
+
+    for (const string scenario : {"plain", "unrelated", "important", "referenced", "missing-record", "history-named"}) {
+        const auto root = temporaryRoot / ("overwrite-retention-" + scenario);
+        Config cfg = retentionConfig; cfg.backupPath = (root / "backups").wstring(); cfg.backupMode = 3;
+        FolderRewindFormat::StoragePaths paths;
+        FolderRewindFormat::TryResolveStoragePaths(cfg.backupPath, L"world", world.wstring(), paths);
+        auto old = oldEntry; old.backupFile = L"[Overwrite]-old.7z"; old.backupType = L"Overwrite";
+        old.isImportant = scenario == "important";
+        auto latest = old; latest.backupFile = L"[Overwrite]-latest.7z"; latest.isImportant = false;
+        WriteFixture(paths.backupSubDir / old.backupFile, "old payload");
+        WriteFixture(paths.backupSubDir / latest.backupFile, "latest payload");
+        filesystem::last_write_time(paths.backupSubDir / old.backupFile, filesystem::file_time_type::clock::now() - chrono::hours(1));
+        vector<HistoryEntry> entries{old, latest};
+        for (const auto& entry : entries) {
+            FolderRewindFormat::ChangeRecord record; record.archiveFileName = entry.backupFile; record.backupType = L"Overwrite";
+            test.Expect(FolderRewindMetadataStore::SaveRecord(paths.metadataDir, record), "Overwrite retention records persist");
+        }
+        if (scenario == "unrelated") {
+            WriteFixture(paths.backupSubDir / "README.md", "explanation");
+            WriteFixture(paths.backupSubDir / "random.zip", "unmanaged archive");
+        }
+        if (scenario == "referenced" || scenario == "missing-record" || scenario == "history-named") {
+            auto smart = old; smart.backupFile = scenario == "history-named" ? L"legacy.zip" : L"[Smart]-dependent.7z";
+            smart.backupType = L"Smart"; smart.isImportant = false; entries.push_back(smart);
+            WriteFixture(paths.backupSubDir / smart.backupFile, "dependent");
+            if (scenario == "referenced") {
+                FolderRewindFormat::ChangeRecord record; record.archiveFileName = smart.backupFile;
+                record.backupType = L"Smart"; record.previousBackupFileName = old.backupFile;
+                test.Expect(FolderRewindMetadataStore::SaveRecord(paths.metadataDir, record), "Reference record persists");
+            }
+        }
+        HistoryRepository repository; map<int,Config> configs{{1,cfg}};
+        test.Expect(repository.ReplaceAll({{cfg.configId,entries}}, root / "history.json", configs, true), "Overwrite history persists");
+        BackupRequest req; req.config = cfg;
+        AppPaths appPaths; appPaths.runtimeRoot = root / "runtime";
+        RuntimeRetentionService service(repository, root / "history.json", configs, appPaths,retentionProcess,retentionTool);
+        service.Enforce(req, latest);
+        const bool preserved = scenario != "plain" && scenario != "unrelated";
+        test.Expect(filesystem::exists(paths.backupSubDir / old.backupFile) == preserved
+            && ReadFixture(paths.backupSubDir / latest.backupFile) == "latest payload"
+            && repository.EntriesForConfig(cfg.configId)->size() == entries.size() - (preserved ? 0 : 1),
+            ("Overwrite retention: "+scenario+" "+service.Status(cfg.configId,{}).dump()).c_str());
+        if (preserved) test.Expect(ReadFixture(paths.backupSubDir / old.backupFile) == "old payload", "Preserved archive bytes are unchanged");
+        if (scenario == "unrelated") test.Expect(ReadFixture(paths.backupSubDir / "README.md") == "explanation"
+            && ReadFixture(paths.backupSubDir / "random.zip") == "unmanaged archive", "Unrelated files remain untouched");
+    }
+
+
 	auto runSmartRetention = [&](const filesystem::path& chainRoot,
-		bool importantTail, bool failMerge, bool cancelMerge, const string& message) {
+		bool importantTail, bool failMerge, bool cancelMerge, const string& message, bool includePartial = false) {
 		Config chainConfig = retentionConfig;
 		chainConfig.configId = L"chain-" + chainRoot.filename().wstring();
 		chainConfig.backupPath = (chainRoot / "backups").wstring();
@@ -946,6 +1628,17 @@ void RunBackupServiceTests(
 		HistoryRepository chainHistory;
 		FolderRewindHistoryStore::HistoryByConfigId chainItems;
 		chainItems[chainConfig.configId] = {full, smartOne, smartTwo};
+		HistoryEntry partial = full;
+		if (includePartial) {
+			partial.backupFile = L"[Partial]-island.7z"; partial.backupType = L"Partial"; partial.isPartialBackup = true;
+			partial.timestamp_str = L"2024-01-01T00:00:30";
+			WriteFixture(chainStorage.backupSubDir / partial.backupFile, "partial island");
+			FolderRewindFormat::ChangeRecord partialRecord;
+			partialRecord.archiveFileName = partial.backupFile; partialRecord.backupType = L"Partial";
+			partialRecord.fullFileList = {L"island.dat"}; partialRecord.addedFiles = partialRecord.fullFileList;
+			test.Expect(FolderRewindMetadataStore::SaveRecord(chainStorage.metadataDir, partialRecord), "Partial retention fixture writes standalone metadata");
+			chainItems[chainConfig.configId].push_back(partial);
+		}
 		const auto chainHistoryFile = chainRoot / "history.json";
 		test.Expect(chainHistory.ReplaceAll(
 			std::move(chainItems), chainHistoryFile, chainConfigs, true),
@@ -978,6 +1671,7 @@ void RunBackupServiceTests(
 				result.status = ProcessStatus::Succeeded;
 				return result;
 			}
+			if (!spec.arguments.empty() && spec.arguments.front() == L"t") { result.status = ProcessStatus::Succeeded; return result; }
 			if (!spec.arguments.empty() && spec.arguments.front() == L"x") {
 				filesystem::path destination;
 				for (const auto& argument : spec.arguments) {
@@ -1009,41 +1703,16 @@ void RunBackupServiceTests(
 		const auto remainingEntries = chainHistory.EntriesForConfig(chainConfig.configId);
 		const int archiveCount = static_cast<int>(distance(
 			filesystem::directory_iterator(chainStorage.backupSubDir),
-			filesystem::directory_iterator{}));
-		const bool expected = cancelMerge
-			? archiveCount == 3 && remainingEntries->size() == 3
-			: importantTail
-			? archiveCount == 2 && remainingEntries->size() == 2
-			: failMerge
-				? archiveCount == 3 && remainingEntries->size() == 3
-				: archiveCount == 1 && remainingEntries->size() == 1
-					&& FolderRewindFormat::IsFullLikeBackupType(
-						remainingEntries->front().backupType);
-		test.Expect(expected, message.c_str());
-		if (!importantTail && !failMerge && !cancelMerge) {
-			const auto finalEntry = remainingEntries->front();
-			FolderRewindFormat::ChangeRecord finalRecord;
-			FolderRewindFormat::MetadataState finalState;
-			const vector<wstring> expectedFullFiles = {
-				L"level.dat", L"one.dat", L"two.dat"};
-			test.Expect(FolderRewindMetadataStore::LoadRecord(
-				chainStorage.metadataDir, finalEntry.backupFile, finalRecord)
-				&& FolderRewindMetadataStore::LoadState(chainStorage.metadataDir, finalState)
-				&& finalEntry.backupFile == L"[Full]-Chain-2.7z"
-				&& finalEntry.backupType == L"Full"
-				&& finalRecord.archiveFileName == finalEntry.backupFile
-				&& finalRecord.backupType == L"Full"
-				&& finalRecord.basedOnFullBackup == finalEntry.backupFile
-				&& finalRecord.previousBackupFileName.empty()
-				&& finalRecord.fullFileList == expectedFullFiles
-				&& finalRecord.addedFiles == expectedFullFiles
-				&& finalRecord.modifiedFiles.empty()
-				&& finalRecord.deletedFiles.empty()
-				&& finalState.lastBackupFileName == finalEntry.backupFile
-				&& finalState.basedOnFullBackup == finalEntry.backupFile
-				&& filesystem::exists(chainStorage.backupSubDir / finalEntry.backupFile),
-				"Smart retention should repair the surviving archive metadata, history, and full-file lists");
+			filesystem::directory_iterator{})) - (includePartial ? 1 : 0);
+        test.Expect(archiveCount == 3 && remainingEntries->size() == (includePartial ? 4 : 3)
+            && filesystem::exists(chainStorage.backupSubDir / fullFile)
+            && filesystem::exists(chainStorage.backupSubDir / smartTwoFile), message.c_str());
+		if (includePartial) {
+			test.Expect(ReadFixture(chainStorage.backupSubDir / partial.backupFile) == "partial island"
+				&& any_of(remainingEntries->begin(), remainingEntries->end(), [&](const auto& entry) { return entry.backupFile == partial.backupFile && entry.isPartialBackup; }),
+				"Ordinary Smart retention preserves independent Partial archives and their history");
 		}
+
 	};
 
 	runSmartRetention(
@@ -1051,7 +1720,11 @@ void RunBackupServiceTests(
 		false,
 		false,
 		false,
-		"Runtime retention should merge a Full -> Smart -> Smart chain in Smart mode");
+		"Automatic retention keeps the exact Full -> Smart -> Smart recovery chain");
+	runSmartRetention(
+		temporaryRoot / "runtime-retention-smart-with-partial",
+		false, false, false,
+		"Ordinary retention preserves its active chain across an independent Partial snapshot", true);
 	runSmartRetention(
 		temporaryRoot / "runtime-retention-important",
 		true,

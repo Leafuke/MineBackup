@@ -91,9 +91,20 @@ void RunProfileConfigCatalogTests(
 		"Read-only catalog loading should ignore legacy special sections without writing JSON");
 
 	WriteText(config, StableProfile(false));
-	const auto legacy = ProfileConfigCatalogLoader::Load(config);
-	test.Expect(legacy.status == ProfileCatalogStatus::MigrationRequired,
-		"Profiles without stable identities should require GUI compatibility migration");
+	const auto missing = ProfileConfigCatalogLoader::Load(config);
+	test.Expect(missing.status == ProfileCatalogStatus::Invalid
+			&& any_of(missing.diagnostics.begin(), missing.diagnostics.end(), [](const auto& diagnostic) {
+				return diagnostic.eventId == "config.identity.missing";
+			}),
+		"Profiles require persisted stable identities");
+
+	WriteText(config, StableProfile() + "[Config2]\nConfigId=CONFIG-ID\n");
+	const auto duplicate = ProfileConfigCatalogLoader::Load(config);
+	test.Expect(duplicate.status == ProfileCatalogStatus::Invalid
+			&& any_of(duplicate.diagnostics.begin(), duplicate.diagnostics.end(), [](const auto& diagnostic) {
+				return diagnostic.eventId == "config.identity.duplicate";
+			}),
+		"ConfigIds that differ only by case must be rejected");
 
 	string invalidProfile = StableProfile();
 	invalidProfile.replace(invalidProfile.find("ZipLevel=5"), 10, "ZipLevel=not-a-number");
@@ -170,5 +181,16 @@ void RunProfileConfigCatalogTests(
 		"Repository prune should retain Config sections present in the desired snapshot");
 	test.Expect(prunedText.find("[SpCfg8]") != string::npos,
 		"Repository prune should retain legacy non-Config sections");
+    ProfileConfigRepository policyRepository(root / "policy.ini");
+    for (int mode = 0; mode <= 3; ++mode) for (int count : {0, 1, 100000}) {
+        auto policy = identityConfig; policy.backupMode = mode; policy.maxSmartBackupsPerFull = count;
+        test.Expect(policyRepository.Save({{1, policy}}, {}, true).success, "CLI policy saves every legal mode and count");
+        const auto policyLoaded = policyRepository.Load();
+        test.Expect(policyLoaded.IsUsable() && policyLoaded.configs.begin()->second.backupMode == mode
+            && policyLoaded.configs.begin()->second.maxSmartBackupsPerFull == count, "CLI policy roundtrip preserves overwrite and unlimited Smart");
+    }
+    auto invalidPolicy = identityConfig; invalidPolicy.backupMode = 4;
+    test.Expect(!policyRepository.Save({{1, invalidPolicy}}, {}, true).success, "CLI writer rejects invalid backup policies");
+
 }
 

@@ -9,7 +9,7 @@ on:
       release_tag:
         description: Existing annotated tag that points at this workflow commit
         required: true
-        default: v1.16.3
+        default: v1.17.0
         type: string
       omit_platform:
         description: Security-only waiver; normal releases must use none
@@ -49,6 +49,10 @@ jobs:
     needs: [windows, linux, macos]
     if: ${{ always() && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           name: minebackup-windows-restore-fixtures
@@ -65,7 +69,7 @@ jobs:
         shell: pwsh
         run: |
           $tool = (Resolve-Path .\fixtures\windows\7za.exe).Path
-          foreach ($archive in Get-ChildItem .\fixtures -Filter *.7z -Recurse) {
+          foreach ($archive in Get-ChildItem .\fixtures\*\*.7z -File) {
             $platform = $archive.BaseName.Split('-')[0]
             $output = Join-Path $env:RUNNER_TEMP ("restore-" + $archive.BaseName)
             & $tool x -y "-o$output" $archive.FullName
@@ -82,11 +86,19 @@ jobs:
             }
           }
 
+      - name: Restore real product chains and rebound history
+        shell: bash
+        run: python tests/cross_platform_product_restore.py --fixtures fixtures --platform windows --work-root "$RUNNER_TEMP"
+
   cross-restore-linux:
     runs-on: ubuntu-24.04
     needs: [windows, linux, macos]
     if: ${{ always() && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           name: minebackup-windows-restore-fixtures
@@ -105,7 +117,7 @@ jobs:
           set -euo pipefail
           tool="$PWD/fixtures/linux/7zz"
           chmod 0755 "$tool"
-          while IFS= read -r archive; do
+          for archive in fixtures/*/*.7z; do
             base="$(basename "$archive" .7z)"
             platform="${base%%-*}"
             output="$RUNNER_TEMP/restore-$base"
@@ -113,13 +125,21 @@ jobs:
             expected="$(find fixtures -name "$platform.txt" -type f | head -n 1)"
             actual="$(find "$output" -name "$platform.txt" -type f | head -n 1)"
             cmp "$expected" "$actual"
-          done < <(find fixtures -name '*.7z' -type f | sort)
+          done
+
+      - name: Restore real product chains and rebound history
+        shell: bash
+        run: python tests/cross_platform_product_restore.py --fixtures fixtures --platform linux --work-root "$RUNNER_TEMP"
 
   cross-restore-macos:
     runs-on: macos-15
     needs: [windows, linux, macos]
     if: ${{ always() && needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success' }}
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           name: minebackup-windows-restore-fixtures
@@ -138,7 +158,7 @@ jobs:
           set -euo pipefail
           tool="$PWD/fixtures/macos/7zz"
           chmod 0755 "$tool"
-          while IFS= read -r archive; do
+          for archive in fixtures/*/*.7z; do
             base="$(basename "$archive" .7z)"
             platform="${base%%-*}"
             output="$RUNNER_TEMP/restore-$base"
@@ -146,7 +166,11 @@ jobs:
             expected="$(find fixtures -name "$platform.txt" -type f | head -n 1)"
             actual="$(find "$output" -name "$platform.txt" -type f | head -n 1)"
             cmp "$expected" "$actual"
-          done < <(find fixtures -name '*.7z' -type f | sort)
+          done
+
+      - name: Restore real product chains and rebound history
+        shell: bash
+        run: python tests/cross_platform_product_restore.py --fixtures fixtures --platform macos --work-root "$RUNNER_TEMP"
 
   assemble:
     runs-on: ubuntu-24.04
@@ -274,6 +298,13 @@ jobs:
           name: minebackup-${{ needs.assemble.outputs.version }}-release-candidate
           path: candidate
 
+      - name: Checkout versioned release notes
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+          path: release-source
+          sparse-checkout: docs/release-notes
+
       - name: Create or resume draft for this exact tag
         shell: bash
         env:
@@ -297,6 +328,12 @@ jobs:
             echo
             echo "See \`release-manifest.json\` for asset hashes, dependency provenance and gate status."
           } >"$notes_file"
+          versioned_notes="release-source/docs/release-notes/$RELEASE_TAG.md"
+          if [[ -f "$versioned_notes" ]]; then
+            # Keep the gate/waiver statement even when using curated notes.
+            cat "$versioned_notes" <(printf '\n\n---\n\n') "$notes_file" >"$notes_file.curated"
+            mv "$notes_file.curated" "$notes_file"
+          fi
 
           if release_json="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" 2>/dev/null)"; then
             [[ "$(jq -r .draft <<<"$release_json")" == true ]] || {

@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "KnownUserFolders.h"
 
 #include <algorithm>
@@ -16,7 +17,7 @@
 
 namespace {
 
-using Path = std::filesystem::path;
+using Path = NativeFs::path;
 using KnownUserFolders::EnvironmentReader;
 using KnownUserFolders::FileReader;
 using KnownUserFolders::Platform;
@@ -32,9 +33,9 @@ std::optional<std::string> ReadEnvironment(std::string_view name) {
 
 std::optional<std::string> ReadTextFile(const Path& path) {
     std::error_code error;
-    if (!std::filesystem::is_regular_file(path, error) || error) return std::nullopt;
+    if (!NativeFs::is_regular_file(path, error) || error) return std::nullopt;
 
-    std::ifstream input(path, std::ios::binary);
+    NativeFs::ifstream input(path, std::ios::binary);
     if (!input.is_open()) return std::nullopt;
     std::string contents{
         std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
@@ -144,7 +145,7 @@ std::optional<Path> AbsoluteCandidate(
         Path path(*expanded);
         return IsAbsolute(path) ? std::optional<Path>(std::move(path)) : std::nullopt;
     }
-    catch (const std::filesystem::filesystem_error&) {
+    catch (const NativeFs::filesystem_error&) {
         return std::nullopt;
     }
 }
@@ -245,7 +246,7 @@ Resolver::Resolver(Dependencies dependencies)
     }
 }
 
-std::optional<std::filesystem::path> Resolver::ResolveDocuments() const {
+std::optional<NativeFs::path> Resolver::ResolveDocuments() const {
     switch (dependencies_.platform) {
     case Platform::Current:
         return std::nullopt;
@@ -273,7 +274,7 @@ std::optional<std::filesystem::path> Resolver::ResolveDocuments() const {
     return std::nullopt;
 }
 
-std::filesystem::path Resolver::ResolveRecommendedBackupRoot(const AppPaths& appPaths) const {
+NativeFs::path Resolver::ResolveRecommendedBackupRoot(const AppPaths& appPaths) const {
     if (const auto documents = ResolveDocuments()) {
         return *documents / RecommendedBackupDirectoryName;
     }

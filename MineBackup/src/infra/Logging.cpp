@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "Logging.h"
 
 #include <spdlog/async.h>
@@ -268,7 +269,7 @@ public:
                 logsDirectory_ = options.logsDirectory;
                 activeSessionPath_ = logsDirectory_ / ".active-session";
                 std::error_code markerError;
-                previousSessionAbnormal_ = std::filesystem::is_regular_file(
+                previousSessionAbnormal_ = NativeFs::is_regular_file(
                     activeSessionPath_, markerError) && !markerError;
                 reportPreviousAbnormalSession = previousSessionAbnormal_;
                 fileLevel_ = options.fileLevel;
@@ -510,9 +511,9 @@ private:
         bool fileActive = false;
         if (fileLevel_ != LogFileLevel::Off && !logsDirectory_.empty()) {
             try {
-                std::filesystem::create_directories(logsDirectory_);
+                NativeFs::create_directories(logsDirectory_);
 #ifdef _WIN32
-                const spdlog::filename_t filename = (logsDirectory_ / L"minebackup.log").wstring();
+                const spdlog::filename_t filename = NativePath::Io(logsDirectory_ / L"minebackup.log").wstring();
 #else
                 const spdlog::filename_t filename = (logsDirectory_ / "minebackup.log").string();
 #endif
@@ -570,12 +571,12 @@ private:
             return;
         }
         std::error_code error;
-        std::filesystem::create_directories(logsDirectory_, error);
+        NativeFs::create_directories(logsDirectory_, error);
         if (error) {
             SetBackendError(error.message());
             return;
         }
-        std::ofstream marker(activeSessionPath_, std::ios::binary | std::ios::trunc);
+        NativeFs::ofstream marker(activeSessionPath_, std::ios::binary | std::ios::trunc);
         if (!marker.is_open()) {
             SetBackendError("could not create the active logging session marker");
             return;
@@ -590,7 +591,7 @@ private:
     void RemoveActiveSessionMarkerLocked() noexcept {
         if (activeSessionPath_.empty()) return;
         std::error_code error;
-        std::filesystem::remove(activeSessionPath_, error);
+        NativeFs::remove(activeSessionPath_, error);
         if (error) SetBackendError(error.message());
     }
 
@@ -612,8 +613,8 @@ private:
     std::deque<std::shared_ptr<const LogRecord>> records_;
     std::deque<std::shared_ptr<const LogRecord>> startupRecords_;
     std::shared_ptr<spdlog::logger> logger_;
-    std::filesystem::path logsDirectory_;
-    std::filesystem::path activeSessionPath_;
+    NativeFs::path logsDirectory_;
+    NativeFs::path activeSessionPath_;
     std::string sessionId_;
     std::string applicationVersion_;
     std::string lastBackendError_;

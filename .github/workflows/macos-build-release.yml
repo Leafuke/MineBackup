@@ -28,7 +28,7 @@ jobs:
           test "$(uname -m)" = arm64
           git init build/7zip-zstd
           git -C build/7zip-zstd remote add origin https://github.com/mcmilk/7-Zip-zstd.git
-          git -C build/7zip-zstd fetch --depth 1 origin 2dcb6815c0e6877988171c47e1824b86172ff3b2
+          git -C build/7zip-zstd fetch --depth 1 origin 07f03a46ef7642bf9ace70070d8874d2b92b4e70
           git -C build/7zip-zstd checkout --detach FETCH_HEAD
           bash packaging/macos/build-sevenzip.sh \
             build/7zip-zstd build/package-inputs/7zz
@@ -88,6 +88,15 @@ jobs:
             build/cross-restore/macos-lzma2.7z build/cross-restore/macos.txt
           build/cross-restore/7zz a -y -t7z -m0=zstd \
             build/cross-restore/macos-zstd.7z build/cross-restore/macos.txt
+
+      - name: Create product-level portable chains
+        if: matrix.runner == 'macos-15'
+        run: |
+          cp build/macos-arm64/minebackup_restore_fixture_driver build/cross-restore/restore-driver
+          cp build/macos-arm64/bin/minebackup-cli build/cross-restore/minebackup-cli
+          for method in LZMA2 zstd; do
+            build/cross-restore/restore-driver produce "build/cross-restore/product-$method" build/cross-restore/7zz "$method"
+          done
 
       - name: Run from a read-only app bundle
         run: |

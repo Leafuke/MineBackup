@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "KnotLinkPackageManager.h"
 
 #include "AppPaths.h"
@@ -71,10 +72,10 @@ KnotLinkPackageInstallResult DownloadAndOpenCurrentKnotLinkPackage(
         return output;
     }
 
-    const std::filesystem::path destination =
+    const NativeFs::path destination =
         paths.cacheRoot / L"KnotLinkService" /
-        std::filesystem::path(package.version) /
-        std::filesystem::path(package.fileName);
+        NativeFs::path(package.version) /
+        NativeFs::path(package.fileName);
     NetworkDownloadResult lastDownload;
     for (const auto& candidate :
          std::vector<std::string>{package.officialUrl, package.mirrorUrl}) {
@@ -101,7 +102,7 @@ KnotLinkPackageInstallResult DownloadAndOpenCurrentKnotLinkPackage(
     }
 
     std::error_code error;
-    const auto size = std::filesystem::file_size(destination, error);
+    const auto size = NativeFs::file_size(destination, error);
     if (error || size == 0 ||
         size > NetworkService::MaximumDownloadBytes) {
         output.error =
@@ -118,11 +119,11 @@ KnotLinkPackageInstallResult DownloadAndOpenCurrentKnotLinkPackage(
 }
 
 bool OpenKnotLinkPackage(
-    const std::filesystem::path& packagePath,
+    const NativeFs::path& packagePath,
     std::wstring& error) {
     std::error_code filesystemError;
     if (!packagePath.is_absolute() ||
-        !std::filesystem::is_regular_file(packagePath, filesystemError) ||
+        !NativeFs::is_regular_file(packagePath, filesystemError) ||
         filesystemError) {
         error = L"The KnotLinkService installer file is unavailable.";
         return false;

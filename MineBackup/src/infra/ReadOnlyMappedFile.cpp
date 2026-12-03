@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ReadOnlyMappedFile.h"
 
 #include <limits>
@@ -42,14 +43,14 @@ ReadOnlyMappedFile& ReadOnlyMappedFile::operator=(ReadOnlyMappedFile&& other) no
 }
 
 bool ReadOnlyMappedFile::Open(
-    const std::filesystem::path& path,
+    const NativeFs::path& path,
     std::error_code& error) noexcept {
     Close();
     error.clear();
 
 #ifdef _WIN32
     HANDLE file = CreateFileW(
-        path.c_str(),
+        NativePath::Io(path).c_str(),
         GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,

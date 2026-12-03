@@ -50,3 +50,5 @@ foreach ($library in $forbidden) {
 
 Write-Host "Windows console subsystem and dependency audit passed."
 Write-Host $dependents
+
+& (Join-Path $PSScriptRoot "VerifyWindowsManifest.ps1") -Executable $Executable

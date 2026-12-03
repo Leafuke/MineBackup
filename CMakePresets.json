@@ -7,16 +7,7 @@
       "displayName": "Windows MSVC x64",
       "generator": "Visual Studio 18 2026",
       "architecture": "x64",
-      "binaryDir": "${sourceDir}/build/windows-msvc-x64",
-      "cacheVariables": { "MINEBACKUP_ENABLE_V15_MIGRATION": "ON" }
-    },
-    {
-      "name": "windows-msvc-x64-no-v15",
-      "displayName": "Windows MSVC x64 without v1.15 adapter",
-      "generator": "Visual Studio 18 2026",
-      "architecture": "x64",
-      "binaryDir": "${sourceDir}/build/windows-msvc-x64-no-v15",
-      "cacheVariables": { "MINEBACKUP_ENABLE_V15_MIGRATION": "OFF" }
+      "binaryDir": "${sourceDir}/build/windows-msvc-x64"
     },
     {
       "name": "windows-msvc-x64-cli-only",
@@ -26,8 +17,7 @@
       "binaryDir": "${sourceDir}/build/windows-cli-only",
       "cacheVariables": {
         "MINEBACKUP_BUILD_GUI": "OFF",
-        "MINEBACKUP_BUILD_CLI": "ON",
-        "MINEBACKUP_ENABLE_V15_MIGRATION": "OFF"
+        "MINEBACKUP_BUILD_CLI": "ON"
       }
     },
     {
@@ -36,8 +26,7 @@
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/linux-x64",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
-        "MINEBACKUP_ENABLE_V15_MIGRATION": "ON"
+        "CMAKE_BUILD_TYPE": "Release"
       }
     },
     {
@@ -48,8 +37,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "MINEBACKUP_BUILD_GUI": "OFF",
-        "MINEBACKUP_BUILD_CLI": "ON",
-        "MINEBACKUP_ENABLE_V15_MIGRATION": "OFF"
+        "MINEBACKUP_BUILD_CLI": "ON"
       }
     },
     {
@@ -60,8 +48,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_OSX_ARCHITECTURES": "arm64",
-        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
-        "MINEBACKUP_ENABLE_V15_MIGRATION": "ON"
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0"
       }
     },
     {
@@ -74,8 +61,7 @@
         "CMAKE_OSX_ARCHITECTURES": "arm64",
         "CMAKE_OSX_DEPLOYMENT_TARGET": "15.0",
         "MINEBACKUP_BUILD_GUI": "OFF",
-        "MINEBACKUP_BUILD_CLI": "ON",
-        "MINEBACKUP_ENABLE_V15_MIGRATION": "OFF"
+        "MINEBACKUP_BUILD_CLI": "ON"
       }
     }
   ],
@@ -83,11 +69,6 @@
     {
       "name": "windows-msvc-x64-release",
       "configurePreset": "windows-msvc-x64",
-      "configuration": "Release"
-    },
-    {
-      "name": "windows-msvc-x64-no-v15-release",
-      "configurePreset": "windows-msvc-x64-no-v15",
       "configuration": "Release"
     },
     {
@@ -100,12 +81,6 @@
     {
       "name": "windows-msvc-x64-release",
       "configurePreset": "windows-msvc-x64",
-      "configuration": "Release",
-      "output": { "outputOnFailure": true }
-    },
-    {
-      "name": "windows-msvc-x64-no-v15-release",
-      "configurePreset": "windows-msvc-x64-no-v15",
       "configuration": "Release",
       "output": { "outputOnFailure": true }
     },

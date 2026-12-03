@@ -11,7 +11,7 @@ seven_zip="$(realpath "$2")"
 output_dir="$(mkdir -p "$3" && cd "$3" && pwd)"
 version="$4"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-seven_zip_version=26.02-zs-v1.5.7-r2
+seven_zip_version=26.05-zs-v1.5.7-r1
 identity="${MINEBACKUP_CODESIGN_IDENTITY:--}"
 work="$output_dir/.macos-package-work"
 dmg="$output_dir/MineBackup-${version}-macos-arm64.dmg"
@@ -41,6 +41,8 @@ install -m 0644 "$repo_root/LICENSES/7zip-zstd.txt" \
   "$app/Contents/Resources/licenses/7zip-zstd.txt"
 install -m 0644 "$repo_root/LICENSES/rclone.txt" \
   "$app/Contents/Resources/licenses/rclone.txt"
+install -m 0644 "$repo_root/LICENSES/nlohmann-json.txt" \
+  "$app/Contents/Resources/licenses/nlohmann-json.txt"
 
 # Sign from the innermost executable outward. Deliberately never use --deep.
 codesign --force --sign "$identity" --timestamp=none \

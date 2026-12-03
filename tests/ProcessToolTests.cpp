@@ -4,10 +4,7 @@
 #include "FolderRewindFormat.h"
 #include "FolderRewindHistoryStore.h"
 #include "FolderRewindMetadataStore.h"
-#include "MigrationCoordinator.h"
 #include "SingleInstanceService.h"
-#include "LegacyLocationDiscovery.h"
-#include "LegacyLocationMigration.h"
 #include "Logging.h"
 #include "KnotLinkPackageManager.h"
 #include "ProcessRunner.h"
@@ -153,8 +150,8 @@ void TestExternalToolManager(TestContext& test, const std::filesystem::path& roo
     const auto manifestPath = asset.parent_path() / "tool-manifest.json";
     const std::string manifestText = ReadText(manifestPath);
     test.Expect(manifestText.find(ExternalToolManager::SevenZipWindowsSha256) != std::string::npos
-        && manifestText.find("1.74.4") != std::string::npos
-        && manifestText.find("ef097ef9de37a57feb7d9f9c7afb34148ad3c65be8025f1d8f7f521554a701ea") != std::string::npos,
+        && manifestText.find(wstring_to_utf8(ExternalToolManager::RcloneVersion)) != std::string::npos
+        && manifestText.find("8b4fd2737ade4e70c057ef4a49deb7cffe94b0fb9d7587c189d149823f21a1dc") != std::string::npos,
         "the auditable tool manifest should match compiled Windows pins");
     std::string assetHash;
     std::wstring hashError;
@@ -207,10 +204,23 @@ void TestExternalToolManager(TestContext& test, const std::filesystem::path& roo
     const auto userRclone = root / "user-rclone.exe";
     const auto managedRclone = paths.toolsRoot / L"rclone" / L"versions"
         / ExternalToolManager::RcloneVersion / L"rclone.exe";
+    const auto previousRclone = paths.toolsRoot / L"rclone" / L"versions" / L"1.74.4" / L"rclone.exe";
+    std::filesystem::create_directories(previousRclone.parent_path());
+    std::filesystem::copy_file(testExecutable, previousRclone);
+    auto rclone = ExternalToolManager::ResolveRclone({}, paths);
+    test.Expect(rclone.available && rclone.source == ExternalToolSource::Managed
+        && rclone.executable == previousRclone,
+        "the existing managed rclone should remain available before the upgrade");
+
     std::filesystem::create_directories(managedRclone.parent_path());
-    std::filesystem::copy_file(testExecutable, userRclone);
     std::filesystem::copy_file(testExecutable, managedRclone);
-    auto rclone = ExternalToolManager::ResolveRclone(userRclone, paths);
+    rclone = ExternalToolManager::ResolveRclone({}, paths);
+    test.Expect(rclone.available && rclone.source == ExternalToolSource::Managed
+        && rclone.executable == managedRclone,
+        "the new managed rclone should take priority once installed");
+
+    std::filesystem::copy_file(testExecutable, userRclone);
+    rclone = ExternalToolManager::ResolveRclone(userRclone, paths);
     test.Expect(rclone.available && rclone.source == ExternalToolSource::User
         && rclone.executable == userRclone,
         "an absolute verified user rclone should take priority over a managed version");
@@ -220,8 +230,7 @@ void TestExternalToolManager(TestContext& test, const std::filesystem::path& roo
         "an invalid user rclone should visibly fall back to the managed pinned version");
 
     std::filesystem::remove_all(managedRclone.parent_path());
-    const auto previousVersion = paths.toolsRoot / "rclone" / "versions" / "1.70.0" / "sentinel.txt";
-    std::filesystem::create_directories(previousVersion.parent_path());
+    const auto previousVersion = previousRclone.parent_path() / "sentinel.txt";
     std::ofstream(previousVersion) << "current-version-remains";
     auto backend = std::make_shared<FakeNetworkBackend>();
     backend->body = "not-the-pinned-rclone-archive";
@@ -286,6 +295,31 @@ void TestPortableConfigDocument(TestContext& test) {
     test.Expect(PortableConfigDocument::Parse(serialized, parsed, error)
         && parsed.configs.at(localConfig.configId).zipMethod == L"zstd",
         "portable configuration should round-trip its explicit whitelist");
+    for (int mode = BackupPolicy::MinimumMode; mode <= BackupPolicy::MaximumMode; ++mode) {
+        for (int count : {0, 1, 100000}) {
+            auto legal = local; legal[0].backupMode = mode; legal[0].maxSmartBackupsPerFull = count;
+            PortableConfigDocument roundtrip;
+            test.Expect(PortableConfigDocument::Parse(PortableConfigDocument::FromLocalConfigs(legal).Serialize(), roundtrip, error)
+                && roundtrip.configs.at(localConfig.configId).backupMode == mode
+                && roundtrip.configs.at(localConfig.configId).maxSmartBackupsPerFull == count,
+                "portable policy supports all legacy numeric modes and unlimited Smart count");
+        }
+    }
+    for (int count : {-1, 100001}) {
+        auto illegal = local; illegal[0].maxSmartBackupsPerFull = count;
+        test.Expect(!PortableConfigDocument::Parse(PortableConfigDocument::FromLocalConfigs(illegal).Serialize(), parsed, error),
+            "portable policies reject negative and excessive Smart counts");
+    }
+    for (int mode : {-1, 4}) {
+        auto illegal = local; illegal[0].backupMode = mode;
+        test.Expect(!PortableConfigDocument::Parse(PortableConfigDocument::FromLocalConfigs(illegal).Serialize(), parsed, error),
+            "portable policies reject negative and excessive backup modes");
+    }
+    auto fractional = serialized;
+    const auto modePosition = fractional.find("\"mode\": 1");
+    if (modePosition != std::string::npos) fractional.replace(modePosition, std::string("\"mode\": 1").size(), "\"mode\": 1.5");
+    test.Expect(!PortableConfigDocument::Parse(fractional, parsed, error), "portable policies reject noninteger modes");
+
     PortableConfigDocument invalid;
     test.Expect(!PortableConfigDocument::Parse(R"({"schemaVersion":99,"configs":{}})", invalid, error),
         "an unknown portable configuration schema should be rejected");

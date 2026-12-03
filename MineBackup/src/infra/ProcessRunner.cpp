@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "ProcessRunner.h"
 
 #include "text_to_text.h"
@@ -14,6 +15,9 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <objbase.h>
+#include <winioctl.h>
+#include <cstring>
 #else
 #include <cerrno>
 #include <csignal>
@@ -41,6 +45,66 @@ void AppendBounded(string& destination, const char* data, size_t count, size_t m
 }
 
 #ifdef _WIN32
+
+// CreateProcessW cannot accept a long current directory. Keep tool input names
+// relative through a private alias without changing process-wide cwd or storage.
+class WindowsWorkingDirectory {
+    NativeFs::path path_, alias_;
+public:
+    ~WindowsWorkingDirectory() {
+        // Remove only the owned reparse point, never enumerate its target.
+        if (!alias_.empty()) RemoveDirectoryW(NativePath::Io(alias_).c_str());
+    }
+    bool Prepare(const NativeFs::path& requested, wstring& error) {
+        path_ = requested;
+        std::error_code ec;
+        const auto target = requested.empty() ? NativeFs::current_path(ec) : NativeFs::absolute(requested, ec);
+        if (ec) { error = L"Could not resolve the process working directory."; return false; }
+        if (target.wstring().size() < MAX_PATH - 12) return true;
+        const auto base = NativeFs::temp_directory_path(ec);
+        GUID id{}; wchar_t name[40]{};
+        if (ec || base.wstring().size() > 180 || FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, name, 40)) {
+            error = L"A short writable temporary directory is required to launch a tool from a long directory."; return false;
+        }
+        const auto candidate = base / (wstring(L"mb-cwd-") + name);
+        const auto logical = NativePath::Logical(target);
+        if (logical.native().rfind(L"\\\\", 0) == 0) {
+            if (!CreateSymbolicLinkW(NativePath::Io(candidate).c_str(), NativePath::Io(target).c_str(),
+                    SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2)) {
+                error = L"A long UNC working directory requires permission to create a temporary directory symbolic link."; return false;
+            }
+            alias_ = candidate;
+        } else {
+            if (!CreateDirectoryW(NativePath::Io(candidate).c_str(), nullptr)) {
+                error = L"Could not exclusively create a temporary working-directory alias."; return false;
+            }
+            alias_ = candidate;
+            auto substitute = NativePath::Io(target).wstring(); substitute.replace(0, 4, L"\\??\\");
+            const auto print = logical.wstring();
+            struct Header { DWORD tag; WORD length, reserved, subOffset, subLength, printOffset, printLength; };
+            static_assert(sizeof(Header) == 16);
+            const auto subBytes = substitute.size() * sizeof(wchar_t), printBytes = print.size() * sizeof(wchar_t);
+            const auto bytes = sizeof(Header) + subBytes + printBytes + 2 * sizeof(wchar_t);
+            if (bytes > MAXIMUM_REPARSE_DATA_BUFFER_SIZE) { error = L"The working-directory alias exceeds the reparse buffer limit."; return false; }
+            vector<unsigned char> data(bytes, 0);
+            Header header{IO_REPARSE_TAG_MOUNT_POINT, static_cast<WORD>(bytes - 8), 0, 0,
+                static_cast<WORD>(subBytes), static_cast<WORD>(subBytes + sizeof(wchar_t)), static_cast<WORD>(printBytes)};
+            memcpy(data.data(), &header, sizeof(header));
+            memcpy(data.data() + sizeof(header), substitute.data(), subBytes);
+            memcpy(data.data() + sizeof(header) + subBytes + sizeof(wchar_t), print.data(), printBytes);
+            HANDLE link = CreateFileW(NativePath::Io(alias_).c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            DWORD returned = 0;
+            const bool installed = link != INVALID_HANDLE_VALUE && DeviceIoControl(link, FSCTL_SET_REPARSE_POINT,
+                data.data(), static_cast<DWORD>(data.size()), nullptr, 0, &returned, nullptr);
+            if (link != INVALID_HANDLE_VALUE) CloseHandle(link);
+            if (!installed) { error = L"Could not create a temporary working-directory junction."; return false; }
+        }
+        if (!NativeFs::equivalent(alias_, target, ec) || ec) { error = L"The temporary working-directory alias could not be verified."; return false; }
+        path_ = alias_; return true;
+    }
+    const NativeFs::path& Path() const { return path_; }
+};
 
 wstring QuoteWindowsArgument(const wstring& argument) {
     if (argument.empty()) return L"\"\"";
@@ -86,6 +150,8 @@ ProcessResult RunPlatform(const ProcessSpec& spec, stop_token stopToken) {
         return result;
     }
 
+    WindowsWorkingDirectory cwd;
+    if (!cwd.Prepare(spec.workingDirectory, result.error)) return result;
     SECURITY_ATTRIBUTES inheritable{sizeof(inheritable), nullptr, TRUE};
     HANDLE stdoutRead = nullptr, stdoutWrite = nullptr, stderrRead = nullptr, stderrWrite = nullptr;
     if (!CreatePipe(&stdoutRead, &stdoutWrite, &inheritable, 0)
@@ -124,9 +190,12 @@ ProcessResult RunPlatform(const ProcessSpec& spec, stop_token stopToken) {
 
     DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED;
     if (spec.useLowPriority) flags |= BELOW_NORMAL_PRIORITY_CLASS;
-    const wchar_t* workingDirectory = spec.workingDirectory.empty() ? nullptr : spec.workingDirectory.c_str();
-    const BOOL created = CreateProcessW(spec.executable.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
+    const auto nativeWorkingDirectory=NativePath::Io(cwd.Path());
+    const wchar_t* workingDirectory = cwd.Path().empty() ? nullptr : nativeWorkingDirectory.c_str();
+    const auto nativeExecutable=spec.executable.has_parent_path()?NativePath::Io(spec.executable):spec.executable;
+    const BOOL created = CreateProcessW(nativeExecutable.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
         flags, nullptr, workingDirectory, &startup, &process);
+    const auto createError = created ? ERROR_SUCCESS : GetLastError();
     CloseHandle(stdoutWrite);
     CloseHandle(stderrWrite);
     if (!created || !AssignProcessToJobObject(job, process.hProcess)) {
@@ -136,7 +205,7 @@ ProcessResult RunPlatform(const ProcessSpec& spec, stop_token stopToken) {
             CloseHandle(process.hProcess);
         }
         CloseHandle(job); CloseHandle(stdoutRead); CloseHandle(stderrRead);
-        result.error = created ? L"Could not assign the process to its lifetime job." : L"Could not start the process.";
+        result.error = created ? L"Could not assign the process to its lifetime job." : L"Could not start the process (win32=" + to_wstring(createError) + L").";
         return result;
     }
     ResumeThread(process.hThread);

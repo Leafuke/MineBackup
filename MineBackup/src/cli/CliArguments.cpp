@@ -1,3 +1,4 @@
+#include "NativePath.h"
 #include "CliArguments.h"
 
 #include "text_to_text.h"
@@ -32,6 +33,8 @@ string CliCommandName(CliCommand command) {
 	case CliCommand::ConfigList: return "config.list";
 	case CliCommand::ConfigShow: return "config.show";
 	case CliCommand::WorldList: return "world.list";
+	case CliCommand::RetentionStatus: return "retention.status";
+    case CliCommand::RetentionRun: return "retention.run";
 	case CliCommand::HistoryList: return "history.list";
 	case CliCommand::JobList: return "job.list";
 	case CliCommand::JobShow: return "job.show";
@@ -58,6 +61,13 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 		if (argument == L"--prune") { result.options.prune = true; continue; }
 		if (argument == L"--confirm-prune") { result.options.confirmPrune = true; continue; }
 		if (argument == L"--dry-run") { result.options.dryRun = true; continue; }
+        if (argument == L"--compact") { result.options.compact = true; continue; }
+        if (argument == L"--goal") {
+            if (++index >= arguments.size() || (arguments[index] != L"space" && arguments[index] != L"count")) {
+                AddParseError(result, "cli.retention.goal", "--goal requires space or count"); return result;
+            }
+            result.options.retentionGoal=arguments[index]; continue;
+        }
 		if (argument == L"--latest") { result.options.latest = true; continue; }
 		if (argument == L"--confirm") { result.options.confirm = true; continue; }
 		if (argument == L"--help" || argument == L"-h") {
@@ -75,7 +85,7 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 				AddParseError(result, "cli.argument.missing_value", "--data-dir requires a path.");
 				return result;
 			}
-			result.options.dataDirectory = filesystem::path(arguments[index]);
+			result.options.dataDirectory = NativeFs::path(arguments[index]);
 			continue;
 		}
 		if (argument == L"--log-level") {
@@ -130,7 +140,7 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 				AddParseError(result, "cli.argument.missing_value", "--backup requires an archive file.");
 				return result;
 			}
-			result.options.backupPath = filesystem::path(arguments[index]);
+			result.options.backupPath = NativeFs::path(arguments[index]);
 			continue;
 		}
 		if (argument == L"--mode") {
@@ -151,7 +161,7 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 				AddParseError(result, "cli.argument.missing_value", "--file requires a manifest path.");
 				return result;
 			}
-			result.options.filePath = filesystem::path(arguments[index]);
+			result.options.filePath = NativeFs::path(arguments[index]);
 			continue;
 		}
 		if (argument == L"--output") {
@@ -159,7 +169,7 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 				AddParseError(result, "cli.argument.missing_value", "--output requires a path.");
 				return result;
 			}
-			result.options.outputPath = filesystem::path(arguments[index]);
+			result.options.outputPath = NativeFs::path(arguments[index]);
 			continue;
 		}
 		if (!argument.empty() && argument.front() == L'-') {
@@ -185,6 +195,8 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 	else if (positional == vector<wstring>{L"config", L"list"}) result.options.command = CliCommand::ConfigList;
 	else if (positional == vector<wstring>{L"config", L"show"}) result.options.command = CliCommand::ConfigShow;
 	else if (positional == vector<wstring>{L"world", L"list"}) result.options.command = CliCommand::WorldList;
+	else if (positional == vector<wstring>{L"retention", L"status"}) result.options.command = CliCommand::RetentionStatus;
+	else if (positional == vector<wstring>{L"retention", L"run"}) result.options.command = CliCommand::RetentionRun;
 	else if (positional == vector<wstring>{L"history", L"list"}) result.options.command = CliCommand::HistoryList;
 	else if (positional == vector<wstring>{L"job", L"list"}) result.options.command = CliCommand::JobList;
 	else if (positional == vector<wstring>{L"job", L"show"}) result.options.command = CliCommand::JobShow;
@@ -196,7 +208,18 @@ CliParseResult ParseCliArguments(const vector<wstring>& arguments) {
 		AddParseError(result, "cli.command.invalid", "Unknown command or extra positional arguments.");
 		return result;
 	}
-	if ((result.options.command == CliCommand::WorldList
+	if ((result.options.compact || !result.options.retentionGoal.empty()) &&
+        (result.options.command != CliCommand::RetentionRun || !result.options.compact)) {
+        AddParseError(result, "cli.retention.options", "--goal requires retention run --compact."); return result;
+    }
+    if (result.options.command == CliCommand::RetentionRun && result.options.confirm == result.options.dryRun) {
+        AddParseError(result, "cli.retention.confirm", "Select either --dry-run or --confirm."); return result;
+    }
+    if (result.options.command == CliCommand::RetentionStatus && (result.options.confirm || result.options.dryRun)) {
+        AddParseError(result, "cli.retention.status_options", "retention status is read-only."); return result;
+    }
+    if ((result.options.command == CliCommand::RetentionRun || result.options.command == CliCommand::RetentionStatus
+            || result.options.command == CliCommand::WorldList
 			|| result.options.command == CliCommand::ConfigShow
 			|| result.options.command == CliCommand::HistoryList
 			|| result.options.command == CliCommand::Backup
@@ -280,6 +303,8 @@ void PrintCliHelp() {
 		<< "  minebackup-cli [global options] config list\n"
 		<< "  minebackup-cli [global options] config show --config <ConfigId>\n"
 		<< "  minebackup-cli [global options] world list --config <ConfigId>\n"
+		<< "  minebackup-cli [global options] retention status --config <ConfigId> [--world <path>]\n"
+		<< "  minebackup-cli [global options] retention run --config <ConfigId> [--world <path>] [--compact [--goal space|count]] (--dry-run | --confirm)\n"
 		<< "  minebackup-cli [global options] history list --config <ConfigId> --world <relative-path>\n"
 		<< "  minebackup-cli [global options] job list\n"
 		<< "  minebackup-cli [global options] job show --job <JobId>\n"

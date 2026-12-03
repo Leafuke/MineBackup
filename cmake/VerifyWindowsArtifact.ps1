@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $resolved = (Resolve-Path -LiteralPath $Executable).Path
 $version = (Get-Item -LiteralPath $resolved).VersionInfo
-if ($version.FileVersion -ne '1.16.3' -or $version.ProductVersion -ne '1.16.3') {
+if ($version.FileVersion -ne '1.17.0' -or $version.ProductVersion -ne '1.17.0') {
     throw "Unexpected version metadata: file=$($version.FileVersion), product=$($version.ProductVersion)"
 }
 
@@ -109,3 +109,5 @@ foreach ($pattern in $forbidden) {
 }
 
 Write-Host "Verified Windows artifact: $resolved"
+
+& (Join-Path $PSScriptRoot "VerifyWindowsManifest.ps1") -Executable $Executable

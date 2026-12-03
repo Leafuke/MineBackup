@@ -1,3 +1,6 @@
+#include "NativePath.h"
+#include <condition_variable>
+#include "ProfileTransaction.h"
 #include "CliApplication.h"
 
 #include "AppPaths.h"
@@ -49,19 +52,19 @@ struct DirectoryProbe {
 	string detail;
 };
 
-DirectoryProbe ProbeWritableDirectory(const filesystem::path& directory) {
+DirectoryProbe ProbeWritableDirectory(const NativeFs::path& directory) {
 	DirectoryProbe result;
 	error_code error;
-	filesystem::create_directories(directory, error);
-	if (error || !filesystem::is_directory(directory, error) || error) {
+	NativeFs::create_directories(directory, error);
+	if (error || !NativeFs::is_directory(directory, error) || error) {
 		result.detail = error ? error.message() : "not a directory";
 		return result;
 	}
 	const auto nonce = chrono::steady_clock::now().time_since_epoch().count();
-	const filesystem::path probe = directory
+	const NativeFs::path probe = directory
 		/ (L".minebackup-doctor-write-probe-" + to_wstring(nonce));
 	{
-		ofstream output(probe, ios::binary | ios::trunc);
+		NativeFs::ofstream output(probe, ios::binary | ios::trunc);
 		if (!output.is_open()) {
 			result.detail = "unable to create a probe file";
 			return result;
@@ -71,11 +74,11 @@ DirectoryProbe ProbeWritableDirectory(const filesystem::path& directory) {
 		if (!output.good()) {
 			result.detail = "unable to flush a probe file";
 			output.close();
-			filesystem::remove(probe, error);
+			NativeFs::remove(probe, error);
 			return result;
 		}
 	}
-	filesystem::remove(probe, error);
+	NativeFs::remove(probe, error);
 	if (error) {
 		result.detail = "probe file could not be removed: " + error.message();
 		return result;
@@ -103,7 +106,7 @@ wstring RcloneRemoteName(const wstring& remotePath) {
 }
 
 bool RcloneRemoteConfigured(
-	const filesystem::path& executable,
+	const NativeFs::path& executable,
 	const wstring& remoteName,
 	string& detail) {
 	ProcessSpec spec;
@@ -133,7 +136,6 @@ bool RcloneRemoteConfigured(
 OperationCode CatalogCode(ProfileCatalogStatus status) {
 	switch (status) {
 	case ProfileCatalogStatus::Loaded: return OperationCode::Success;
-	case ProfileCatalogStatus::MigrationRequired: return OperationCode::MigrationRequired;
 	case ProfileCatalogStatus::Missing:
 	case ProfileCatalogStatus::Invalid: return OperationCode::InvalidProfile;
 	}
@@ -170,7 +172,7 @@ CliResult WorldList(const ProfileConfigCatalog& catalog, const CliOptions& optio
 		result.data["worlds"].push_back({
 			{"path", wstring_to_utf8(path)},
 			{"description", wstring_to_utf8(description)},
-			{"exists", filesystem::is_directory(filesystem::path(config->saveRoot) / path)}});
+			{"exists", NativeFs::is_directory(NativeFs::path(config->saveRoot) / path)}});
 	}
 	return result;
 }
@@ -199,7 +201,7 @@ CliResult HistoryList(
 		return result;
 	}
 	HistoryRepository localHistory;
-	if (!sharedHistory && filesystem::exists(paths.HistoryFile())
+	if (!sharedHistory && NativeFs::exists(paths.HistoryFile())
 		&& !localHistory.Load(paths.HistoryFile(), catalog.configs)) {
 		result.code = OperationCode::InvalidProfile;
 		result.diagnostics.push_back({
@@ -226,8 +228,8 @@ CliResult HistoryList(
 	return result;
 }
 
-size_t CountIgnoredSpecialSections(const filesystem::path& configFile) {
-	ifstream input(configFile, ios::binary);
+size_t CountIgnoredSpecialSections(const NativeFs::path& configFile) {
+	NativeFs::ifstream input(configFile, ios::binary);
 	size_t count = 0;
 	for (string line; getline(input, line);) {
 		if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -315,7 +317,7 @@ RestoreCommandContext ResolveRestoreCommand(
 	if (!FolderRewindFormat::TryResolveStoragePaths(
 			config->backupPath,
 			normalized,
-			(filesystem::path(config->saveRoot) / normalized).wstring(),
+			(NativeFs::path(config->saveRoot) / normalized).wstring(),
 			storagePaths)) {
 		context.code = OperationCode::InvalidArguments;
 		context.diagnostics.push_back({"restore.storage.invalid", DiagnosticSeverity::Error,
@@ -327,7 +329,7 @@ RestoreCommandContext ResolveRestoreCommand(
 		if (!MatchesWorldHistory(*current, *config, normalized)) continue;
 		const auto candidate = storagePaths.backupSubDir / current->backupFile;
 		error_code error;
-		if (!filesystem::is_regular_file(candidate, error) || error) continue;
+		if (!NativeFs::is_regular_file(candidate, error) || error) continue;
 		context.request.archive = current->backupFile;
 		return context;
 	}
@@ -514,7 +516,7 @@ CliResult Doctor(
 		find(profile.restorePreserve.begin(), profile.restorePreserve.end(), L"session.lock")
 			== profile.restorePreserve.end();
 	const size_t ignoredSections = CountIgnoredSpecialSections(paths.ConfigFile());
-	const bool ignoredDocument = filesystem::is_regular_file(paths.SpecialTasksFile());
+	const bool ignoredDocument = NativeFs::is_regular_file(paths.SpecialTasksFile());
 	result.data["legacySpecialConfigSectionsIgnored"] = ignoredSections;
 	result.data["legacySpecialTasksFileIgnored"] = ignoredDocument;
 	if (ignoredSections > 0 || ignoredDocument) {
@@ -528,10 +530,10 @@ CliResult Doctor(
 	result.data["tools"] = nlohmann::json::array();
 	for (const auto& [index, config] : loaded.catalog.configs) {
 		(void)index;
-		const filesystem::path saveRoot(config.saveRoot);
-		const filesystem::path backupRoot(config.backupPath);
+		const NativeFs::path saveRoot(config.saveRoot);
+		const NativeFs::path backupRoot(config.backupPath);
 		const bool saveRootReady = saveRoot.is_absolute()
-			&& filesystem::is_directory(saveRoot);
+			&& NativeFs::is_directory(saveRoot);
 		const bool backupRootValid = backupRoot.is_absolute();
 		const auto backupProbe = backupRootValid
 			? ProbeWritableDirectory(backupRoot)
@@ -549,9 +551,9 @@ CliResult Doctor(
 		bool worldsReady = true;
 		for (const auto& [relativePath, description] : config.worlds) {
 			(void)description;
-			const filesystem::path world = saveRoot / relativePath;
+			const NativeFs::path world = saveRoot / relativePath;
 			error_code worldError;
-			const bool exists = filesystem::is_directory(world, worldError) && !worldError;
+			const bool exists = NativeFs::is_directory(world, worldError) && !worldError;
 			const bool occupied = exists && IsRuntimeWorldOccupied(world);
 			pathStatus["worlds"].push_back({
 				{"relativePath", wstring_to_utf8(relativePath)},
@@ -682,14 +684,14 @@ void AppendDiff(nlohmann::json& data, const vector<ProfileDiffItem>& diff) {
 CliResult ProfileInitCommand(const CliOptions& options) {
 	CliResult result{"profile.init", OperationCode::Success};
 	error_code error;
-	const auto output = filesystem::absolute(options.outputPath, error).lexically_normal();
+	const auto output = NativeFs::absolute(options.outputPath, error).lexically_normal();
 	if (error) {
 		result.code = OperationCode::InvalidArguments;
 		result.diagnostics.push_back({"profile.output.invalid", DiagnosticSeverity::Error,
 			wstring_to_utf8(options.outputPath.wstring())});
 		return result;
 	}
-	if (filesystem::exists(output) && !options.force) {
+	if (NativeFs::exists(output) && !options.force) {
 		result.code = OperationCode::InvalidArguments;
 		result.diagnostics.push_back({"profile.output.exists", DiagnosticSeverity::Error,
 			wstring_to_utf8(output.wstring())});
@@ -716,7 +718,7 @@ CliResult ProfileValidateCommand(const CliOptions& options) {
 	CliResult result{"profile.validate", ManifestCode(loaded.status)};
 	result.diagnostics = loaded.diagnostics;
 	result.data = {
-		{"file", wstring_to_utf8(filesystem::absolute(options.filePath).wstring())},
+		{"file", wstring_to_utf8(NativeFs::absolute(options.filePath).wstring())},
 		{"schemaVersion", loaded.manifest.schemaVersion},
 		{"configCount", loaded.manifest.configs.size()},
 		{"jobCount", loaded.manifest.jobs.jobs.size()}};
@@ -749,14 +751,14 @@ CliResult ProfilePlanCommand(
 CliResult ProfileExportCommand(const AppPaths& paths, const CliOptions& options) {
 	CliResult result{"profile.export", OperationCode::Success};
 	error_code error;
-	const auto output = filesystem::absolute(options.outputPath, error).lexically_normal();
+	const auto output = NativeFs::absolute(options.outputPath, error).lexically_normal();
 	if (error) {
 		result.code = OperationCode::InvalidArguments;
 		result.diagnostics.push_back({"profile.output.invalid", DiagnosticSeverity::Error,
 			wstring_to_utf8(options.outputPath.wstring())});
 		return result;
 	}
-	if (filesystem::exists(output) && !options.force) {
+	if (NativeFs::exists(output) && !options.force) {
 		result.code = OperationCode::InvalidArguments;
 		result.diagnostics.push_back({"profile.output.exists", DiagnosticSeverity::Error,
 			wstring_to_utf8(output.wstring())});
@@ -790,6 +792,9 @@ CliResult ExecuteProfileCommand(
 		return ProfilePlanCommand(paths, options, false);
 	}
 	if (options.command == CliCommand::ProfileApply) {
+        vector<Diagnostic> recovery;
+        if (!options.dryRun && !ProfileTransaction::Recover(paths, recovery))
+            return {CliCommandName(options.command), OperationCode::InvalidProfile, nlohmann::json::object(), std::move(recovery)};
 		auto result = ProfilePlanCommand(paths, options, true);
 		if (sharedRuntime && IsSuccessful(result.code) && !options.dryRun) {
 			const auto reloaded = sharedRuntime->Reload();
@@ -805,7 +810,8 @@ CliResult ExecuteProfileCommand(
 
 	unique_ptr<ProfileRuntime> localRuntime;
 	vector<Diagnostic> initializationDiagnostics;
-	const bool needsOperationalRuntime = options.command == CliCommand::JobRun
+	const bool retentionCommand = options.command == CliCommand::RetentionRun || options.command == CliCommand::RetentionStatus;
+	const bool needsOperationalRuntime = retentionCommand || options.command == CliCommand::JobRun
 		|| options.command == CliCommand::Backup
 		|| options.command == CliCommand::Verify
 		|| options.command == CliCommand::Restore;
@@ -815,7 +821,7 @@ CliResult ExecuteProfileCommand(
 			[&paths](stop_token token, wstring& error) {
 				return EnsureCliSevenZip(paths, token, error);
 			}});
-		const auto initialized = localRuntime->Reload();
+		const auto initialized = localRuntime->Reload(!retentionCommand || (options.confirm && !options.dryRun));
 		initializationDiagnostics = initialized.diagnostics;
 		if (!IsSuccessful(initialized.code)) {
 			return {CliCommandName(options.command), initialized.code,
@@ -850,35 +856,53 @@ CliResult ExecuteProfileCommand(
 	}
 	else if (options.command == CliCommand::WorldList) {
 		result = WorldList(loaded.catalog, options);
-	}
-	else if (options.command == CliCommand::HistoryList) {
-		result = HistoryList(loaded.catalog, paths, options,
-			sharedRuntime ? &sharedRuntime->History() : nullptr);
-	}
-	else if (options.command == CliCommand::JobList) {
-		result = JobListCommand(paths,
-			sharedRuntime ? &sharedRuntime->Jobs() : nullptr);
-	}
-	else if (options.command == CliCommand::JobShow) {
-		result = JobShowCommand(paths, options,
-			sharedRuntime ? &sharedRuntime->Jobs() : nullptr);
-	}
-	else if (options.command == CliCommand::JobRun) {
-		result = JobRunCommand(*sharedRuntime, options, stopToken);
-	}
-	else if (options.command == CliCommand::Backup) {
-		result = BackupCommand(*sharedRuntime, options, stopToken);
-	}
-	else if (options.command == CliCommand::Verify
-		|| options.command == CliCommand::Restore) {
-		result = RestoreOrVerifyCommand(*sharedRuntime, options, stopToken);
-	}
-	else {
-		result.command = CliCommandName(options.command);
-		result.code = OperationCode::InvalidArguments;
-		result.diagnostics.push_back({
-			"cli.command.not_implemented", DiagnosticSeverity::Error, {}});
-	}
+        } else if (retentionCommand) {
+            result.command = CliCommandName(options.command);
+            try {
+                result.data =
+                    sharedRuntime->Retention(options.configId, options.worldPath,
+                                             {.preview = options.dryRun,
+                                              .compact = options.compact,
+                                              .countFirst = options.retentionGoal == L"count"},
+                                             options.command == CliCommand::RetentionStatus, stopToken);
+                const auto &rows = result.data.at("sources");
+                size_t failures = 0;
+                for (const auto &row : rows)
+                    if (row.at("status") == "failed")
+                        ++failures;
+                result.code = stopToken.stop_requested() ? OperationCode::Cancelled
+                              : (!loaded.catalog.FindConfig(options.configId) ||
+                                 (rows.empty() && !options.worldPath.empty()))
+                                  ? OperationCode::TargetNotFound
+                              : options.command == CliCommand::RetentionStatus || !failures
+                                  ? OperationCode::Success
+                              : failures == rows.size() ? OperationCode::RetentionFailed
+                                                        : OperationCode::PartialSuccess;
+            } catch (const exception &error) {
+                result.code = OperationCode::RetentionFailed;
+                result.diagnostics.push_back({"retention.failed", DiagnosticSeverity::Error, error.what()});
+            }
+        } else if (options.command == CliCommand::HistoryList) {
+            result = HistoryList(loaded.catalog, paths, options,
+                                 sharedRuntime ? &sharedRuntime->History() : nullptr);
+        } else if (options.command == CliCommand::JobList) {
+            result = JobListCommand(paths, sharedRuntime ? &sharedRuntime->Jobs() : nullptr);
+        } else if (options.command == CliCommand::JobShow) {
+            result = JobShowCommand(paths, options, sharedRuntime ? &sharedRuntime->Jobs() : nullptr);
+        } else if (options.command == CliCommand::JobRun) {
+            result = JobRunCommand(*sharedRuntime, options, stopToken);
+        } else if (options.command == CliCommand::Backup) {
+            result = BackupCommand(*sharedRuntime, options, stopToken);
+        } else if (options.command == CliCommand::Verify || options.command == CliCommand::Restore) {
+            result = RestoreOrVerifyCommand(*sharedRuntime, options, stopToken);
+        } else {
+            result.command = CliCommandName(options.command);
+            result.code = OperationCode::InvalidArguments;
+            result.diagnostics.push_back({"cli.command.not_implemented", DiagnosticSeverity::Error, {}});
+        }
+    if (localRuntime && (options.command==CliCommand::Backup || options.command==CliCommand::JobRun ||
+        (options.command==CliCommand::Restore && !options.dryRun && IsSuccessful(result.code))))
+        localRuntime->PumpRetention(stopToken);
 	result.diagnostics.insert(result.diagnostics.begin(),
 		initializationDiagnostics.begin(), initializationDiagnostics.end());
 	if (options.command != CliCommand::Doctor
@@ -944,12 +968,11 @@ CliResult RunServeLoop(
 	const AppPaths& paths,
 	const CliOptions& options) {
 	CliResult result{"serve", OperationCode::Success};
-	ProfileRuntime runtime(paths, {
-		options.noNetwork,
-		[&paths](stop_token token, wstring& error) {
-			return EnsureCliSevenZip(paths, token, error);
-		}});
-	const auto initialized = runtime.Reload();
+        ProfileRuntime runtime(
+            paths,
+            {options.noNetwork,
+             [&paths](stop_token token, wstring& error) { return EnsureCliSevenZip(paths, token, error); }, true});
+        const auto initialized = runtime.Reload();
 	result.diagnostics = initialized.diagnostics;
 	if (!IsSuccessful(initialized.code)) {
 		result.code = initialized.code;
@@ -961,7 +984,17 @@ CliResult RunServeLoop(
 	map<string, shared_ptr<ServeOperation>> operations;
 	bool stopping = false;
 	const auto started = chrono::steady_clock::now();
-	while (!stopping || !operations.empty()) {
+        jthread maintenance([&runtime](stop_token token) {
+            mutex guard;
+            condition_variable_any wait;
+            unique_lock lock(guard);
+            while (!token.stop_requested()) {
+                wait.wait_for(lock, token, chrono::seconds(15), [] { return false; });
+                if (!token.stop_requested())
+                    runtime.PumpRetention(token);
+            }
+        });
+        while (!stopping || !operations.empty()) {
 		if (signals.Token().stop_requested()) stopping = true;
 		wstring pollError;
 		for (auto& exchange : instance.PollControlRequests(pollError)) {
@@ -987,20 +1020,21 @@ CliResult RunServeLoop(
 						{"cancellationRequested",
 							operation->cancellation.stop_requested()}});
 				}
-				status.data = {
-					{"role", "serve"},
-					{"accepting", !stopping},
-					{"activeOperationCount", operations.size()},
-					{"activeOperations", std::move(activeOperations)},
-					{"activeKnotLinkOperationCount",
-						runtime.ActiveKnotLinkOperationCount()},
-					{"uptimeSeconds", chrono::duration_cast<chrono::seconds>(
-						chrono::steady_clock::now() - started).count()},
-					{"profileIdentity", wstring_to_utf8(paths.profileIdentity)},
-					{"networkEnabled", runtime.NetworkEnabled()},
-					{"knotLinkRunning", runtime.KnotLinkRunning()},
-					{"capabilities", ServeCapabilities()}};
-				response.accepted = true;
+                                status.data = {
+                                    {"role", "serve"},
+                                    {"accepting", !stopping},
+                                    {"activeOperationCount", operations.size()},
+                                    {"activeOperations", std::move(activeOperations)},
+                                    {"minecraftInterop", nlohmann::json::parse(runtime.MinecraftInteropStatus())},
+                                    {"activeKnotLinkOperationCount", runtime.ActiveKnotLinkOperationCount()},
+                                    {"uptimeSeconds",
+                                     chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now() - started)
+                                         .count()},
+                                    {"profileIdentity", wstring_to_utf8(paths.profileIdentity)},
+                                    {"networkEnabled", runtime.NetworkEnabled()},
+                                    {"knotLinkRunning", runtime.KnotLinkRunning()},
+                                    {"capabilities", ServeCapabilities()}};
+                                response.accepted = true;
 				response.exitCode = 0;
 				response.payload = SerializeCliEnvelopeForControlChannel(status);
 				wstring replyError;

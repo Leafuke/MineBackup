@@ -28,6 +28,7 @@ bool ParseCode(const string& value, OperationCode& code) {
 		{"job_failed", OperationCode::JobFailed},
 		{"verification_failed", OperationCode::VerificationFailed},
 		{"restore_failed", OperationCode::RestoreFailed},
+		{"retention_failed", OperationCode::RetentionFailed},
 		{"cancelled", OperationCode::Cancelled},
 		{"partial_success", OperationCode::PartialSuccess}};
 	for (const auto& [name, current] : values) {

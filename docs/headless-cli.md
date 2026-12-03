@@ -2,6 +2,22 @@
 
 `minebackup-cli` 是可独立部署的服务器产品。它可以从空配置档完成声明式配置、诊断、作业执行、Full/Smart 备份、归档校验和本地冷还原，无需先启动 GUI。CLI 与桌面端复用 `BackupService`、`RestoreService`、FolderRewind metadata 和 `history.json` 格式。
 
+## 本地备份保留与整理
+
+`KeepCount=N` 按来源选取最近 N 个本地校验通过的版本，以历史捕获时间排序，同秒沿用提交顺序。重要版本、活动操作、当前基线及保留版本所需的 Full/Smart 归档会额外保留。损坏版本在报告中标明，较早的健康版本继续占保留名额。普通模式的 0 表示不限；Overwrite 单独保留最近一份可用的覆盖备份。独立 Partial 快照和辅助目录分别处理。
+
+桌面或 `serve` 会在后台回收已脱离依赖的旧归档。一次性 `backup`、`job run` 在收尾时推进一批，最多回收八个归档，未完成的留给下次；可用无变化备份继续推进。首次在新版本启动后，旧历史也会按当前规则核对。已有成功上传记录的归档回收后仍以“仅云端”显示，保留原远端定位。无限 Smart 链可以一直超过数量目标。
+
+```sh
+minebackup-cli --data-dir "$PROFILE" --json retention status --config "$CONFIG"
+minebackup-cli --data-dir "$PROFILE" --json retention run --config "$CONFIG" --world world --dry-run
+minebackup-cli --data-dir "$PROFILE" --json retention run --config "$CONFIG" --world world --compact --goal count --confirm
+```
+
+省略 `--world` 会处理此备份配置的全部来源。预览显示保护原因、候选、预计新增与回收字节；压缩后的实际大小以执行报告为准。`--compact` 可以将仍要保留的 Smart 版本重写为独立 Full，执行前校验内容和临时空间。默认 `--goal space` 会跳过无净空间收益的重写，`--goal count` 可接受磁盘用量增加。执行时按最新历史重新核验。处于使用中、重要或已发布到云端的版本可能阻止重写。手动整理可能改变所选版本的本地文件名。
+
+`retention status` 读取最近报告。`data.sources` 按来源列出状态、已验证保留点、保护原因、已删及重写数量，以及旧归档、新归档和净释放字节。等待新 Full 或需要手动整理属于正常结果。执行失败返回 6，部分来源失败返回 10，取消返回 9。回收使用归档所在卷的隔离目录；中断后下次启动核验保留副本并续办。恢复证据异常时，按报告的恢复路径保留现场。
+
 ## 安装与资产
 
 正式发行提供：
@@ -139,15 +155,19 @@ Job 是一次性工作流，不包含时间触发器。Stage 按数组顺序执�
   --latest --mode clean --confirm
 ```
 
-`clean` 先把现有世界切换为同文件系统快照，成功后恢复 preserve 规则并删除快照；解压、提交或取消失败时尝试回滚。Smart clean 缺少完整 metadata 或 Full 基线时会安全拒绝。`overwrite` 逐链覆盖目标，不删除归档中不存在的现有文件，也不承诺完整回滚。配置启用 `restore.backupBefore` 时，实际还原前先执行安全备份。普通 CLI restore 仍是冷还原：检测到世界占用会拒绝，必须先停止服务器并用 `doctor` 确认 `coldRestoreReady=true`。
+`clean` 和 `overwrite` 均先在目标同一文件系统的独占兄弟目录中准备完整结果，解压和保留规则不会直接写入正式世界。`clean` 从空树开始；`overwrite` 先复制当前树，再按原链覆盖，保留归档中不存在的当前文件。Smart clean 缺少完整 metadata 或 Full 基线时会安全拒绝。
 
-### KnotLink 查询、备份与热还原
+恢复会检查结构化成员清单，并按实际目标目录的名称规则拒绝重复成员、名称别名冲突及不能原样恢复的名称；解压后核对路径、类型、大小和多余输出，应用保留规则后再次核对。`verify` 与 `restore --dry-run` 可能创建并清理独占的目录语义探测项，但不执行世界复制、解压或正式目录切换。
 
-网络模式的 `serve` 长期持有 KnotLink endpoint，支持 `PING`、能力/状态、Config/World/本地历史查询、`BACKUP`、`BACKUP_ALL`、`RESTORE` 和 `MARK_IMPORTANT`。`AUTO_BACKUP`/`STOP_AUTO_BACKUP` 已从能力清单删除；时间触发始终由 systemd timer 或 Task Scheduler 持有。
+仅在准备成功、目标身份未变且世界确认空闲后，才将旧目录改名为旧副本，再安装准备结果。无法整体切换时拒绝恢复，保留原世界与已就绪的准备结果，不退回逐文件原位写入。安装失败会执行进程内回滚；回滚失败的诊断包含旧副本和准备目录位置。安装成功后清理旧副本失败属于成功附带警告，不能再回滚。本阶段不提供断电或进程强制结束后的自动恢复。
 
-`RESTORE current_save=true` 使用共享热还原协调器：验证本地历史归档链，默认 `clean`，与模组握手，要求游戏保存并退出，等待世界锁释放，调用与 CLI/GUI 相同的 `RestoreService`，最后通知重新进入世界。多个配置世界同时占用时会拒绝歧义请求；本地链缺失会明确失败，不下载云端数据。还原成功但 rejoin 失败或超时时，归档还原仍视为成功并发出 warning，玩家需手动重进。GUI 也使用同一协调状态机。
+配置启用 `restore.backupBefore` 时，实际还原前先执行安全备份，成功提交后才收敛安全备份 retention。普通 CLI restore 仍是冷还原：根世界和受影响的嵌套世界占用或无法确定是否占用时均拒绝；必须先停止服务器并用 `doctor` 确认 `coldRestoreReady=true`。
 
-KnotLinkService 与联动模组须单独安装并与运行 `serve` 的同一账户/本机会话可达。若本地 KnotLink endpoint 启动失败，`serve status` 的 `knotLinkRunning=false`，普通在线备份继续按既有规则 warning 后使用 `-ssw` 降级，但热还原不可用。`--no-network serve` 明确禁用 KnotLink 与 rclone；转发命令自己的 `--no-network` 只禁用该次操作的网络后处理。
+### 服务器上的游戏联动
+
+在服务器上安装 KnotLinkService 后，用同一账户运行启用网络的 `serve`，并在游戏端安装支持 Minecraft 联动协议 v3 的模组。1.17 配套的模组是 Fabric 26.1 候选版。通过 `serve status` 可以查看监听状态。若以 `--no-network serve` 启动，配置档会禁用游戏联动和 rclone。
+
+模组与配置中的世界绑定后，就可以查询该世界的备份、提交备份或还原请求，再凭操作 ID 查询最终结果。备份成功的回执会指明已创建或复用的归档。启用云同步的备份配置也支持上传指定归档和拉取云端历史。此前使用共享 v2 端点的模组需要更新才能绑定世界。[协议说明](knotlink-v2.md)
 
 灾难恢复演练至少应定期完成 `verify --latest`、`restore --dry-run`，并在隔离目录/profile 中执行真实 clean restore 后对关键文件做哈希或字节比对。历史和 metadata 必须与归档一起保存；不要只复制 `.7z` 增量包。
 
@@ -187,17 +207,26 @@ Windows ZIP 的 `scheduling/windows/MineBackup-Serve.xml` 提供开机常驻模�
 | 2 | `invalid_arguments` | 参数错误或缺少显式确认 |
 | 3 | `profile_busy` | GUI/另一 CLI 占用 profile |
 | 4 | `target_not_found` | Config、World、Job 或备份不存在 |
-| 5 | `migration_required` / `invalid_profile` | 需迁移、schema/引用/路径配置无效 |
-| 6 | `backup_failed` / `job_failed` / `verification_failed` | 备份、Job 或校验失败 |
+| 5 | `migration_required` / `invalid_profile` | 导入配置待绑定本机路径，或配置档格式、引用及路径无效 |
+| 6 | `backup_failed` / `job_failed` / `verification_failed` / `retention_failed` | 备份、Job 或校验失败，或显式整理失败 |
 | 7 | `restore_failed` | 还原失败 |
 | 8 | `tool_unavailable` | 7-Zip/rclone 不可用 |
 | 9 | `cancelled` | 已取消 |
-| 10 | `partial_success` | Job 部分成功，或本地备份成功但云后处理失败 |
+| 10 | `partial_success` | Job 部分成功，或本地备份成功但云后处理失败，或部分来源整理失败 |
 
 ## 兼容性与边界
 
-- CLI-only 不迁移 v1.15 普通 profile；用支持版本的 GUI 导出 manifest，或新建服务器 profile。
+- 1.15 数据请先用 MineBackup 1.16 转换。CLI 读取包含稳定 ConfigId 与 FolderRewind v3 历史的配置档，也可从服务器 manifest 建立新配置档。
 - `run-special`、SpecialConfig、内置 interval/scheduled 和 Script Step 已移除；遗留数据不迁移、不删除、不读取。
 - GUI 与 `serve` 对同一 profile 严格互斥；GUI 不作为 `serve` 控制客户端。一次性 CLI 在 `serve` 存在时透明转发，在 GUI 或另一普通 CLI 占用时返回 `profile_busy`。
 - 不支持 Restore 云补链、手动云分析/下载、历史删除/评论编辑、Agent、Pack Mode、容器镜像或原生 Windows Service 安装器。
 - CLI 不弹窗、不读 stdin、不打开浏览器或目录，也不运行更新/公告服务。
+
+
+## 跨平台历史与第三阶段验收
+
+Windows GUI/CLI 使用统一 native I/O 路径转换，历史、配置和 Profile 身份仍保存逻辑路径。长本地工作目录启动工具时使用调用级临时 junction，需要短且可写的临时目录；长 UNC 工作目录还需要创建目录符号链接的权限。失败会明确返回，不修改系统注册表。
+
+从另一台机器导入历史时，在 GUI 中选择源 JSON，逐组明确绑定到已配置的本地世界，先查看新增、已有、跳过和缺失归档提示，再确认。仅替换本机身份字段；原导出、重要标记、评论和云位置保留。重复导入幂等，冲突拒绝，预览后源文件/配置/目标历史发生变化必须重新预览。没有新增公共 CLI import/rebind 命令；CLI 恢复使用完成绑定后的本机历史。
+
+发布门禁通过共享历史导入服务和接收平台 CLI 执行产品生成的 LZMA2/zstd Full→Smart 迁移、verify、restore、字节比对和后续备份。Windows/Linux 使用 CLI 发行包；macOS 使用同构建内部 CLI。本机 Windows 的通过结果不能代表 Linux/macOS 实际运行。参见 [第三阶段实施报告](phase-three-implementation-report-2026-11-15.md)。F14 同大小/同修改时间判变仍暂缓。

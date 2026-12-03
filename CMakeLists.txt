@@ -28,7 +28,6 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-option(MINEBACKUP_ENABLE_V15_MIGRATION "Build the MineBackup 1.15 compatibility adapter" ON)
 if(NOT MINEBACKUP_BUILD_GUI AND NOT MINEBACKUP_BUILD_CLI)
     message(FATAL_ERROR "At least one of MINEBACKUP_BUILD_GUI or MINEBACKUP_BUILD_CLI must be enabled.")
 endif()
@@ -38,12 +37,6 @@ endif()
 
 set(MINEBACKUP_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/MineBackup)
 set(MINEBACKUP_SRC_DIR ${MINEBACKUP_SOURCE_DIR}/src)
-set(MINEBACKUP_APP_DIR ${MINEBACKUP_SRC_DIR}/app)
-set(MINEBACKUP_CORE_DIR ${MINEBACKUP_SRC_DIR}/core)
-set(MINEBACKUP_INFRA_DIR ${MINEBACKUP_SRC_DIR}/infra)
-set(MINEBACKUP_PLATFORM_DIR ${MINEBACKUP_SRC_DIR}/platform)
-set(MINEBACKUP_UI_DIR ${MINEBACKUP_SRC_DIR}/ui)
-set(MINEBACKUP_UTILS_DIR ${MINEBACKUP_SRC_DIR}/utils)
 set(MINEBACKUP_THIRD_PARTY_DIR ${MINEBACKUP_SOURCE_DIR}/third_party)
 set(MINEBACKUP_IMGUI_DIR ${MINEBACKUP_THIRD_PARTY_DIR}/imgui)
 set(MINEBACKUP_KNOTLINK_DIR ${MINEBACKUP_THIRD_PARTY_DIR}/knotlink-sdk-cpp-2.0)
@@ -54,7 +47,7 @@ set(MINEBACKUP_STB_DIR ${MINEBACKUP_THIRD_PARTY_DIR}/stb)
 if(WIN32)
     set(MINEBACKUP_WINDOWS_7ZIP "${MINEBACKUP_SOURCE_DIR}/Assets/7za.exe")
     set(MINEBACKUP_WINDOWS_7ZIP_SHA256
-        "d8d92a77b6b34b07deafdac6e0845076eac5bf76bf026b554d101e81363cd052")
+        "d9f8d3eaaa5324ed7dddeecf1222fd64b172263db61564569ed0909832808f6c")
     if(NOT EXISTS "${MINEBACKUP_WINDOWS_7ZIP}")
         message(FATAL_ERROR "The tracked MineBackup/Assets/7za.exe resource is missing.")
     endif()
@@ -67,11 +60,6 @@ endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MineBackupSources.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/MineBackupGenerateArtifacts.cmake)
-
-if(MINEBACKUP_ENABLE_V15_MIGRATION AND MINEBACKUP_BUILD_GUI)
-    list(APPEND MINEBACKUP_APPLICATION_SOURCES
-        ${MINEBACKUP_V15_DATA_SOURCES} ${MINEBACKUP_V15_DESKTOP_SOURCES})
-endif()
 
 set(MINEBACKUP_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
 minebackup_generate_artifacts(${MINEBACKUP_GENERATED_DIR} ${MINEBACKUP_SOURCE_DIR})
@@ -93,12 +81,8 @@ if(MINEBACKUP_BUILD_GUI)
         set(GLFW_BUILD_WAYLAND ON CACHE BOOL "" FORCE)
     endif()
     FetchContent_Declare(glfw
-        # GLFW 3.4 crashes during glfwInit() when a Wayland compositor has no
-        # wl_seat, as is intentional for headless Weston. Pin the upstream fix
-        # until it is included in a tagged GLFW release:
-        # https://github.com/glfw/glfw/issues/2517
-        URL https://github.com/glfw/glfw/archive/3573c5a890b4878bb7357f71daaf49260c6fef15.zip
-        URL_HASH SHA256=dba78a22b73c231560ef3817b7fde606170711af733c8c8065ad2e6f0285bd07
+        URL https://github.com/glfw/glfw/releases/download/3.5.1/glfw-3.5.1.zip
+        URL_HASH SHA256=ea79bc5feffc254c87291980c2d0bce9acebb68c4983b79f961dcd2cb8a611a0
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(glfw)
@@ -131,26 +115,26 @@ if(MINEBACKUP_BUILD_GUI)
     endif()
 endif()
 
-add_library(minebackup_data_core STATIC ${MINEBACKUP_DATA_CORE_SOURCES} ${MINEBACKUP_PUBLIC_HEADERS})
-add_library(minebackup_runtime STATIC ${MINEBACKUP_RUNTIME_SOURCES} ${MINEBACKUP_PUBLIC_HEADERS})
+add_library(minebackup_data_core STATIC ${MINEBACKUP_DATA_CORE_SOURCES} ${MINEBACKUP_DATA_CORE_HEADERS})
+add_library(minebackup_runtime STATIC ${MINEBACKUP_RUNTIME_SOURCES} ${MINEBACKUP_RUNTIME_HEADERS})
 if(MINEBACKUP_BUILD_GUI)
-    add_library(minebackup_desktop STATIC ${MINEBACKUP_DESKTOP_SOURCES} ${MINEBACKUP_PUBLIC_HEADERS})
-    add_executable(MineBackup ${MINEBACKUP_MAIN_SOURCES} ${MINEBACKUP_PUBLIC_HEADERS})
+    add_library(minebackup_desktop STATIC ${MINEBACKUP_DESKTOP_SOURCES} ${MINEBACKUP_DESKTOP_HEADERS})
+    add_executable(MineBackup ${MINEBACKUP_MAIN_SOURCES})
 endif()
 if(MINEBACKUP_BUILD_CLI)
     add_executable(minebackup-cli ${MINEBACKUP_CLI_SOURCES})
 endif()
 
-set(MINEBACKUP_COMMON_INCLUDE_DIRS
-    ${MINEBACKUP_GENERATED_DIR} ${MINEBACKUP_SOURCE_DIR} ${MINEBACKUP_APP_DIR} ${MINEBACKUP_CORE_DIR}
-    ${MINEBACKUP_INFRA_DIR} ${MINEBACKUP_PLATFORM_DIR} ${MINEBACKUP_UI_DIR} ${MINEBACKUP_UTILS_DIR}
-    ${MINEBACKUP_THIRD_PARTY_DIR} ${MINEBACKUP_IMGUI_DIR} ${MINEBACKUP_KNOTLINK_DIR}
-    ${MINEBACKUP_JSON_DIR} ${MINEBACKUP_STB_DIR} ${MINEBACKUP_SPDLOG_DIR}/include
+set(MINEBACKUP_TEST_INCLUDE_DIRS
+    ${MINEBACKUP_DATA_CORE_INCLUDE_DIRS} ${MINEBACKUP_RUNTIME_INCLUDE_DIRS}
+    ${MINEBACKUP_DESKTOP_INCLUDE_DIRS} ${MINEBACKUP_SRC_DIR}/cli
+    ${MINEBACKUP_IMGUI_DIR} ${MINEBACKUP_STB_DIR}
 )
-target_compile_definitions(minebackup_data_core PUBLIC MINEBACKUP_ENABLE_V15_MIGRATION=$<BOOL:${MINEBACKUP_ENABLE_V15_MIGRATION}>)
-target_compile_definitions(minebackup_runtime PUBLIC MINEBACKUP_ENABLE_V15_MIGRATION=$<BOOL:${MINEBACKUP_ENABLE_V15_MIGRATION}>)
-target_include_directories(minebackup_data_core PUBLIC ${MINEBACKUP_COMMON_INCLUDE_DIRS})
-target_include_directories(minebackup_runtime PUBLIC ${MINEBACKUP_COMMON_INCLUDE_DIRS})
+
+target_include_directories(minebackup_data_core PUBLIC
+    ${MINEBACKUP_DATA_CORE_INCLUDE_DIRS} ${MINEBACKUP_JSON_DIR} ${MINEBACKUP_KNOTLINK_DIR}
+    ${MINEBACKUP_GENERATED_DIR})
+target_include_directories(minebackup_runtime PUBLIC ${MINEBACKUP_RUNTIME_INCLUDE_DIRS})
 target_link_libraries(minebackup_data_core PUBLIC Threads::Threads minebackup_third_party_spdlog)
 target_link_libraries(minebackup_runtime PUBLIC minebackup_data_core)
 if(APPLE)
@@ -160,14 +144,14 @@ if(NOT WIN32)
     target_link_libraries(minebackup_data_core PUBLIC Iconv::Iconv)
 endif()
 if(MINEBACKUP_BUILD_GUI)
-    target_compile_definitions(minebackup_desktop PUBLIC MINEBACKUP_ENABLE_V15_MIGRATION=$<BOOL:${MINEBACKUP_ENABLE_V15_MIGRATION}>)
-    target_include_directories(minebackup_desktop PUBLIC ${MINEBACKUP_COMMON_INCLUDE_DIRS})
+    target_include_directories(minebackup_desktop PUBLIC ${MINEBACKUP_DESKTOP_INCLUDE_DIRS}
+        PRIVATE ${MINEBACKUP_SOURCE_DIR} ${MINEBACKUP_STB_DIR})
     target_link_libraries(minebackup_desktop PUBLIC
         minebackup_runtime OpenGL::GL minebackup_third_party_imgui)
     target_link_libraries(MineBackup PRIVATE minebackup_desktop)
 endif()
 if(MINEBACKUP_BUILD_CLI)
-    target_include_directories(minebackup-cli PRIVATE ${MINEBACKUP_COMMON_INCLUDE_DIRS})
+    target_include_directories(minebackup-cli PRIVATE ${MINEBACKUP_SRC_DIR}/cli)
     target_link_libraries(minebackup-cli PRIVATE minebackup_runtime)
 endif()
 
@@ -206,14 +190,22 @@ if(APPLE
     target_link_options(minebackup_data_core PUBLIC -fexperimental-library)
 endif()
 
+if(MSVC)
+    foreach(app_target MineBackup minebackup-cli)
+        if(TARGET ${app_target})
+            target_link_options(${app_target} PRIVATE "/MANIFESTINPUT:${MINEBACKUP_SOURCE_DIR}/Assets/MineBackup.manifest")
+        endif()
+    endforeach()
+endif()
+
 if(WIN32)
-    target_link_libraries(minebackup_data_core PUBLIC ole32 advapi32 shell32)
+    target_link_libraries(minebackup_data_core PUBLIC ole32 advapi32 shell32 ws2_32)
     target_link_libraries(minebackup_runtime PUBLIC ws2_32)
     if(MINEBACKUP_BUILD_GUI)
         set_target_properties(MineBackup PROPERTIES WIN32_EXECUTABLE TRUE)
         target_sources(MineBackup PRIVATE ${MINEBACKUP_GENERATED_DIR}/MineBackup.rc)
         target_include_directories(MineBackup PRIVATE ${MINEBACKUP_GENERATED_DIR})
-        target_link_libraries(minebackup_desktop PUBLIC ws2_32 winhttp dwmapi version)
+        target_link_libraries(minebackup_desktop PUBLIC ws2_32 winhttp dwmapi version bcrypt)
     endif()
     if(MINEBACKUP_BUILD_CLI)
         target_sources(minebackup-cli PRIVATE ${MINEBACKUP_GENERATED_DIR}/MineBackupCli.rc)
@@ -275,9 +267,9 @@ if(APPLE AND MINEBACKUP_BUILD_GUI)
         VERBATIM)
 
     set_source_files_properties(
-        ${MINEBACKUP_PLATFORM_DIR}/Platform_macos_tray.mm
-        ${MINEBACKUP_PLATFORM_DIR}/MacDesktopBridge.mm
-        ${MINEBACKUP_PLATFORM_DIR}/NetworkBackend_macos.mm
+        ${MINEBACKUP_SRC_DIR}/desktop/platform/Platform_macos_tray.mm
+        ${MINEBACKUP_SRC_DIR}/desktop/platform/MacDesktopBridge.mm
+        ${MINEBACKUP_SRC_DIR}/infra/platform/NetworkBackend_macos.mm
         PROPERTIES COMPILE_FLAGS "-fobjc-arc")
     set_target_properties(MineBackup PROPERTIES
         MACOSX_BUNDLE TRUE
@@ -306,7 +298,7 @@ if(APPLE AND MINEBACKUP_BUILD_GUI)
         "-framework Cocoa" "-framework Carbon" "-framework IOKit" "-framework CoreVideo"
         "-framework CoreText" "-framework CoreFoundation"
         "-framework Foundation" "-framework ServiceManagement"
-        "-framework UserNotifications"
+        "-framework UserNotifications" "-framework UniformTypeIdentifiers"
     )
 endif()
 
@@ -329,6 +321,7 @@ if(MINEBACKUP_BUILD_CLI)
         ${CMAKE_CURRENT_SOURCE_DIR}/LICENSES/spdlog.txt
         ${CMAKE_CURRENT_SOURCE_DIR}/LICENSES/fmt.txt
         ${CMAKE_CURRENT_SOURCE_DIR}/LICENSES/knotlink-sdk-cpp.txt
+        ${CMAKE_CURRENT_SOURCE_DIR}/LICENSES/nlohmann-json.txt
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/minebackup-cli/LICENSES
         COMPONENT cli)
     install(FILES
@@ -358,8 +351,17 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(minebackup_i18n_tests tests/I18nTest.cpp ${MINEBACKUP_INFRA_DIR}/i18n.cpp)
-    target_link_libraries(minebackup_i18n_tests PRIVATE minebackup_data_core)
+    if(WIN32)
+        find_program(MINEBACKUP_TEST_PWSH NAMES pwsh)
+        if(MINEBACKUP_TEST_PWSH)
+            add_test(NAME minebackup.windows.failure_propagation
+                COMMAND ${MINEBACKUP_TEST_PWSH} -NoProfile -File
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/WindowsFailurePropagation.ps1)
+            set_tests_properties(minebackup.windows.failure_propagation PROPERTIES TIMEOUT 30)
+        endif()
+    endif()
+    add_executable(minebackup_i18n_tests tests/I18nTest.cpp ${MINEBACKUP_SRC_DIR}/desktop/adapters/i18n.cpp)
+    target_link_libraries(minebackup_i18n_tests PRIVATE minebackup_runtime)
     if(MSVC)
         target_compile_options(minebackup_i18n_tests PRIVATE /utf-8 /FS)
     endif()
@@ -385,12 +387,20 @@ if(BUILD_TESTING)
     add_test(NAME minebackup.knotlink_commands COMMAND minebackup_knotlink_command_tests)
     endif()
 
+    add_executable(minebackup_interop_v3_tests tests/MinecraftInteropV3Test.cpp)
+    target_link_libraries(minebackup_interop_v3_tests PRIVATE minebackup_runtime)
+    if(MSVC)
+        target_compile_options(minebackup_interop_v3_tests PRIVATE /utf-8 /FS)
+    endif()
+    add_test(NAME minebackup.minecraft_interop_v3 COMMAND minebackup_interop_v3_tests)
+
     add_executable(minebackup_knotlink_protocol_tests tests/KnotLinkProtocolTest.cpp)
-    target_link_libraries(minebackup_knotlink_protocol_tests PRIVATE minebackup_data_core)
+    target_link_libraries(minebackup_knotlink_protocol_tests PRIVATE minebackup_runtime)
     if(MSVC)
         target_compile_options(minebackup_knotlink_protocol_tests PRIVATE /utf-8 /FS)
     endif()
-    add_test(NAME minebackup.knotlink_protocol COMMAND minebackup_knotlink_protocol_tests)
+    add_test(NAME minebackup.knotlink_protocol COMMAND minebackup_knotlink_protocol_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/minecraft-interop-v3/wire.json")
 
     add_executable(minebackup_knotlink_sdk_tests tests/KnotLinkSdkTest.cpp)
     target_include_directories(minebackup_knotlink_sdk_tests PRIVATE
@@ -404,10 +414,83 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME minebackup.knotlink_sdk COMMAND minebackup_knotlink_sdk_tests)
 
+    add_executable(minebackup_player_preservation_tests tests/PlayerDataPreservationTests.cpp)
+    target_include_directories(minebackup_player_preservation_tests PRIVATE ${MINEBACKUP_TEST_INCLUDE_DIRS})
+    target_link_libraries(minebackup_player_preservation_tests PRIVATE minebackup_data_core)
+    target_compile_options(minebackup_player_preservation_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    add_test(NAME minebackup.player_preservation COMMAND minebackup_player_preservation_tests)
+    if(WIN32)
+        # Exercise the same hash-verified tool as the shipped application. A
+        # WindowsApps execution alias on PATH is not an archive executable.
+        set(MINEBACKUP_TEST_7ZZ "${MINEBACKUP_WINDOWS_7ZIP}")
+    else()
+        find_program(MINEBACKUP_TEST_7ZZ NAMES 7zz 7z)
+    endif()
+    if(MINEBACKUP_TEST_7ZZ)
+        add_test(NAME minebackup.player_preservation_real_gzip
+            COMMAND minebackup_player_preservation_tests ${MINEBACKUP_TEST_7ZZ})
+    endif()
+
+    add_executable(minebackup_restore_fixture_driver tests/CrossPlatformRestoreDriver.cpp)
+    target_link_libraries(minebackup_restore_fixture_driver PRIVATE minebackup_runtime)
+    target_include_directories(minebackup_restore_fixture_driver PRIVATE ${MINEBACKUP_TEST_INCLUDE_DIRS})
+    target_compile_options(minebackup_restore_fixture_driver PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    if(MINEBACKUP_BUILD_CLI AND MINEBACKUP_TEST_7ZZ)
+        add_test(NAME minebackup.product_restore COMMAND ${CMAKE_COMMAND}
+            -DDRIVER=$<TARGET_FILE:minebackup_restore_fixture_driver> -DCLI=$<TARGET_FILE:minebackup-cli>
+            -DTOOL=${MINEBACKUP_TEST_7ZZ} -DROOT=${CMAKE_CURRENT_BINARY_DIR}/test-work
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/RunProductRestore.cmake)
+        set_tests_properties(minebackup.product_restore PROPERTIES TIMEOUT 240)
+    endif()
+    add_executable(minebackup_phase_three_core_tests tests/PhaseThreeCoreTests.cpp)
+    target_link_libraries(minebackup_phase_three_core_tests PRIVATE minebackup_runtime)
+    target_compile_options(minebackup_phase_three_core_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    add_test(NAME minebackup.phase_three.core COMMAND minebackup_phase_three_core_tests)
+    if(MINEBACKUP_BUILD_GUI)
+        add_executable(minebackup_desktop_features_tests tests/DesktopFeaturesTests.cpp)
+        target_link_libraries(minebackup_desktop_features_tests PRIVATE minebackup_desktop)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            target_include_directories(minebackup_desktop_features_tests PRIVATE ${GIO2_INCLUDE_DIRS})
+        endif()
+        target_compile_options(minebackup_desktop_features_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+        add_test(NAME minebackup.phase_three.desktop COMMAND minebackup_desktop_features_tests)
+    endif()
+
+    add_executable(minebackup_runtime_archive_tests tests/RuntimeArchiveIntegrationTest.cpp)
+    target_include_directories(minebackup_runtime_archive_tests PRIVATE ${MINEBACKUP_TEST_INCLUDE_DIRS})
+    target_link_libraries(minebackup_runtime_archive_tests PRIVATE minebackup_runtime)
+    target_compile_options(minebackup_runtime_archive_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    if(MINEBACKUP_TEST_7ZZ)
+        add_test(NAME minebackup.runtime.archive_integration
+            COMMAND minebackup_runtime_archive_tests ${MINEBACKUP_TEST_7ZZ} ${CMAKE_CURRENT_BINARY_DIR}/test-work)
+        add_test(NAME minebackup.interop_v3_archive
+            COMMAND minebackup_runtime_archive_tests ${MINEBACKUP_TEST_7ZZ} ${CMAKE_CURRENT_BINARY_DIR}/test-work --interop-only)
+        set_tests_properties(minebackup.runtime.archive_integration PROPERTIES TIMEOUT 180)
+        if(MINEBACKUP_BUILD_CLI)
+            find_package(Python3 COMPONENTS Interpreter QUIET)
+            if(Python3_Interpreter_FOUND)
+                add_executable(minebackup_retention_crash_driver tests/RetentionCrashDriver.cpp)
+                target_link_libraries(minebackup_retention_crash_driver PRIVATE minebackup_runtime)
+                target_compile_options(minebackup_retention_crash_driver PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+                add_test(NAME minebackup.retention.workflows COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/retention_workflows.py $<TARGET_FILE:minebackup-cli>
+                    ${MINEBACKUP_TEST_7ZZ} $<TARGET_FILE:minebackup_retention_crash_driver>)
+                set_tests_properties(minebackup.retention.workflows PROPERTIES TIMEOUT 300)
+                find_program(MINEBACKUP_TEST_RCLONE NAMES rclone)
+                if(MINEBACKUP_TEST_RCLONE)
+                    add_test(NAME minebackup.retention.rclone COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/tests/retention_workflows.py $<TARGET_FILE:minebackup-cli>
+                        ${MINEBACKUP_TEST_7ZZ} $<TARGET_FILE:minebackup_retention_crash_driver> ${MINEBACKUP_TEST_RCLONE})
+                    set_tests_properties(minebackup.retention.rclone PROPERTIES TIMEOUT 180)
+                endif()
+            endif()
+        endif()
+    endif()
+
     add_executable(minebackup_data_tests
         tests/TestMain.cpp
-		${MINEBACKUP_APP_DIR}/LaunchOptions.cpp
-		${MINEBACKUP_INFRA_DIR}/DesktopServices.cpp
+		${MINEBACKUP_SRC_DIR}/desktop/app/LaunchOptions.cpp
+		${MINEBACKUP_SRC_DIR}/desktop/adapters/DesktopServices.cpp
 		${MINEBACKUP_SRC_DIR}/cli/CliJobResult.cpp
 		${MINEBACKUP_SRC_DIR}/cli/CliRenderer.cpp
 		${MINEBACKUP_SRC_DIR}/cli/CliSignalHandler.cpp
@@ -419,7 +502,7 @@ if(BUILD_TESTING)
         tests/LegacyIniConfigCodecTests.cpp
 		tests/OperationResultTests.cpp
         tests/PathIdentityTests.cpp
-        tests/StorageMigrationTests.cpp
+        tests/StorageTests.cpp
         tests/ProcessToolTests.cpp
         tests/ProcessLifecycleTests.cpp
         tests/ProfileConfigCatalogTests.cpp
@@ -456,7 +539,7 @@ if(BUILD_TESTING)
     add_executable(minebackup_minecraft_inspector_tests
         tests/MinecraftInstanceInspectorTests.cpp)
     target_link_libraries(minebackup_minecraft_inspector_tests PRIVATE
-        minebackup_data_core)
+        minebackup_runtime)
     if(MSVC)
         target_compile_options(minebackup_minecraft_inspector_tests PRIVATE /utf-8 /FS)
     endif()
@@ -466,7 +549,7 @@ if(BUILD_TESTING)
     add_executable(minebackup_known_minecraft_location_tests
         tests/KnownMinecraftLocationProviderTests.cpp)
     target_link_libraries(minebackup_known_minecraft_location_tests PRIVATE
-        minebackup_data_core)
+        minebackup_runtime)
     if(MSVC)
         target_compile_options(minebackup_known_minecraft_location_tests PRIVATE /utf-8 /FS)
     endif()
@@ -486,7 +569,7 @@ if(BUILD_TESTING)
     add_executable(minebackup_pcl2_discovery_tests
         tests/Pcl2ProcessDiscoveryProviderTests.cpp)
     target_link_libraries(minebackup_pcl2_discovery_tests PRIVATE
-        minebackup_data_core)
+        minebackup_runtime)
     if(MSVC)
         target_compile_options(minebackup_pcl2_discovery_tests PRIVATE /utf-8 /FS)
     endif()
@@ -496,7 +579,7 @@ if(BUILD_TESTING)
     add_executable(minebackup_launcher_discovery_tests
         tests/LauncherDiscoveryProviderTests.cpp)
     target_link_libraries(minebackup_launcher_discovery_tests PRIVATE
-        minebackup_data_core)
+        minebackup_runtime)
     if(MSVC)
         target_compile_options(minebackup_launcher_discovery_tests PRIVATE /utf-8 /FS)
     endif()
@@ -506,7 +589,7 @@ if(BUILD_TESTING)
     add_executable(minebackup_minecraft_discovery_service_tests
         tests/MinecraftInstanceDiscoveryServiceTests.cpp)
     target_link_libraries(minebackup_minecraft_discovery_service_tests PRIVATE
-        minebackup_data_core)
+        minebackup_runtime)
     if(MSVC)
         target_compile_options(minebackup_minecraft_discovery_service_tests PRIVATE /utf-8 /FS)
     endif()
@@ -516,7 +599,7 @@ if(BUILD_TESTING)
     add_executable(minebackup_batch_readiness_tests
         tests/BatchReadinessServiceTests.cpp)
     target_link_libraries(minebackup_batch_readiness_tests PRIVATE
-        minebackup_data_core)
+        minebackup_runtime)
     if(MSVC)
         target_compile_options(minebackup_batch_readiness_tests PRIVATE /utf-8 /FS)
     endif()
@@ -526,7 +609,7 @@ if(BUILD_TESTING)
     add_executable(minebackup_wizard_session_tests
         tests/WizardSessionTests.cpp)
     target_link_libraries(minebackup_wizard_session_tests PRIVATE
-        minebackup_data_core)
+        minebackup_runtime)
     if(MSVC)
         target_compile_options(minebackup_wizard_session_tests PRIVATE /utf-8 /FS)
     endif()
@@ -557,11 +640,38 @@ if(BUILD_TESTING)
 
     if(MINEBACKUP_BUILD_GUI)
         add_executable(minebackup_ui_model_tests tests/UiModelTests.cpp)
+        add_executable(minebackup_desktop_lifecycle_tests tests/DesktopLifecycleTests.cpp)
+        target_link_libraries(minebackup_desktop_lifecycle_tests PRIVATE minebackup_desktop)
+        target_compile_options(minebackup_desktop_lifecycle_tests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+        add_test(NAME minebackup.desktop_lifecycle COMMAND minebackup_desktop_lifecycle_tests)
+        set_tests_properties(minebackup.desktop_lifecycle PROPERTIES TIMEOUT 45)
+        if(APPLE)
+            add_executable(minebackup_mac_desktop_tests tests/MacDesktopBridgeTests.cpp)
+            target_link_libraries(minebackup_mac_desktop_tests PRIVATE minebackup_desktop)
+            add_test(NAME minebackup.mac_desktop_bridge COMMAND minebackup_mac_desktop_tests)
+            set_tests_properties(minebackup.mac_desktop_bridge PROPERTIES TIMEOUT 30)
+        endif()
+        if(UNIX AND NOT APPLE)
+            add_executable(minebackup_desktop_portal_tests tests/LinuxDesktopPortalTests.cpp
+                ${MINEBACKUP_SRC_DIR}/desktop/platform/LinuxDesktopPortal.cpp
+                ${MINEBACKUP_SRC_DIR}/desktop/adapters/DesktopServices.cpp)
+            target_include_directories(minebackup_desktop_portal_tests PRIVATE
+                ${MINEBACKUP_DESKTOP_INCLUDE_DIRS} ${GIO2_INCLUDE_DIRS})
+            target_link_libraries(minebackup_desktop_portal_tests PRIVATE minebackup_data_core ${GIO2_LIBRARIES})
+            add_test(NAME minebackup.desktop_portal COMMAND minebackup_desktop_portal_tests)
+            set_tests_properties(minebackup.desktop_portal PROPERTIES TIMEOUT 45 ENVIRONMENT "DISPLAY=;WAYLAND_DISPLAY=")
+        endif()
         target_link_libraries(minebackup_ui_model_tests PRIVATE minebackup_desktop)
         if(MSVC)
             target_compile_options(minebackup_ui_model_tests PRIVATE /utf-8 /FS)
         endif()
         add_test(NAME minebackup.ui_models COMMAND minebackup_ui_model_tests)
+        find_program(MINEBACKUP_TEST_RCLONE NAMES rclone)
+        if(MINEBACKUP_TEST_RCLONE)
+            add_test(NAME minebackup.cloud_data_formats
+                COMMAND minebackup_ui_model_tests "${MINEBACKUP_TEST_RCLONE}")
+            set_tests_properties(minebackup.cloud_data_formats PROPERTIES TIMEOUT 60)
+        endif()
 
         add_executable(minebackup_font_mapping_tests tests/FontMappingTest.cpp)
         target_link_libraries(minebackup_font_mapping_tests PRIVATE
@@ -633,6 +743,12 @@ if(BUILD_TESTING)
                         --cli $<TARGET_FILE:minebackup-cli>
                         --work-root ${CMAKE_CURRENT_BINARY_DIR}/test-work/cli-serve-contract)
                 set_tests_properties(minebackup.cli.serve_contract PROPERTIES TIMEOUT 45)
+                add_test(NAME minebackup.cli.restore_safety
+                    COMMAND ${Python3_EXECUTABLE}
+                        ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_restore_safety.py
+                        --cli $<TARGET_FILE:minebackup-cli>
+                        --work-root ${CMAKE_CURRENT_BINARY_DIR}/test-work)
+                set_tests_properties(minebackup.cli.restore_safety PROPERTIES TIMEOUT 120)
             else()
                 message(STATUS "Python 3 not found; skipping CLI process contract test")
             endif()
@@ -644,7 +760,7 @@ if(BUILD_TESTING)
     if(NOT WIN32)
         add_executable(minebackup_console_input_tests tests/ConsoleInputTest.cpp)
         target_include_directories(minebackup_console_input_tests PRIVATE
-            ${MINEBACKUP_COMMON_INCLUDE_DIRS})
+            ${MINEBACKUP_TEST_INCLUDE_DIRS})
         if(NOT APPLE)
             target_link_libraries(minebackup_console_input_tests PRIVATE Iconv::Iconv)
         endif()
@@ -663,3 +779,27 @@ add_custom_target(check_runtime_boundaries
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckRuntimeBoundaries.cmake
     VERBATIM
 )
+
+# Test-only desktop adapters do not widen production include visibility.
+if(BUILD_TESTING)
+    get_property(minebackup_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(test_target IN LISTS minebackup_targets)
+        if(test_target MATCHES "^minebackup_.*_tests$")
+            target_include_directories(${test_target} PRIVATE ${MINEBACKUP_TEST_INCLUDE_DIRS})
+        endif()
+    endforeach()
+endif()
+
+# Force every lower-layer object into a standalone executable: runtime cannot
+# accidentally supply unresolved symbols through the normal application link.
+file(WRITE "${MINEBACKUP_GENERATED_DIR}/data_core_link_check.cpp" "int main() { return 0; }\n")
+add_executable(minebackup_data_core_link_check "${MINEBACKUP_GENERATED_DIR}/data_core_link_check.cpp")
+target_link_libraries(minebackup_data_core_link_check PRIVATE minebackup_data_core)
+if(MSVC)
+    target_link_options(minebackup_data_core_link_check PRIVATE "/WHOLEARCHIVE:$<TARGET_FILE:minebackup_data_core>")
+elseif(APPLE)
+    target_link_options(minebackup_data_core_link_check PRIVATE "LINKER:-force_load,$<TARGET_FILE:minebackup_data_core>")
+else()
+    target_link_libraries(minebackup_data_core_link_check PRIVATE
+        "-Wl,--whole-archive" minebackup_data_core "-Wl,--no-whole-archive")
+endif()
