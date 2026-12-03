@@ -70,6 +70,8 @@ MANIFEST=/etc/minebackup/server.json
 
 manifest 中的本地相对路径以 manifest 所在目录为基准解析，apply 后写为绝对路径。工具路径可留空以自动发现；rclone 的 `remote:path` 不按本地路径解析。apply 不要求世界已存在，`doctor` 会把缺失世界标为未就绪。
 
+Windows 备份配置的归档工具路径留空时，CLI 会校验并优先使用内置 7-Zip ZS。内置工具无法部署时，CLI 会查找能够读写 `.7z` 内 ZSTD 归档的系统 7-Zip。可用的显式路径仍优先，因此已有的 LZMA2 或 ZIP 配置可以继续使用指定的工具。`doctor` 会显示选中的工具路径。
+
 `profile apply` 按 `ConfigId`/`JobId` 合并，保留 manifest 未涉及的配置、Job、GUI 字段和未知扩展字段。只有 `--prune --confirm-prune` 会移除未声明 Config/Job；不会删除历史、归档或 metadata。`profile diff --prune` 会报告受影响历史数量和可能成为孤立数据的 ConfigId。跨引用全部验证成功后才同时提交两个文件；失败会恢复旧快照。
 
 已有 GUI 配置可导出后在服务器重新绑定路径：

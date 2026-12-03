@@ -75,6 +75,7 @@ ArchiveInventory ArchiveRunner::ParseMemberListing(const string& listing) {
         istringstream input(listing);
         string line;
         bool members = false;
+        bool zipArchive = false;
         map<string, string> record;
         map<wstring, bool> paths;
         set<wstring> explicitDirectories;
@@ -100,9 +101,12 @@ ArchiveInventory ArchiveRunner::ParseMemberListing(const string& listing) {
                 throw runtime_error("Archive member type is missing: " + raw);
             istringstream modes(attributes);
             string mode;
+            // ZIP writers may supply Unix permissions without a file type.
+            const bool zipFile = zipArchive && record.contains("Folder") && record.at("Folder") == "-";
             while (modes >> mode) {
                 if (mode.size() >= 10 && (mode[1] == 'r' || mode[1] == '-')
-                    && (mode[2] == 'w' || mode[2] == '-') && mode[0] != '-' && mode[0] != 'd')
+                    && (mode[2] == 'w' || mode[2] == '-') && mode[0] != '-' && mode[0] != 'd'
+                    && !(zipFile && mode[0] == '0'))
                     throw runtime_error("Archive special files are not supported: " + raw);
             }
             if ((record.contains("Anti") && record.at("Anti") == "+")
@@ -144,7 +148,10 @@ ArchiveInventory ArchiveRunner::ParseMemberListing(const string& listing) {
         while (getline(input, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line == "----------" && !members) { members = true; continue; }
-            if (!members) continue;
+            if (!members) {
+                if (line.starts_with("Type = ")) zipArchive = line == "Type = zip";
+                continue;
+            }
             if (line.empty()) { finish(); continue; }
             const auto separator = line.find(" = ");
             if (separator == string::npos) throw runtime_error("Unrecognized archive listing record.");

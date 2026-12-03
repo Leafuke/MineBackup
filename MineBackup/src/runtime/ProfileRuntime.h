@@ -20,7 +20,7 @@
 
 struct ProfileRuntimeDependencies {
 	bool noNetwork = false;
-	std::function<bool(std::stop_token, std::wstring&)> ensureSevenZip;
+	RuntimeRetentionService::ToolResolver resolveSevenZip;
         bool publishGameEndpoint = false;
 };
 

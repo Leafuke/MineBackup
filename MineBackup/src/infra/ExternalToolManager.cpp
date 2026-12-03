@@ -153,10 +153,15 @@ struct ToolCandidate {
     wstring expectedRcloneVersion;
 };
 
+enum class ToolKind { SevenZip, SevenZipWithZstd, Rclone };
+
+ExternalToolProbe ProbeSevenZip(const NativeFs::path& executable, stop_token stopToken,
+    bool requireZstdInSevenZip);
+
 ExternalToolResolution ResolveFromCandidates(
     const NativeFs::path& userPath,
     const vector<ToolCandidate>& candidates,
-    bool sevenZip,
+    ToolKind kind,
     stop_token stopToken) {
     ExternalToolResolution result;
     result.fellBackFromUserPath = !userPath.empty();
@@ -172,9 +177,9 @@ ExternalToolResolution ResolveFromCandidates(
             }
             continue;
         }
-        auto probe = sevenZip
-            ? ExternalToolManager::ProbeSevenZip(candidate, stopToken)
-            : ExternalToolManager::ProbeRclone(candidate, expectedRcloneVersion, stopToken);
+        auto probe = kind == ToolKind::Rclone
+            ? ExternalToolManager::ProbeRclone(candidate, expectedRcloneVersion, stopToken)
+            : ProbeSevenZip(candidate, stopToken, kind == ToolKind::SevenZipWithZstd);
         if (!probe.available) {
             if (firstFailure.empty()) firstFailure = probe.diagnostic;
             continue;
@@ -206,11 +211,8 @@ private:
     NativeFs::path path_;
 };
 
-} // namespace
-
-namespace ExternalToolManager {
-
-ExternalToolProbe ProbeSevenZip(const NativeFs::path& executable, stop_token stopToken) {
+ExternalToolProbe ProbeSevenZip(const NativeFs::path& executable, stop_token stopToken,
+    bool requireZstdInSevenZip) {
     if (!IsAbsoluteRegularFile(executable)) {
         return FailedProbe(executable, L"7-Zip must be an existing absolute executable path.");
     }
@@ -232,12 +234,53 @@ ExternalToolProbe ProbeSevenZip(const NativeFs::path& executable, stop_token sto
             return FailedProbe(executable, wstring(L"7-Zip is missing required capability: ") + label + L".");
         }
     }
+    if (requireZstdInSevenZip && (process.outputTruncated ||
+        !ExternalToolManager::SupportsZstdInSevenZip(process.standardOutput))) {
+        return FailedProbe(executable, L"7-Zip cannot encode and decode ZSTD in .7z archives.");
+    }
     ExternalToolProbe result;
     result.available = true;
     result.executable = executable;
     const auto lineEnd = output.find('\n');
     result.version = Utf8ToWideLossy(process.standardOutput.substr(0, lineEnd));
     return result;
+}
+
+} // namespace
+
+namespace ExternalToolManager {
+
+bool SupportsZstdInSevenZip(string_view info) {
+    istringstream listing{string(info)};
+    bool inCodecs = false;
+    for (string line; getline(listing, line);) {
+        const auto start = line.find_first_not_of(" \t\r");
+        if (start == string::npos) continue;
+        const auto end = line.find_last_not_of(" \t\r");
+        const auto row = string_view(line).substr(start, end - start + 1);
+        if (row == "Codecs:") {
+            inCodecs = true;
+            continue;
+        }
+        if (!inCodecs) continue;
+        if (row.ends_with(':')) break;
+
+        istringstream fields{string(row)};
+        string flags, method;
+        if (!(fields >> flags >> method)) continue;
+        // Some builds print a library index before the codec flags.
+        if (flags.find_first_not_of("0123456789") == string::npos) {
+            flags = std::move(method);
+            if (!(fields >> method)) continue;
+        }
+        method.erase(0, method.find_first_not_of('0'));
+        if (flags == "ED" && LowerAscii(method) == "4f71101") return true;
+    }
+    return false;
+}
+
+ExternalToolProbe ProbeSevenZip(const NativeFs::path& executable, stop_token stopToken) {
+    return ::ProbeSevenZip(executable, stopToken, false);
 }
 
 ExternalToolProbe ProbeRclone(const NativeFs::path& executable, const wstring& requiredVersion, stop_token stopToken) {
@@ -278,7 +321,13 @@ ExternalToolResolution ResolveSevenZip(const NativeFs::path& userPath, const App
     if (!userPath.empty()) candidates.push_back({ExternalToolSource::User, userPath, {}});
     for (const auto& path : SevenZipBundledCandidates(paths)) candidates.push_back({ExternalToolSource::Bundled, path, {}});
     for (const auto& path : SevenZipSystemCandidates()) candidates.push_back({ExternalToolSource::System, path, {}});
-    return ResolveFromCandidates(userPath, candidates, true, stopToken);
+    return ResolveFromCandidates(userPath, candidates, ToolKind::SevenZip, stopToken);
+}
+
+ExternalToolResolution ResolveSystemSevenZipWithZstd(stop_token stopToken) {
+    vector<ToolCandidate> candidates;
+    for (const auto& path : SevenZipSystemCandidates()) candidates.push_back({ExternalToolSource::System, path, {}});
+    return ResolveFromCandidates({}, candidates, ToolKind::SevenZipWithZstd, stopToken);
 }
 
 ExternalToolResolution ResolveRclone(const NativeFs::path& userPath, const AppPaths& paths, stop_token stopToken) {
@@ -289,7 +338,7 @@ ExternalToolResolution ResolveRclone(const NativeFs::path& userPath, const AppPa
     candidates.push_back({ExternalToolSource::Managed,
         ManagedRcloneExecutable(paths, previousManagedVersion), previousManagedVersion});
     for (const auto& path : RcloneSystemCandidates()) candidates.push_back({ExternalToolSource::System, path, {}});
-    return ResolveFromCandidates(userPath, candidates, false, stopToken);
+    return ResolveFromCandidates(userPath, candidates, ToolKind::Rclone, stopToken);
 }
 
 ManagedToolInstallResult InstallBundledSevenZipForWindows(

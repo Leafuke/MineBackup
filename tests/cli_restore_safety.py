@@ -48,7 +48,10 @@ def main() -> None:
             warnings.simplefilter("ignore", UserWarning)
             with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
                 for name, content in members:
-                    output.writestr(name, content)
+                    entry = zipfile.ZipInfo(name)
+                    entry.create_system = 3
+                    entry.external_attr = 0o600 << 16
+                    output.writestr(entry, content, compress_type=zipfile.ZIP_DEFLATED)
         return profile, world, archive
 
     def run(profile: Path, archive: Path, command: str, *options: str):
@@ -114,7 +117,8 @@ def main() -> None:
             assert sorted(p.name for p in world.iterdir()) == ["sentinel"], name
 
         profile, world, archive = fixture("valid", [("level.dat", b"restored"), ("region/r.0.0.mca", b"region")])
-        assert run(profile, archive, "restore", "--dry-run")["ok"] is True
+        preview = run(profile, archive, "restore", "--dry-run")
+        assert preview["ok"] is True, preview
         assert (world / "sentinel").exists()
         if os.name == "nt":
             (world / "REGION").mkdir()
