@@ -51,6 +51,33 @@ extern char** environ;
 
 namespace {
 
+void TestSevenZipCodecSupport(TestContext& test) {
+    using ExternalToolManager::SupportsZstdInSevenZip;
+    const std::string stock = "7-Zip 26.06 (x64)\r\n"
+        "Formats:\r\n"
+        " 0  K.....................  zstd     zst tzst (.tar) ( B5 / FD\r\n"
+        "Codecs:\r\n"
+        " 0  ED        21 LZMA2\r\n"
+        "Hashers:\r\n";
+    const std::string zs = "7-Zip (a) 26.05 ZS v1.5.7 R1 (x64)\n"
+        "Formats:\n"
+        "   CK...M.................  zstd     zst zstd tzst (.tar) ( B5 / FD\n"
+        "Codecs:\n"
+        "    ED        21 LZMA2\n"
+        "    ED   4F71101 ZSTD\n"
+        "Hashers:\n";
+    test.Expect(!SupportsZstdInSevenZip(stock),
+        "standalone .zst support should not satisfy .7z ZSTD support");
+    test.Expect(SupportsZstdInSevenZip(zs) &&
+        SupportsZstdInSevenZip("Codecs:\r\n 0  ED 04f71101 ZSTD\r\nHashers:\r\n"),
+        "the ZSTD codec should be recognized with or without a library index");
+    test.Expect(!SupportsZstdInSevenZip("Codecs:\n 0   D 04F71101 ZSTD\n") &&
+        !SupportsZstdInSevenZip("Codecs:\n 0  E  04F71101 ZSTD\n"),
+        "the system fallback needs both an encoder and a decoder");
+    test.Expect(!SupportsZstdInSevenZip(stock + " 0  ED 04F71101 ZSTD\r\n"),
+        "only entries in the Codecs section should count");
+}
+
 void TestProcessRunner(TestContext& test, const std::filesystem::path& executable, const std::filesystem::path& root) {
     ProcessSpec echo;
     echo.executable = executable;
@@ -395,6 +422,7 @@ void RunProcessToolTests(
     TestContext& test,
     const std::filesystem::path& executable,
     const std::filesystem::path& root) {
+    TestSevenZipCodecSupport(test);
     TestProcessRunner(test, executable, root);
     TestSevenZipArgumentVector(test, root);
     TestExternalToolManager(test, root, executable);

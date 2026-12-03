@@ -38,7 +38,8 @@ static Json Snapshot(const fs::path &world) {
 static pair<AppPaths, Config> Setup(const fs::path &root,
                                     const fs::path &backup,
                                     const fs::path &tool, const string &id,
-                                    const string &method) {
+                                    const string &method,
+                                    const string &format = "7z") {
   AppPathRequest request;
   request.dataDirectory = root / "profile";
   AppPaths paths;
@@ -52,7 +53,7 @@ static pair<AppPaths, Config> Setup(const fs::path &root,
   c.saveRoot = (root / "worlds").wstring();
   c.backupPath = backup.wstring();
   c.zipPath = tool.wstring();
-  c.zipFormat = L"7z";
+  c.zipFormat = utf8_to_wstring(format);
   c.zipMethod = utf8_to_wstring(method);
   c.zipLevel = 1;
   c.cpuThreads = 1;
@@ -124,6 +125,46 @@ static Json RunCli(const fs::path &cli, const AppPaths &paths,
   Require(json.value("ok", false), "CLI reported failure");
   return json;
 }
+
+static void RequireDoctorTool(const fs::path &cli, const AppPaths &paths,
+                              const fs::path &expected) {
+  const auto doctor = RunCli(cli, paths, {L"doctor"});
+  for (const auto &tool : doctor.at("data").at("tools")) {
+    if (tool.at("tool") == "7zip") {
+      const fs::path selected = utf8_to_wstring(tool.at("path").get<string>());
+      Require(fs::equivalent(selected, expected),
+              "doctor selected an unexpected 7-Zip: " + tool.dump());
+      return;
+    }
+  }
+  throw runtime_error("doctor did not report a 7-Zip tool");
+}
+
+static void TestConfiguredTool(const fs::path &root, const fs::path &cli,
+                               const fs::path &tool) {
+  Require(!fs::exists(root), "configured-tool test refuses to reuse a directory");
+  for (const string format : {"7z", "zip"}) {
+    const auto work = root / format;
+    const string method = format == "7z" ? "LZMA2" : "Deflate";
+    auto [paths, config] = Setup(work, work / "backups", tool,
+                                 "b9999999-9999-4999-8999-999999999999",
+                                 method, format);
+    Write(fs::path(config.saveRoot) / "world" / "level.dat", "configured 7-Zip");
+    RunCli(cli, paths,
+           {L"backup", L"--config", config.configId, L"--world", L"world"});
+    const auto verified = RunCli(cli, paths, {L"verify", L"--config",
+                                config.configId, L"--world", L"world", L"--latest"});
+    Require(verified.at("data").at("checkedArchiveCount") == 1,
+            "the explicitly configured tool should verify the new archive");
+    RequireDoctorTool(cli, paths, tool);
+#ifdef _WIN32
+    Require(!fs::exists(paths.toolsRoot / L"7zip" /
+                        ExternalToolManager::SevenZipVersion / L"7za.exe"),
+            "a working explicit 7-Zip should bypass embedded deployment");
+#endif
+  }
+}
+
 static void Consume(const fs::path &input, const fs::path &work,
                     const fs::path &cli, const fs::path &tool) {
   Require(!fs::exists(work), "consumer refuses to reuse a target directory");
@@ -157,7 +198,15 @@ static void Consume(const fs::path &input, const fs::path &work,
                                   L"--latest"};
   auto args = select;
   args.insert(args.begin(), L"verify");
-  RunCli(cli, paths, args);
+  const auto verified = RunCli(cli, paths, args);
+  Require(verified.at("data").at("checkedArchiveCount") == 2,
+          "verify should check both archives in the portable chain");
+#ifdef _WIN32
+  const auto bundled = paths.toolsRoot / L"7zip" /
+                       ExternalToolManager::SevenZipVersion / L"7za.exe";
+  Require(fs::is_regular_file(bundled), "first verify should deploy embedded 7-Zip");
+  RequireDoctorTool(cli, paths, bundled);
+#endif
   args = select;
   args.insert(args.begin(), L"restore");
   args.push_back(L"--confirm");
@@ -200,9 +249,12 @@ int main(int argc, char **argv) {
     else if (argc == 6 && string(argv[1]) == "consume")
       Consume(fs::absolute(argv[2]), fs::absolute(argv[3]),
               fs::absolute(argv[4]), fs::absolute(argv[5]));
+    else if (argc == 5 && string(argv[1]) == "configured-tool")
+      TestConfiguredTool(fs::absolute(argv[2]), fs::absolute(argv[3]),
+                         fs::absolute(argv[4]));
     else
       throw runtime_error("usage: driver produce bundle 7zip method | consume "
-                          "bundle work cli 7zip");
+                          "bundle work cli 7zip | configured-tool work cli 7zip");
     cout << "product restore fixture passed\n";
     return 0;
   } catch (const exception &e) {

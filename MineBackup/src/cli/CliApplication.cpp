@@ -575,18 +575,9 @@ CliResult Doctor(
 				"profile.path.not_ready", DiagnosticSeverity::Error,
 				wstring_to_utf8(config.configId)});
 		}
-		auto sevenZip = ExternalToolManager::ResolveSevenZip(
-			config.zipPath, paths);
-		if (!sevenZip.available && config.zipPath.empty()) {
-			// doctor 与 backup/restore 共用首次部署语义；显式无效路径不能被内嵌工具悄悄覆盖。
-			wstring bootstrapError;
-			if (EnsureCliSevenZip(paths, {}, bootstrapError)) {
-				sevenZip = ExternalToolManager::ResolveSevenZip({}, paths);
-			}
-			else if (!bootstrapError.empty()) {
-				sevenZip.diagnostic = bootstrapError;
-			}
-		}
+		const auto sevenZip = config.zipPath.empty()
+			? ResolveCliSevenZip({}, paths)
+			: ExternalToolManager::ResolveSevenZip(config.zipPath, paths);
 		result.data["tools"].push_back({
 			{"configId", wstring_to_utf8(config.configId)},
 			{"tool", "7zip"},
@@ -816,11 +807,8 @@ CliResult ExecuteProfileCommand(
 		|| options.command == CliCommand::Verify
 		|| options.command == CliCommand::Restore;
 	if (!sharedRuntime && needsOperationalRuntime) {
-		localRuntime = make_unique<ProfileRuntime>(paths, ProfileRuntimeDependencies{
-			options.noNetwork,
-			[&paths](stop_token token, wstring& error) {
-				return EnsureCliSevenZip(paths, token, error);
-			}});
+		localRuntime = make_unique<ProfileRuntime>(paths,
+			ProfileRuntimeDependencies{options.noNetwork, ResolveCliSevenZip});
 		const auto initialized = localRuntime->Reload(!retentionCommand || (options.confirm && !options.dryRun));
 		initializationDiagnostics = initialized.diagnostics;
 		if (!IsSuccessful(initialized.code)) {
@@ -970,8 +958,7 @@ CliResult RunServeLoop(
 	CliResult result{"serve", OperationCode::Success};
         ProfileRuntime runtime(
             paths,
-            {options.noNetwork,
-             [&paths](stop_token token, wstring& error) { return EnsureCliSevenZip(paths, token, error); }, true});
+            {options.noNetwork, ResolveCliSevenZip, true});
         const auto initialized = runtime.Reload();
 	result.diagnostics = initialized.diagnostics;
 	if (!IsSuccessful(initialized.code)) {

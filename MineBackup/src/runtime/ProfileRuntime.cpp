@@ -63,6 +63,9 @@ ProfileRuntime::ProfileRuntime(
 	AppPaths paths,
 	ProfileRuntimeDependencies dependencies)
 	: paths_(std::move(paths)), dependencies_(std::move(dependencies)) {
+	if (!dependencies_.resolveSevenZip) {
+		dependencies_.resolveSevenZip = ExternalToolManager::ResolveSevenZip;
+	}
 }
 
 ProfileRuntime::~ProfileRuntime() {
@@ -134,7 +137,11 @@ ProfileRuntimeInitialization ProfileRuntime::Reload(bool recover) {
 	}
 
 	Implementation* state = next.get();
-	auto createBackup = [this, state](
+	const auto archiveRunnerFactory = [this](const NativeFs::path& executable,
+		const AppPaths& paths, stop_token stopToken) {
+		return ArchiveRunner(dependencies_.resolveSevenZip(executable, paths, stopToken), stopToken);
+	};
+	auto createBackup = [this, state, &archiveRunnerFactory](
 		shared_ptr<IHotBackupBridge> hotBackup,
 		shared_ptr<IRuntimeEventSink> eventSink,
 		shared_ptr<ICloudPostHook> cloudPost) {
@@ -147,6 +154,7 @@ ProfileRuntimeInitialization ProfileRuntime::Reload(bool recover) {
 		backupDependencies.hotBackup = std::move(hotBackup);
 		backupDependencies.eventSink = std::move(eventSink);
 		backupDependencies.cloudPost = std::move(cloudPost);
+		backupDependencies.archiveRunnerFactory = archiveRunnerFactory;
 		backupDependencies.addHistory = [this, state](const HistoryEntry& entry) {
 			const Config* config = state->catalog.FindConfig(entry.configId);
 			const auto mutation = state->history.Mutate(
@@ -201,9 +209,10 @@ ProfileRuntimeInitialization ProfileRuntime::Reload(bool recover) {
 			next->hotBackup, next->eventSink, next->cloudPost);
 	}
 
-	auto createRestore = [this, state](BackupService* backup) {
+	auto createRestore = [this, state, &archiveRunnerFactory](BackupService* backup) {
 		RestoreServiceDependencies restoreDependencies;
 		restoreDependencies.paths = paths_;
+		restoreDependencies.archiveRunnerFactory = archiveRunnerFactory;
                 restoreDependencies.coordinatePhysicalTargets = true;
                 restoreDependencies.probeWorldUse = ProbeRuntimeWorldUse;
 		restoreDependencies.backupBeforeRestore = [backup](
@@ -400,22 +409,15 @@ ProfileRuntimePreflight ProfileRuntime::PreflightBackup(
 			"backup.profile.binding_required", DiagnosticSeverity::Error, {}});
 		return result;
 	}
-	const auto resolution = ExternalToolManager::ResolveSevenZip(
+	const auto resolution = dependencies_.resolveSevenZip(
 		request.config.zipPath, paths_, stopToken);
 	if (!resolution.available) {
-		wstring bootstrapError;
-		if (!dependencies_.ensureSevenZip
-			|| !dependencies_.ensureSevenZip(stopToken, bootstrapError)
-			|| !ExternalToolManager::ResolveSevenZip(
-				request.config.zipPath, paths_, stopToken).available) {
-			result.code = stopToken.stop_requested()
-				? OperationCode::Cancelled : OperationCode::ToolUnavailable;
-			result.diagnostics.push_back({
-				stopToken.stop_requested() ? "backup.cancelled" : "backup.tool.unavailable",
-				stopToken.stop_requested() ? DiagnosticSeverity::Warning : DiagnosticSeverity::Error,
-				wstring_to_utf8(bootstrapError.empty()
-					? resolution.diagnostic : bootstrapError)});
-		}
+		result.code = stopToken.stop_requested()
+			? OperationCode::Cancelled : OperationCode::ToolUnavailable;
+		result.diagnostics.push_back({
+			stopToken.stop_requested() ? "backup.cancelled" : "backup.tool.unavailable",
+			stopToken.stop_requested() ? DiagnosticSeverity::Warning : DiagnosticSeverity::Error,
+			wstring_to_utf8(resolution.diagnostic)});
 	}
 	return result;
 }
@@ -508,22 +510,16 @@ RestorePlan ProfileRuntime::Verify(
 	stop_token stopToken) const {
     auto foreground=RuntimeRetentionService::Foreground();
 	lock_guard lock(stateMutex_);
-	const auto resolution = ExternalToolManager::ResolveSevenZip(
+	const auto resolution = dependencies_.resolveSevenZip(
 		request.config.zipPath, paths_, stopToken);
 	if (!resolution.available) {
-		wstring error;
-		if (!dependencies_.ensureSevenZip
-			|| !dependencies_.ensureSevenZip(stopToken, error)
-			|| !ExternalToolManager::ResolveSevenZip(
-				request.config.zipPath, paths_, stopToken).available) {
-			RestorePlan plan;
-			plan.code = stopToken.stop_requested()
-				? OperationCode::Cancelled : OperationCode::ToolUnavailable;
-			plan.diagnostics.push_back({
-				"restore.tool.unavailable", DiagnosticSeverity::Error,
-				wstring_to_utf8(error.empty() ? resolution.diagnostic : error)});
-			return plan;
-		}
+		RestorePlan plan;
+		plan.code = stopToken.stop_requested()
+			? OperationCode::Cancelled : OperationCode::ToolUnavailable;
+		plan.diagnostics.push_back({
+			"restore.tool.unavailable", DiagnosticSeverity::Error,
+			wstring_to_utf8(resolution.diagnostic)});
+		return plan;
 	}
 	return implementation_->offlineRestore->Verify(request, stopToken);
 }

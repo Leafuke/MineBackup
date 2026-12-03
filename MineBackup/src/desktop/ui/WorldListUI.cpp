@@ -354,23 +354,17 @@ if (ImGui::Begin(L("WORLD_LIST"))) {
 
 		// 点击更换图标
 		if (ImGui::IsItemClicked()) {
-			wstring sel = desktopServices->SelectFile().path.wstring();
-			if (!sel.empty()) {
-				// 覆盖原 icon.png - 使用跨平台路径拼接
-				wstring destPath = JoinPath(worldFolder, L"icon.png").wstring();
-				CopyFileW(NativePath::Io(sel).c_str(), NativePath::Io(destPath).c_str(), FALSE);
-				// 释放旧纹理并重新加载
-				if (current_texture) {
-					glDeleteTextures(1, &current_texture);
+			const auto selected = desktopServices->SelectFile().path;
+			if (!selected.empty()) {
+				const auto destination = JoinPath(worldFolder, L"icon.png");
+				std::error_code copyError;
+				if (NativeFs::copy_file(selected, destination, NativeFs::copy_options::overwrite_existing, copyError)) {
+					if (current_texture) {
+						glDeleteTextures(1, &current_texture);
+					}
+					g_worldIconTextures.erase(iconKey);
+					EnsureWorldIconLoaded(destination.parent_path());
 				}
-				GLuint newTextureId = 0;
-				int tex_w = 0, tex_h = 0;
-#ifdef _WIN32
-				LoadTextureFromFileGL(utf8_to_gbk(wstring_to_utf8(destPath)).c_str(), &newTextureId, &tex_w, &tex_h);
-#else
-				LoadTextureFromFileGL(wstring_to_utf8(destPath).c_str(), &newTextureId, &tex_w, &tex_h);
-#endif
-				g_worldIconTextures[iconKey] = newTextureId;
 			}
 		}
 

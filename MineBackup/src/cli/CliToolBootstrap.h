@@ -1,11 +1,8 @@
 #pragma once
 
-#include "AppPaths.h"
+#include "ExternalToolManager.h"
 
-#include <stop_token>
-#include <string>
-
-bool EnsureCliSevenZip(
+ExternalToolResolution ResolveCliSevenZip(
+	const std::filesystem::path& configuredExecutable,
 	const AppPaths& paths,
-	std::stop_token stopToken,
-	std::wstring& error);
+	std::stop_token stopToken = {});

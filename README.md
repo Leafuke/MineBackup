@@ -38,7 +38,7 @@ If you use Windows 10 or later, I recommend trying FolderRewind with the MineRew
 ### Download and run
 
 1. Open the [GitHub releases page](https://github.com/Leafuke/MineBackup/releases).
-2. Choose the desktop package for your system. For 1.17.0, the Windows file is `MineBackup-windows-x64.exe` and the Apple Silicon Mac file is `MineBackup-1.17.0-macos-arm64.dmg`. On Linux, choose the Ubuntu `.deb` or the AppImage.
+2. Choose the desktop package for your system. For 1.17.1, the Windows file is `MineBackup-windows-x64.exe` and the Apple Silicon Mac file is `MineBackup-1.17.1-macos-arm64.dmg`. On Linux, choose the Ubuntu `.deb` or the AppImage.
 3. Check the file’s SHA-256 hash against `SHA256SUMS` from the same release, then install or run it.
 
 ### Back up and restore your first world

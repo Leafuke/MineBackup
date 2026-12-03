@@ -128,6 +128,11 @@ void TestRestoreSafetyBoundaries(TestContext& test, const filesystem::path& root
         "Incomplete member records fail closed");
     test.Expect(!ArchiveRunner::ValidateMemberListing("----------\nPath = pipe\nSize = 0\nAttributes = prw-r--r--\n", error),
         "POSIX special-file modes are rejected before extraction");
+    const string zipFile = "----------\nPath = level.dat\nFolder = -\nSize = 8\nAttributes = ";
+    test.Expect(ArchiveRunner::ValidateMemberListing("Type = zip\n" + zipFile + "V 01800000 0rw-------\n", error),
+        "a ZIP file can have Unix permissions with no type bits");
+    test.Expect(!ArchiveRunner::ValidateMemberListing("Type = zip\n" + zipFile + "lrwxrwxrwx\n", error),
+        "ZIP files marked as links are rejected before extraction");
 
     const auto names = root / "names";
     Write(names / "CaseProbe", "native case semantics");
