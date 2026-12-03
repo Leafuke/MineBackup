@@ -26,7 +26,7 @@ app=build/macos-arm64/bin/MineBackup.app
 plutil -lint "$app/Contents/Info.plist"
 test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = io.github.leafuke.MineBackup
 test "$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")" = MineBackup.icns
-test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 1.16.4
+test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = 1.17.0
 test "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = 15.0
 test -s "$app/Contents/Resources/MineBackup.icns"
 test -s "$app/Contents/Resources/en.lproj/InfoPlist.strings"
@@ -59,10 +59,10 @@ git -C build/7zip-zstd fetch --depth 1 origin 07f03a46ef7642bf9ace70070d8874d2b9
 git -C build/7zip-zstd checkout --detach FETCH_HEAD
 bash packaging/macos/build-sevenzip.sh build/7zip-zstd build/package-inputs/7zz
 MINEBACKUP_CODESIGN_IDENTITY=- bash packaging/macos/build-dmg.sh \
-  build/macos-arm64/bin/MineBackup.app build/package-inputs/7zz build/release 1.16.4
+  build/macos-arm64/bin/MineBackup.app build/package-inputs/7zz build/release 1.17.0
 
-hdiutil attach build/release/MineBackup-1.16.4-macos-arm64.dmg
-codesign --verify --strict --verbose=2 /Volumes/'MineBackup 1.16.4'/MineBackup.app
+hdiutil attach build/release/MineBackup-1.17.0-macos-arm64.dmg
+codesign --verify --strict --verbose=2 /Volumes/'MineBackup 1.17.0'/MineBackup.app
 ```
 
 The packaging script signs the nested `7zz`, main executable and `.app` in that

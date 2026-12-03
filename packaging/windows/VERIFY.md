@@ -27,7 +27,7 @@ msbuild .\MineBackup.sln /p:Configuration=Release /p:Platform=x64 /m
 .\cmake\SmokeTestWindowsArtifact.ps1 -Executable .\x64\Release\MineBackup.exe
 ```
 
-Repeat the artifact scripts against the SignPath result. They verify 1.16.4
+Repeat the artifact scripts against the SignPath result. They verify 1.17.0
 VERSIONINFO, x64 GUI subsystem, both icons, the embedded font and 7-Zip,
 absence of dynamic VC/UCRT imports, startup survival and immediate refusal of
 the deprecated `--service` mode.

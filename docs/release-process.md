@@ -1,7 +1,7 @@
-# MineBackup 1.16 release process
+# MineBackup release process
 
 Normal pull requests and pushes build and test Windows, Linux and macOS
-candidates. A `v1.16.0` tag starts one orchestration workflow; platform jobs
+candidates. A `v1.17.0` tag starts one orchestration workflow; platform jobs
 upload non-public candidate artifacts and never query or mutate the "latest"
 GitHub Release.
 
@@ -32,8 +32,8 @@ passed the complete matrix:
 git switch develop
 git status --short
 git log -1 --oneline
-git tag -a v1.16.0 -m "MineBackup 1.16.0"
-git push origin v1.16.0
+git tag -a v1.17.0 -m "MineBackup 1.17.0"
+git push origin v1.17.0
 ```
 
 Package and platform-specific commands are in `packaging/windows/VERIFY.md`,
@@ -44,10 +44,11 @@ platforms. KnotLink is a release gate: run the strict protocol, command,
 SDK-lifecycle and server-manager CTest targets on Windows, Ubuntu 24.04 and
 macOS arm64. On Windows, additionally verify that an installed KnotLinkService
 older than 3.2.0.0 triggers the startup update reminder, while 3.2.0.0 or newer
-can be detected and started. Then exercise `PING`,
-`GET_CAPABILITIES`, disable/re-enable, and restart. With mod 3.0.0 or newer,
-verify handshake, hot backup, hot restore and rejoin events. Confirm that
-`BACKUP 0 0`, `SEND ...` and `RESTORE_CURRENT ...` create no task.
+can be detected and started. With the matching Fabric 26.1 candidate mod,
+check the v3 handshake, world binding, hot backup, hot restore and world
+reopen on the desktop and with `serve`. Repeat the connection check after
+disabling and re-enabling the integration and after restarting MineBackup.
+Confirm that commands sent to the historical shared v2 endpoint create no task.
 
 The failure-path acceptance is equally important: no installed server,
 unknown/old version, refused connection, remote disconnect, repeated stop and

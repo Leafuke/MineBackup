@@ -67,12 +67,12 @@ bash packaging/linux/build-packages.sh \
   build/linux-x64/bin/MineBackup build/release \
   build/package-inputs/linux-gcc-x64.zip \
   build/package-inputs/linuxdeploy-x86_64.AppImage \
-  1.16.4
+  1.17.0
 
-sudo apt install ./build/release/minebackup_1.16.4_amd64.deb
+sudo apt install ./build/release/minebackup_1.17.0_amd64.deb
 MineBackup --data-dir "$(mktemp -d)/profile"
 
-build/release/MineBackup-1.16.4-x86_64.AppImage \
+build/release/MineBackup-1.17.0-x86_64.AppImage \
   --data-dir "$(mktemp -d)/profile"
 ```
 

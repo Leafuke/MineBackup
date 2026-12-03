@@ -163,13 +163,11 @@ Job 是一次性工作流，不包含时间触发器。Stage 按数组顺序执�
 
 配置启用 `restore.backupBefore` 时，实际还原前先执行安全备份，成功提交后才收敛安全备份 retention。普通 CLI restore 仍是冷还原：根世界和受影响的嵌套世界占用或无法确定是否占用时均拒绝；必须先停止服务器并用 `doctor` 确认 `coldRestoreReady=true`。
 
-### KnotLink 查询、备份与热还原
+### 服务器上的游戏联动
 
-网络模式的 `serve` 长期持有 KnotLink endpoint，支持 `PING`、能力/状态、Config/World/本地历史查询、`BACKUP`、`BACKUP_ALL`、`RESTORE`、`MARK_IMPORTANT` 和 `GET_IMPORTANCE`。`BACKUP;protect=true`、精确归档的重要标记/查询与 GUI 共用验证、持久化和保留保护；`MARK_IMPORTANT` 与 `GET_IMPORTANCE` 也支持 `current_save=true`。受保护成功必须等待含 `result=created|reused`、`file`、`important=true` 的最终关联回执，失败不能降级。`AUTO_BACKUP`/`STOP_AUTO_BACKUP` 已从能力清单删除；时间触发始终由 systemd timer 或 Task Scheduler 持有。
+在服务器上安装 KnotLinkService 后，用同一账户运行启用网络的 `serve`，并在游戏端安装支持 Minecraft 联动协议 v3 的模组。1.17 配套的模组是 Fabric 26.1 候选版。通过 `serve status` 可以查看监听状态。若以 `--no-network serve` 启动，配置档会禁用游戏联动和 rclone。
 
-`RESTORE current_save=true` 使用共享热还原协调器：验证本地历史归档链，默认 `clean`，与模组握手，要求游戏保存并退出，等待世界锁释放，调用与 CLI/GUI 相同的 `RestoreService`，最后通知重新进入世界。多个配置世界同时占用时会拒绝歧义请求；本地链缺失会明确失败，不下载云端数据。还原成功但 rejoin 失败或超时时，归档还原仍视为成功并发出 warning，玩家需手动重进。GUI 也使用同一协调状态机。
-
-KnotLinkService 与联动模组须单独安装并与运行 `serve` 的同一账户/本机会话可达。若本地 KnotLink endpoint 启动失败，`serve status` 的 `knotLinkRunning=false`，普通在线备份继续按既有规则 warning 后使用 `-ssw` 降级，但热还原不可用。`--no-network serve` 明确禁用 KnotLink 与 rclone；转发命令自己的 `--no-network` 只禁用该次操作的网络后处理。
+模组与配置中的世界绑定后，就可以查询该世界的备份、提交备份或还原请求，再凭操作 ID 查询最终结果。备份成功的回执会指明已创建或复用的归档。启用云同步的备份配置也支持上传指定归档和拉取云端历史。此前使用共享 v2 端点的模组需要更新才能绑定世界。[协议说明](knotlink-v2.md)
 
 灾难恢复演练至少应定期完成 `verify --latest`、`restore --dry-run`，并在隔离目录/profile 中执行真实 clean restore 后对关键文件做哈希或字节比对。历史和 metadata 必须与归档一起保存；不要只复制 `.7z` 增量包。
 

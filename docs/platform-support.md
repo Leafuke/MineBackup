@@ -1,11 +1,11 @@
-# MineBackup 1.16.4 platform support
+# MineBackup 1.17.0 platform support
 
 | Platform | Supported releases | Release asset | Desktop integration |
 |---|---|---|---|
 | Windows x64 | Windows 10 22H2, Windows 11 | `MineBackup-windows-x64.exe` | Native dialogs, tray, task notifications, login startup and global hotkeys |
-| Ubuntu x86_64 | 24.04 and later | `minebackup_1.16.4_amd64.deb` or AppImage | X11/Wayland selection; portals/tray by session capability; managed XDG login startup |
-| Debian x86_64 | 13 and later | `MineBackup-1.16.4-x86_64.AppImage` | Same capability-based Linux behavior |
-| macOS arm64 | macOS 15 and later | `MineBackup-1.16.4-macos-arm64.dmg` | Native dialogs, menu bar, task notifications, login startup and hotkeys |
+| Ubuntu x86_64 | 24.04 and later | `minebackup_1.17.0_amd64.deb` or AppImage | X11/Wayland selection; portals/tray by session capability; managed XDG login startup |
+| Debian x86_64 | 13 and later | `MineBackup-1.17.0-x86_64.AppImage` | Same capability-based Linux behavior |
+| macOS arm64 | macOS 15 and later | `MineBackup-1.17.0-macos-arm64.dmg` | Native dialogs, menu bar, task notifications, login startup and hotkeys |
 
 Backup, restore, history, FolderRewind metadata, rclone cloud workflows and
 one-shot Jobs share the same data contracts on all three platforms. Linux
@@ -33,9 +33,15 @@ statically linked from the pinned source.
 Linux release binaries use the Ubuntu 24.04 toolchain baseline and require
 glibc 2.39 or later. Ubuntu 22.04 and Debian 12 are not supported.
 
-## KnotLink v2 platform behavior
+## Minecraft game link
 
-KnotLink interop is v2-only. Windows x64 expects a locally installed
+MineBackup 1.17 uses Minecraft interop v3 on the desktop and in `serve`.
+The matching Fabric 26.1 candidate mod binds a game session to a configured
+world. To check the connection, choose **Check game link** in Settings or
+run `serve status` for the server profile. Mods that only implement the
+historical v2 protocol cannot bind a world. [Protocol notes](knotlink-v2.md)
+
+Windows x64 expects a locally installed
 KnotLinkService 3.2.0.0 or newer. MineBackup discovers it through App Paths and
 the 32/64-bit uninstall registry views, falls back to the executable file
 version, and requires loopback ports 6370 and 6378 before connecting. An
@@ -51,13 +57,9 @@ wizard and Settings may download KnotLinkService 3.2.0.0 from the official
 release URL, retry through `gh-proxy.org`, and open the native system installer.
 The user completes installation there.
 
-The Minecraft companion mod must be version 3.0.0 or newer. Older or malformed
-versions do not participate in hot workflows: hot backup falls back to an
-ordinary live snapshot, while hot restore is rejected.
-
 ## macOS distribution status
 
-The 1.16 DMG is arm64-only and ad-hoc signed, but not Apple-notarized. After
+The macOS DMG is arm64-only and ad-hoc signed, but not Apple-notarized. After
 copying MineBackup to Applications, macOS may require **System Settings →
 Privacy & Security → Open Anyway** on first launch. Do not disable Gatekeeper
 and do not remove quarantine metadata with `xattr`.

@@ -1,203 +1,128 @@
-[中文](README_zh.md) | **English**
+# MineBackup · Archive Time Machine 🗂️
 
-# MineBackup — The Ultimate Backup Companion for Your Minecraft Worlds 🗂️
+[简体中文](README_zh.md) · **English**
 
-[![中文说明](https://img.shields.io/badge/README-中文-blue)](README_zh.md)
-[![Latest Release](https://img.shields.io/github/v/release/Leafuke/MineBackup?style=flat-square)](https://github.com/Leafuke/MineBackup/releases)
+[![Latest release](https://img.shields.io/github/v/release/Leafuke/MineBackup?style=flat-square)](https://github.com/Leafuke/MineBackup/releases)
 [![Issues](https://img.shields.io/github/issues/Leafuke/MineBackup?style=flat-square)](https://github.com/Leafuke/MineBackup/issues)
 
-![MineBackup Banner](MineBackup/MineBackup.png)
+![MineBackup banner](MineBackup/MineBackup.png)
 
-> **Back up with confidence · Restore in seconds · Compress intelligently**  
-> Keep your Minecraft worlds safe — and yes, you can back up any folder on your PC, too.
-
----
-
-**A Note Before You Begin**:
-
-1.14.0 contains many **breaking changes**. After upgrading, please be sure to click "Auto-Verify Core Functions" in the "Tools" menu to validate that the current version works properly on your machine. Also, it's highly recommended to perform several backup and restore tests to ensure everything is working correctly before using it for real.
-
-For Windows 10 and above users, it is recommended to prioritize the combination of [FolderRewind](https://github.com/Leafuke/FolderRewind) + [MineRewind Plugin](https://github.com/Leafuke/FolderRewind-Plugin-Minecraft) — the [Second Generation Time Machine](https://github.com/Leafuke/FolderRewind) features a more modern UI and more powerful functionalities, and it will be the main focus of future maintenance. However, considering that many users are already using it, I will continue to maintain MineBackup, fixing critical bugs and security issues, but updates will often lag behind the second-generation Time Machine.
+> **Easy backups · Quick restores · Smart compression**<br>
+> Back up your Minecraft worlds, game data, or any folder on your computer with one click.
 
 ---
 
-## Backup retention
+**A note from the maintainer**
 
-Open **Backup cleanup** in the backup configuration to preview protected versions and space estimates, compact a Smart chain, or inspect the latest report. Automatic cleanup preserves verified restore points and their dependencies. Uploaded archives remain visible as cloud-only history after local reclamation. [CLI examples](docs/headless-cli.md#本地备份保留与整理).
+If you use Windows 10 or later, I recommend trying FolderRewind with the MineRewind plugin first. FolderRewind is the second generation of Archive Time Machine, with a newer interface and more features. Most of my development work now goes into FolderRewind. I’ll continue to fix critical bugs and security issues in MineBackup for the players who rely on it, though updates will usually come later. [FolderRewind](https://github.com/Leafuke/FolderRewind) · [MineRewind plugin](https://github.com/Leafuke/FolderRewind-Plugin-Minecraft)
+
+---
 
 ## ✨ Why MineBackup?
-- 🎯 **Native distribution** — A signed Windows executable, Linux deb/AppImage and an arm64 macOS DMG.
-- 🖥 **Clean, Fast GUI** — Powered by ImGui. Simple layout, snappy response.
-- 💾 **Secure Backups** — One click to safeguard your Minecraft saves.
-- 🔄 **Quick Restores** — Roll back to any previous state from a `.7z` file or local backup.
-- 📦 **High Compression** — Built-in 7-Zip core saves disk space.
-- 🧠 **Smart Mode** — Git-like incremental backups to save time and storage.
-- 📁 **Custom Paths** — Store backups wherever you want.
-- 🌏 **Multi-language** — Currently supports English and Chinese — more are welcome!
-- 💻 **Multi-platform** — Windows x64, Linux x86_64 and macOS 15+ arm64 share the same backup data contracts.
 
-💡 **Pro tip:** It works on any folder, not just Minecraft worlds.
+- 🎯 **Native packages.** Run a single signed executable on Windows, choose a DEB package or AppImage on Linux, or install the arm64 DMG on macOS.
+- 🖥 **Desktop interface.** The ImGui interface keeps your worlds and backup controls together.
+- 💾 **One-click backups.** Save a copy of a Minecraft world before making changes you might want to undo.
+- 🔄 **Quick restores.** Choose a saved version from a `.7z` archive or your local backup directory.
+- 📦 **7-Zip compression.** The bundled 7-Zip tool compresses your backups to save disk space.
+- 🧠 **Smart mode.** After a full backup, MineBackup archives what changed, so later backups can take less time and space.
+- 📁 **Custom locations.** Store your backups on a drive of your choice, including an external drive.
+- 🌏 **English and Chinese.** Both languages are available in the desktop app. Contributions in other languages are welcome.
 
----
-
-## 🚀 Getting Started
-
-### 1️⃣ Download & Run
-1. Go to the [latest release](https://github.com/Leafuke/MineBackup/releases).
-2. Download `MineBackup-windows-x64.exe`, the Ubuntu `.deb`, the Linux
-   AppImage, or `MineBackup-1.16.4-macos-arm64.dmg`.
-3. Verify the asset against `SHA256SUMS`, then install or run it normally.
-
-See the [platform support matrix](docs/platform-support.md) for supported OS
-versions and honest Linux desktop degradation. The macOS build is not notarized;
-use **Privacy & Security → Open Anyway** if prompted, without disabling
-Gatekeeper or running `xattr` commands.
-
-### 2️⃣ First-time setup
-On the first launch, the setup wizard asynchronously scans standard Java and
-Bedrock locations, plus supported launcher data directories and workspaces:
-- **HMCL**: Discovers registered game directories via `config/user-game-directories.json` in the user's home directory.
-- **Prism Launcher**: Supports standard instance folders and custom `InstanceDir` paths configured in `prismlauncher.cfg`, compatible with both Prism 9+ (`minecraft`) and legacy (`.minecraft`) directory layouts.
-- **Modrinth App**: Detects default `profiles` instances (supporting both the modern `ModrinthApp` root and legacy `com.modrinth.theseus` fallback).
-- **NetEase Minecraft (China)**: On Windows only, detects the Java Edition game root via registry `DownloadPath` (`Game\.minecraft`) and the Bedrock Edition saves root (`%APPDATA%\MinecraftPE_Netease\minecraftWorlds`).
-- **PCL2 / PCLCE**: Discovers active workspaces and instance clues from running launcher processes.
-
-Scanning only produces candidates; configurations are created only after you
-select candidates and confirm. Each instance gets its own Config entry and
-backup subdirectory.
-
-The default backup root is `Documents/MineBackup-Backups`. If Documents is not
-available, MineBackup falls back to `backups` under the application data
-directory. For portable launchers, custom directories, or other launchers not
-automatically detected, use **Add Manually** to select a game or saves root,
-or use the advanced fallback to protect a regular custom folder. Later, use
-**Settings → Application** to scan again. Exiting first-time setup before
-confirming configuration creation does not persist a new Config.
-
-### 3️⃣ Basic actions
-| Feature      | How to Use |
-|--------------|------------|
-| Back up a world | Select a world → click **Backup** |
-| Restore a world | Select a world → click **Restore** (from `.7z` or local directory) |
-| Change backup location | Open **Settings** → choose your path |
-| Switch language | Settings → Language |
-
-### 4️⃣ Power Features
-- **Hotkey Backup** — Press **Alt+Ctrl+S** in-game to trigger a live backup.
-- **Exit Detection** — Enable *DetectOnExit* to back up automatically when Minecraft closes.
-- **KnotLink Integration** — Let MineBackup talk to mods or other tools to trigger “save before backup.” An example mod is [here](https://modrinth.com/mod/minebackup).
+💡 You can use MineBackup for any folder, including folders outside Minecraft.
 
 ---
 
-## 🛠 Feature Highlights
+## 🚀 Quick start
 
-### 🔥 Hotkey Backups
-- Hit **Alt + Ctrl + S** while playing:  
-  Detects the currently active world → broadcasts a save request → runs a hot backup in the background.
+### Download and run
 
-### 📌 Hotkey Restore
-- **Alt + Ctrl + Z**: Instantly restore your currently active world to the last backup! Requires integration with the MineBackup-Mod.
+1. Open the [GitHub releases page](https://github.com/Leafuke/MineBackup/releases).
+2. Choose the desktop package for your system. For 1.17.0, the Windows file is `MineBackup-windows-x64.exe` and the Apple Silicon Mac file is `MineBackup-1.17.0-macos-arm64.dmg`. On Linux, choose the Ubuntu `.deb` or the AppImage.
+3. Check the file’s SHA-256 hash against `SHA256SUMS` from the same release, then install or run it.
 
-### 📡 KnotLink Messaging
-MineBackup uses the same strict KnotLink v2 parameterized contract as
-FolderRewind. Payloads are `key=value;key2=value2`, values use RFC 3986
-percent-encoding, and old positional/free-text commands are rejected. The
-companion mod must be version **3.0.0 or newer**.
+### Back up and restore your first world
 
-See the [MineBackup KnotLink v2 reference](docs/knotlink-v2.md) for commands,
-correlation metadata, lifecycle events, current-world requests, and examples.
+1. **Find your saves.** On first launch, the setup wizard scans common Minecraft Java and Bedrock save locations and looks for instances from HMCL, Prism Launcher, and the Modrinth App. If it misses yours, choose **Add Manually** and select the game or saves directory. Use the wizard’s advanced option to back up an ordinary folder.
+2. **Choose a backup location.** Select the instances to include and choose a backup location outside the saves directory. The default is `MineBackup-Backups` in your Documents folder. If Documents is unavailable, the wizard uses `backups` in the application data directory. When you confirm, MineBackup creates a backup configuration (Config) for each instance with its save location, backup directory, and backup rules. To scan again later, open **Settings → Application**.
+3. **Back up a world.** Select the world, add an optional note, and click **Backup**. When the backup finishes, open **History & Restore** to see the new entry. You can mark it as important to keep it during automatic cleanup.
+4. **Restore a version.** Save and exit the world first. If the world is hosted on a server, stop the server. In **History & Restore**, find the backup by time or note, choose **Restore**, and confirm. With **Backup Before Restore** enabled, MineBackup saves your current progress and starts the restore only after that backup succeeds.
+
+For detailed instructions, see the [MineBackup user guide](https://folderrewind.top/en/docs/guides/minebackup-v1/overview/).
+
+### Automatic backups and in-game controls
+
+The desktop app can back up at regular intervals or when it detects that Minecraft has closed. You can use these default shortcuts while playing.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl + Alt + S` | Back up the active world |
+| `Ctrl + Alt + Z` | Request a restore of the active world to its latest backup |
+
+Install KnotLinkService and a MineBackup mod that supports **Minecraft interop v3** to have the game save before a backup, or leave the world and reopen it after a restore. Once you’re in the world, choose **Check game link** in MineBackup settings. [Companion mod](https://github.com/Leafuke/MineBackup-Mod) · [Protocol and compatibility](docs/knotlink-v2.md)
 
 ---
 
-## ⚙️ Installation & Build
+## Server use
 
-**Requirements:**
-- Windows with MSVC, Ubuntu 24.04+ x86_64 (or an equivalent glibc 2.39+
-  distribution), or Apple Silicon macOS 15+
-- CMake 3.22+ and a C++20 compiler
-- Platform packages listed in the verification guide for that platform
+For command-line setup and server operation, see the [CLI and server mode overview](https://folderrewind.top/en/docs/guides/minebackup-v1/cli/overview/).
 
-**Build:**
-```bash
+## ⚙️ Installation and build
+
+**Build requirements**
+
+- Windows with MSVC, Ubuntu 24.04+ on x86_64 (or an equivalent distribution with glibc 2.39+), or macOS 15+ on Apple Silicon.
+- CMake 3.22 or later and a C++20 compiler. The Windows preset requires a CMake version that supports the Visual Studio 2026 generator.
+- The development dependencies listed in the verification guide for [Windows](packaging/windows/VERIFY.md), [Linux](packaging/linux/VERIFY.md), or [macOS](packaging/macos/VERIFY.md).
+
+**Build from source**
+
+```sh
 git clone https://github.com/Leafuke/MineBackup.git
 cd MineBackup
-cmake --preset <windows-msvc-x64|linux-x64|macos-arm64>
-cmake --build --preset windows-msvc-x64-release  # Windows
-# On Linux/macOS: cmake --build build/<preset> --parallel
 ```
 
-MineBackup stores data in a platform profile, not beside the executable. Read
-[data locations, portable mode and upgrade instructions](docs/data-and-migration.md)
-before moving an existing installation. Windows Service Mode is deprecated and
-cannot be newly installed or started. rclone is optional, not bundled, and is
-downloaded only after explicit confirmation with version/hash validation.
-Logging defaults to an Info-level rotating `logs/minebackup.log`. Settings can
-switch Off/Info/Debug at runtime, and the Log panel can export a diagnostic copy
-with known paths redacted. See [logging and diagnostics](docs/logging-and-diagnostics.md)
-for locations, retention, privacy boundaries and troubleshooting.
+From the repository root, run the configure and build commands for your platform.
 
-### Headless server CLI
-
-`minebackup-cli` can initialize a profile from a manifest, run staged Jobs,
-create Full/Smart backups, verify archive chains and perform confirmed cold
-restores without starting the GUI. Windows ZIP and Linux tar/deb server assets
-include examples and external-scheduler templates. The removed SpecialConfig
-and built-in scheduler are not migrated or executed. See the
-[headless server guide](docs/headless-cli.md) for deployment, JSON, restore and
-systemd/Task Scheduler operations.
+| Platform | Configure | Build |
+| --- | --- | --- |
+| Windows | `cmake --preset windows-msvc-x64` | `cmake --build --preset windows-msvc-x64-release` |
+| Linux | `cmake --preset linux-x64` | `cmake --build build/linux-x64 --parallel` |
+| macOS | `cmake --preset macos-arm64` | `cmake --build build/macos-arm64 --parallel` |
 
 ---
 
-## Sponsor
+## Code signing policy
 
 <table>
   <tr>
-    <td>
-      <img alt="SignPath" src="https://signpath.org/assets/favicon-50x50.png" />
-    </td>
-    <td>
-    Free code signing on Windows provided by <a href="https://signpath.io">SignPath.io</a>, certficate by <a href="https://signpath.org/">SignPath Foundation</a>
-    </td>
-  </tr> 
+    <td><img alt="SignPath" src="https://signpath.org/assets/favicon-50x50.png" /></td>
+    <td>Free Windows code signing is provided by <a href="https://signpath.io">SignPath.io</a>. The <a href="https://signpath.org/">SignPath Foundation</a> provides the certificate.</td>
+  </tr>
 </table>
 
-- Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-- Committers and reviewers: [Members team](https://github.com/Leafuke/MineBackup/graphs/contributors)
-- Approvers: [Leafuke](https://github.com/Leafuke)
+- **Committers and reviewers** — [Project contributors](https://github.com/Leafuke/MineBackup/graphs/contributors)
+- **Signing approver** — [Leafuke](https://github.com/Leafuke)
 
 ---
 
-## 🤝 Contributing & Support
+## 🤝 Contributing and support
 
-* **Report bugs / request features:** [GitHub Issues](https://github.com/Leafuke/MineBackup/issues)
-* **Help translate:** Edit [`i18n.h`](MineBackup/src/desktop/adapters/i18n.h) and submit a pull request.
-* **Improve docs:** Visit the [official documentation](https://folderrewind.top) to submit suggestions for improvement. This is the official website for the second-generation FolderRewind, and it will also add documentation support for the first-generation MineBackup in the future.
-
----
-
-## 📄 Project References
-
-* [**7-Zip**](https://github.com/ip7z/7zip) — Compression core
-* [**7-Zip-zstd**](https://github.com/mcmilk/7-Zip-zstd) - Zstd support
-* [**ImGui**](https://github.com/ocornut/imgui) — GUI framework
-* [**stb**](https://github.com/nothings/stb) — Image loading
-* [**KnotLink**](https://github.com/KnotLink-Protocol/KnotLink) — Lightweight inter-process messaging
-* [**json**](https://github.com/nlohmann/json) — Metadata read & write
-* [**Font-Awesome**](https://github.com/FortAwesome/Font-Awesome) - Icons
+- **Report a bug or request a feature** through [GitHub Issues](https://github.com/Leafuke/MineBackup/issues).
+- **Help translate the app** by editing the [desktop translation strings](MineBackup/src/desktop/adapters/i18n.cpp).
+- **Suggest a documentation improvement** through the [official documentation site](https://folderrewind.top/en/).
 
 ---
 
-## 📜 Note
+## 📄 Project dependencies
 
-The next generation of MineBackup has been realesed as [FolderRewind](https://github.com/Leafuke/FolderRewind). It features better versatility and a modern UI. For Windows users, FR is now a competitive alternative to MineBackup.
+- [7-Zip](https://github.com/ip7z/7zip) — archive compression
+- [7-Zip-zstd](https://github.com/mcmilk/7-Zip-zstd) — Zstandard compression support
+- [Dear ImGui](https://github.com/ocornut/imgui) — desktop interface
+- [stb](https://github.com/nothings/stb) — image loading
+- [KnotLink](https://github.com/KnotLink-Protocol/KnotLink) — messaging between processes
+- [Font Awesome](https://github.com/FortAwesome/Font-Awesome) — icons
 
 ---
 
-**MineBackup** — Peace of mind for your Minecraft worlds.
-⭐ If you find it useful, please give it a star!
-
-### Time Machine integration validation
-
-See the [Time Machine and Linux validation report (Chinese)](docs/time-machine-linux-validation.md)
-for per-operation preservation, partial backups, verified Linux engine behavior,
-and the remaining real-game and native-desktop acceptance checklist.
+If you enjoy using MineBackup, give the project a ⭐ on GitHub!
