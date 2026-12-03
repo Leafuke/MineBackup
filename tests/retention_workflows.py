@@ -184,16 +184,16 @@ def test_serve(root):
                            stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
     try:
         deadline=time.monotonic()+60
-        while time.monotonic()<deadline:
-            probe=subprocess.run([CLI,"--data-dir",str(root),"--json","serve","status"],capture_output=True,timeout=10)
-            if probe.returncode==0:
-                break
+        archives=root/"archives/world"
+        # Observe background cleanup before probing status, which can take
+        # the profile lock if the new server has not yet acquired it.
+        while len(list(archives.glob("*.7z")))>1:
             assert serve.poll() is None,serve.communicate()
-            time.sleep(0.1)
+            assert time.monotonic()<deadline,"serve did not complete background retention"
+            time.sleep(0.2)
+        assert command(root,"serve","status")["role"]=="serve"
         preview=run(root,"--dry-run")
         assert preview["source"]=="world",preview
-        while len(list((root/"archives/world").glob("*.7z")))>1 and time.monotonic()<deadline:
-            time.sleep(0.2)
         rows=command(root,"retention","status","--config",CONFIG_ID)["sources"]
         assert rows[0]["deletedCount"]==2 and rows[0]["status"]=="complete",rows
     finally:
