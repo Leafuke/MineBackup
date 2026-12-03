@@ -626,7 +626,8 @@ void Capacity(const Path& dir) {
 
 } // namespace
 int main() {
-    auto root = std::filesystem::temp_directory_path() / NewId();
+    // The system temporary path can pass through a link, such as /var on macOS.
+    const auto root = std::filesystem::canonical(std::filesystem::temp_directory_path()) / NewId();
     try {
         Lifecycle(root);
         CloudHistoryAndUpload(root / "cloud");
