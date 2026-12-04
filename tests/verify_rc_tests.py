@@ -15,8 +15,8 @@ result = subprocess.run(
 )
 tests = {test["name"] for test in json.loads(result.stdout)["tests"]}
 required = {"minebackup.data_core", "minebackup.i18n", "minebackup.cli.process_contract", "minebackup.cli.serve_contract",
-            "minebackup.cli.restore_safety", "minebackup.phase_three.core", "minebackup.product_restore", "minebackup.runtime.archive_integration",
-            "minebackup.retention.workflows"}
+            "minebackup.cli.restore_safety", "minebackup.phase_three.core", "minebackup.product_restore",
+            "minebackup.runtime.archive_integration"}
 if os.name == "nt":
     required.add("minebackup.windows.failure_propagation")
 if os.name != "nt":

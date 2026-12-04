@@ -142,11 +142,14 @@ jobs:
           sudo mkdir -p /usr/local/bin
           sudo install -m 0755 build/headless-inputs/7zz /usr/local/bin/7zz
 
-      - name: Configure and build without desktop dependencies
-        run: |
-          cmake --preset macos-arm64-cli-only -DBUILD_TESTING=ON
-          cmake --build build/macos-arm64-cli-only --parallel
-          cmake --build build/macos-arm64-cli-only --target check_runtime_boundaries
+      - name: Configure macOS without desktop dependencies
+        run: cmake --preset macos-arm64-cli-only -DBUILD_TESTING=ON
+
+      - name: Build macOS CLI and tests
+        run: cmake --build build/macos-arm64-cli-only --parallel 3
+
+      - name: Check macOS CLI runtime boundaries
+        run: cmake --build build/macos-arm64-cli-only --target check_runtime_boundaries
 
       - name: Test without display or terminal input
         run: |

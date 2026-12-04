@@ -1,0 +1,24 @@
+name: macOS 26 SDK Validation
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - CMakeLists.txt
+      - CMakePresets.json
+      - 'cmake/**'
+      - 'MineBackup/src/desktop/platform/Platform_macos*'
+      - 'MineBackup/src/desktop/platform/MacDesktopBridge*'
+      - 'MineBackup/src/infra/platform/*macos*'
+      - tests/MacDesktopBridgeTests.cpp
+      - 'packaging/macos/**'
+      - '.github/workflows/macos-*.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  sdk-validation:
+    uses: ./.github/workflows/macos-build-release.yml
+    with:
+      sdk_only: true

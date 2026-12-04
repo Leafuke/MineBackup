@@ -2,14 +2,28 @@ name: Windows Signed Release Candidate
 
 on:
   workflow_call:
+    inputs:
+      test_signing:
+        description: Use the SignPath test policy and upload test artifacts
+        type: boolean
+        default: false
+      exercise_retry:
+        description: Fail the first test collection attempt after submitting both requests
+        type: boolean
+        default: false
   workflow_dispatch:
 
+permissions:
+  actions: read
+  contents: read
+
 jobs:
-  build-and-sign:
+  build-windows:
     runs-on: windows-latest
-    permissions:
-      actions: read
-      contents: read
+    outputs:
+      desktop_id: ${{ steps.upload_unsigned.outputs.artifact-id }}
+      cli_id: ${{ steps.upload_unsigned_cli.outputs.artifact-id }}
+      restore_driver_id: ${{ steps.upload_restore_driver.outputs.artifact-id }}
 
     steps:
     - name: Checkout source
@@ -22,21 +36,21 @@ jobs:
       shell: pwsh
       run: .\cmake\VerifyWindowsSevenZip.ps1
 
-    - name: Verify native command failure propagation
-      shell: pwsh
-      run: ./tests/WindowsFailurePropagation.ps1
-
     - name: Configure CMake MSVC candidate
       shell: pwsh
-      run: cmake --preset windows-msvc-x64
+      run: cmake --preset windows-msvc-x64 -DBUILD_TESTING=ON
 
     - name: Build CMake MSVC candidate
       shell: pwsh
-      run: cmake --build --preset windows-msvc-x64-release
+      run: cmake --build --preset windows-msvc-x64-release --parallel 4
 
     - name: Test CMake MSVC candidate
       shell: pwsh
-      run: ctest --preset windows-msvc-x64-release --output-on-failure
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        python tests/verify_rc_tests.py --build build/windows-msvc-x64
+        ctest --preset windows-msvc-x64-release --output-on-failure
 
     - name: Verify CMake MSVC candidate
       shell: pwsh
@@ -58,43 +72,17 @@ jobs:
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
-        $PSNativeCommandUseErrorActionPreference = $true
-        Start-Sleep -Seconds 3
-        $desktopCandidates = @(
-          '.\x64\Release\MineBackup.exe'
-        )
-
-        $desktopPath = $desktopCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-        if (-not $desktopPath) {
-          $found = Get-ChildItem -Path . -Filter MineBackup.exe -Recurse -File |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-          if ($found) {
-            $desktopPath = $found.FullName
-          }
-        }
-
-        if (-not $desktopPath) {
-          throw 'MineBackup.exe not found after build.'
-        }
-
-        $cliCandidates = @(
-          '.\build\windows-msvc-x64\bin\Release\minebackup-cli.exe'
-        )
-        $cliPath = $cliCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-        if (-not $cliPath) {
-          throw 'minebackup-cli.exe not found after build.'
-        }
-
+        $desktopPath = (Resolve-Path -LiteralPath .\x64\Release\MineBackup.exe).Path
+        $cliPath = (Resolve-Path -LiteralPath .\build\windows-msvc-x64\bin\Release\minebackup-cli.exe).Path
         New-Item -ItemType Directory -Path .\out\unsigned -Force | Out-Null
         New-Item -ItemType Directory -Path .\out\unsigned-cli -Force | Out-Null
-        Copy-Item -Path $desktopPath -Destination .\out\unsigned\MineBackup.exe -Force
-        # 复用现有 SignPath artifact configuration；签名后再恢复 CLI 的发布文件名。
-        Copy-Item -Path $cliPath -Destination .\out\unsigned-cli\MineBackup.exe -Force
+        Copy-Item -LiteralPath $desktopPath -Destination .\out\unsigned\MineBackup.exe
+        # The SignPath artifact configuration expects MineBackup.exe in both archives.
+        Copy-Item -LiteralPath $cliPath -Destination .\out\unsigned-cli\MineBackup.exe
         Write-Host "Unsigned desktop artifact: $desktopPath"
         Write-Host "Unsigned CLI artifact: $cliPath"
 
-    - name: Verify unsigned executable
+    - name: Verify unsigned desktop executable
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
@@ -102,12 +90,14 @@ jobs:
         .\cmake\VerifyWindowsArtifact.ps1 -Executable .\out\unsigned\MineBackup.exe
         .\cmake\SmokeTestWindowsArtifact.ps1 -Executable .\out\unsigned\MineBackup.exe
 
-    - name: Upload unsigned artifact
+    - name: Upload unsigned desktop artifact
       id: upload_unsigned
       uses: actions/upload-artifact@v4
       with:
         name: minebackup-unsigned-windows
         path: .\out\unsigned\MineBackup.exe
+        if-no-files-found: error
+        retention-days: 14
 
     - name: Upload unsigned CLI artifact
       id: upload_unsigned_cli
@@ -115,99 +105,138 @@ jobs:
       with:
         name: minebackup-unsigned-windows-cli
         path: .\out\unsigned-cli\MineBackup.exe
+        if-no-files-found: error
+        retention-days: 14
 
-    - name: Submit SignPath signing request
+    - name: Upload Windows restore fixture driver
+      id: upload_restore_driver
+      uses: actions/upload-artifact@v4
+      with:
+        name: minebackup-windows-restore-driver
+        path: .\build\windows-msvc-x64\Release\minebackup_restore_fixture_driver.exe
+        if-no-files-found: error
+        retention-days: 14
+
+  submit-desktop-signing:
+    needs: build-windows
+    runs-on: ubuntu-24.04
+    env:
+      UNSIGNED_ARTIFACT_ID: ${{ needs.build-windows.outputs.desktop_id }}
+    outputs:
+      request_id: ${{ steps.signpath.outputs.signing-request-id }}
+    steps: &signpath_submission
+    - name: Submit SignPath request
       id: signpath
       uses: signpath/github-action-submit-signing-request@v2
       with:
         api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
         organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
         project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-        signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+        signing-policy-slug: ${{ inputs.test_signing && 'test-signing' || vars.SIGNPATH_SIGNING_POLICY_SLUG }}
         artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
-        github-artifact-id: ${{ steps.upload_unsigned.outputs.artifact-id }}
-        wait-for-completion: true
-        output-artifact-directory: .\out\signed
+        github-artifact-id: ${{ env.UNSIGNED_ARTIFACT_ID }}
+        wait-for-completion: false
 
-    - name: Collect signed executable
+    - name: Show SignPath approval link
+      if: ${{ always() && steps.signpath.outputs.signing-request-id != '' }}
+      env:
+        REQUEST_ID: ${{ steps.signpath.outputs.signing-request-id }}
+        APPROVAL_URL: ${{ steps.signpath.outputs.signing-request-web-url }}
+      shell: bash
+      run: printf '[SignPath request %s](%s)\n' "$REQUEST_ID" "$APPROVAL_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  submit-cli-signing:
+    needs: build-windows
+    runs-on: ubuntu-24.04
+    env:
+      UNSIGNED_ARTIFACT_ID: ${{ needs.build-windows.outputs.cli_id }}
+    outputs:
+      request_id: ${{ steps.signpath.outputs.signing-request-id }}
+    steps: *signpath_submission
+
+  collect-signed-windows:
+    needs: [build-windows, submit-desktop-signing, submit-cli-signing]
+    runs-on: windows-latest
+    steps:
+    - name: Exercise SignPath collection retry
+      if: ${{ inputs.test_signing && inputs.exercise_retry && github.run_attempt == '1' }}
       shell: pwsh
+      run: throw 'The test requested a first-attempt collection failure. Rerun this job to collect the same requests.'
+
+    - name: Checkout source
+      uses: actions/checkout@v4
+
+    - name: Download the verified build's restore fixture driver
+      uses: actions/download-artifact@v4
+      with:
+        artifact-ids: ${{ needs.build-windows.outputs.restore_driver_id }}
+        path: out/fixture-inputs
+        merge-multiple: true
+
+    - name: Install pinned SignPath module
+      shell: pwsh
+      run: Install-Module -Name SignPath -RequiredVersion 4.4.6 -Repository PSGallery -Scope CurrentUser -Force
+
+    - name: Collect signed executables by request ID
+      timeout-minutes: 30
+      shell: pwsh
+      env:
+        SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        DESKTOP_REQUEST_ID: ${{ needs.submit-desktop-signing.outputs.request_id }}
+        CLI_REQUEST_ID: ${{ needs.submit-cli-signing.outputs.request_id }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        Import-Module -Name SignPath -RequiredVersion 4.4.6
+        New-Item -ItemType Directory -Path .\out\release -Force | Out-Null
+        $requests = @{
+          'MineBackup-windows-x64.exe' = $env:DESKTOP_REQUEST_ID
+          'minebackup-cli.exe' = $env:CLI_REQUEST_ID
+        }
+        foreach ($fileName in $requests.Keys) {
+          $requestId = $requests[$fileName]
+          if (-not $requestId) { throw "Missing SignPath request ID for $fileName." }
+          $staging = Join-Path $env:RUNNER_TEMP "signpath-$fileName"
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+          $archive = Join-Path $staging 'signed.zip'
+          $expanded = Join-Path $staging 'expanded'
+          Write-Host "Collecting $fileName from SignPath request $requestId"
+          Get-SignedArtifact -OrganizationId $env:SIGNPATH_ORGANIZATION_ID -ApiToken $env:SIGNPATH_API_TOKEN `
+            -SigningRequestId $requestId -OutputArtifactPath $archive -WaitForCompletionTimeoutInSeconds 1800
+          Expand-Archive -LiteralPath $archive -DestinationPath $expanded
+          $executables = @(Get-ChildItem -LiteralPath $expanded -Filter MineBackup.exe -Recurse -File)
+          if ($executables.Count -ne 1) { throw "Expected one MineBackup.exe from SignPath request $requestId." }
+          Copy-Item -LiteralPath $executables[0].FullName -Destination (Join-Path .\out\release $fileName)
+        }
+
+    - name: Verify signed executables
+      shell: pwsh
+      env:
+        TEST_SIGNING: ${{ inputs.test_signing == true }}
       run: |
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
-        $signedCandidates = @(
-          '.\out\signed\MineBackup.exe',
-          '.\out\signed\x64\Release\MineBackup.exe'
-        )
-
-        $signedExe = $signedCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-        if (-not $signedExe) {
-          $found = Get-ChildItem -Path .\out\signed -Filter MineBackup.exe -Recurse -File |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-          if ($found) {
-            $signedExe = $found.FullName
+        $desktop = '.\out\release\MineBackup-windows-x64.exe'
+        $cli = '.\out\release\minebackup-cli.exe'
+        foreach ($path in @($desktop, $cli)) {
+          $signature = Get-AuthenticodeSignature -LiteralPath $path
+          if ($env:TEST_SIGNING -eq 'true') {
+            # The test certificate may not be trusted by the runner.
+            if (-not $signature.SignerCertificate -or $signature.Status -notin @('Valid', 'NotTrusted', 'UnknownError')) {
+              throw "Expected an Authenticode test signature on $path ($($signature.Status))."
+            }
+          } elseif ($signature.Status -ne 'Valid') {
+            throw "Expected a valid Authenticode signature on $path ($($signature.Status))."
           }
         }
-
-        if (-not $signedExe) {
-          throw 'Signed MineBackup.exe not found in SignPath output.'
-        }
-
-        New-Item -ItemType Directory -Path .\out\release -Force | Out-Null
-        Copy-Item -Path $signedExe -Destination .\out\release\MineBackup-windows-x64.exe -Force
-        Write-Host "Signed artifact: $signedExe"
-
-    - name: Submit SignPath CLI signing request
-      id: signpath_cli
-      uses: signpath/github-action-submit-signing-request@v2
-      with:
-        api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-        organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-        project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-        signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-        artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
-        github-artifact-id: ${{ steps.upload_unsigned_cli.outputs.artifact-id }}
-        wait-for-completion: true
-        output-artifact-directory: .\out\signed-cli
-
-    - name: Collect signed CLI executable
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = 'Stop'
-        $PSNativeCommandUseErrorActionPreference = $true
-        $signedCli = Get-ChildItem -Path .\out\signed-cli -Filter MineBackup.exe -Recurse -File |
-          Sort-Object LastWriteTime -Descending |
-          Select-Object -First 1
-        if (-not $signedCli) {
-          throw 'Signed CLI MineBackup.exe not found in SignPath output.'
-        }
-        Copy-Item -Path $signedCli.FullName -Destination .\out\release\minebackup-cli.exe -Force
-        Write-Host "Signed CLI artifact: $($signedCli.FullName)"
-
-    - name: Verify signed executable
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = 'Stop'
-        $PSNativeCommandUseErrorActionPreference = $true
-        .\cmake\VerifyWindowsArtifact.ps1 -Executable .\out\release\MineBackup-windows-x64.exe
-        .\cmake\SmokeTestWindowsArtifact.ps1 -Executable .\out\release\MineBackup-windows-x64.exe
-
-    - name: Verify signed CLI executable
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = 'Stop'
-        $PSNativeCommandUseErrorActionPreference = $true
-        $signature = Get-AuthenticodeSignature -LiteralPath .\out\release\minebackup-cli.exe
-        if ($signature.Status -ne 'Valid') {
-          throw "The packaged CLI is not Authenticode-signed: $($signature.Status)"
-        }
-        .\out\release\minebackup-cli.exe --version
-        if ($LASTEXITCODE -ne 0) {
-          throw 'Signed CLI executable failed its version smoke test.'
-        }
+        .\cmake\VerifyWindowsArtifact.ps1 -Executable $desktop
+        .\cmake\SmokeTestWindowsArtifact.ps1 -Executable $desktop
 
     - name: Build headless Windows server candidate
+      id: package
       shell: pwsh
+      env:
+        TEST_SIGNING: ${{ inputs.test_signing == true }}
       run: |
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
@@ -219,37 +248,16 @@ jobs:
           -Executable .\out\release\minebackup-cli.exe `
           -OutputDirectory .\out\release `
           -Version $version `
-          -RequireAuthenticodeSignature
-        if (-not (Test-Path ".\out\release\MineBackup-CLI-$version-windows-x64.zip")) {
+          -RequireAuthenticodeSignature:($env:TEST_SIGNING -ne 'true')
+        if (-not (Test-Path -LiteralPath ".\out\release\MineBackup-CLI-$version-windows-x64.zip" -PathType Leaf)) {
           throw 'Windows CLI package was not created.'
         }
-
-    - name: Print SignPath links
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = 'Stop'
-        $PSNativeCommandUseErrorActionPreference = $true
-        Write-Host "Signing Policy Slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}"
-        Write-Host "Signing Request ID: ${{ steps.signpath.outputs.signing-request-id }}"
-        Write-Host "Signing Request URL: ${{ steps.signpath.outputs.signing-request-web-url }}"
-        Write-Host "Signed Download URL: ${{ steps.signpath.outputs.signed-artifact-download-url }}"
-        Write-Host "CLI Signing Request ID: ${{ steps.signpath_cli.outputs.signing-request-id }}"
-        Write-Host "CLI Signing Request URL: ${{ steps.signpath_cli.outputs.signing-request-web-url }}"
-        Write-Host "CLI Signed Download URL: ${{ steps.signpath_cli.outputs.signed-artifact-download-url }}"
-
-    - name: Upload signed Windows release candidate
-      uses: actions/upload-artifact@v4
-      with:
-        name: minebackup-windows-candidate
-        path: |
-          .\out\release\MineBackup-windows-x64.exe
-          .\out\release\MineBackup-CLI-*-windows-x64.zip
-        if-no-files-found: error
-        compression-level: 0
-        retention-days: 14
+        "version=$version" >> $env:GITHUB_OUTPUT
 
     - name: Create Windows cross-restore fixtures
       shell: pwsh
+      env:
+        VERSION: ${{ steps.package.outputs.version }}
       run: |
         $ErrorActionPreference = 'Stop'
         $PSNativeCommandUseErrorActionPreference = $true
@@ -258,18 +266,28 @@ jobs:
           -Value 'MineBackup 1.16 cross-restore fixture: windows' -Encoding utf8 -NoNewline
         & .\MineBackup\Assets\7za.exe a -y -t7z -m0=lzma2 `
           .\out\cross-restore\windows-lzma2.7z .\out\cross-restore\windows.txt
-        if ($LASTEXITCODE -ne 0) { throw 'Windows LZMA2 fixture creation failed.' }
         & .\MineBackup\Assets\7za.exe a -y -t7z -m0=zstd `
           .\out\cross-restore\windows-zstd.7z .\out\cross-restore\windows.txt
-        if ($LASTEXITCODE -ne 0) { throw 'Windows zstd fixture creation failed.' }
-        Copy-Item .\MineBackup\Assets\7za.exe .\out\cross-restore\7za.exe
-        Copy-Item .\build\windows-msvc-x64\Release\minebackup_restore_fixture_driver.exe .\out\cross-restore\restore-driver.exe
-        Copy-Item (Get-ChildItem .\out\release\MineBackup-CLI-*-windows-x64.zip | Select-Object -First 1).FullName .\out\cross-restore\cli-package.zip
+        Copy-Item -LiteralPath .\MineBackup\Assets\7za.exe -Destination .\out\cross-restore\7za.exe
+        Copy-Item -LiteralPath .\out\fixture-inputs\minebackup_restore_fixture_driver.exe -Destination .\out\cross-restore\restore-driver.exe
+        Copy-Item -LiteralPath ".\out\release\MineBackup-CLI-${env:VERSION}-windows-x64.zip" -Destination .\out\cross-restore\cli-package.zip
         foreach ($method in @('LZMA2', 'zstd')) {
           & .\out\cross-restore\restore-driver.exe produce ".\out\cross-restore\product-$method" .\MineBackup\Assets\7za.exe $method
         }
 
+    - name: Upload signed Windows candidate
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.test_signing && 'minebackup-signed-test' || 'minebackup-windows-candidate' }}
+        path: |
+          .\out\release\MineBackup-windows-x64.exe
+          .\out\release\MineBackup-CLI-*-windows-x64.zip
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 14
+
     - name: Upload Windows cross-restore fixtures
+      if: ${{ ! inputs.test_signing }}
       uses: actions/upload-artifact@v4
       with:
         name: minebackup-windows-restore-fixtures

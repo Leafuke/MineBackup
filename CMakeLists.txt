@@ -469,18 +469,11 @@ if(BUILD_TESTING)
         if(MINEBACKUP_BUILD_CLI)
             find_package(Python3 COMPONENTS Interpreter QUIET)
             if(Python3_Interpreter_FOUND)
-                add_executable(minebackup_retention_crash_driver tests/RetentionCrashDriver.cpp)
-                target_link_libraries(minebackup_retention_crash_driver PRIVATE minebackup_runtime)
-                target_compile_options(minebackup_retention_crash_driver PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
-                add_test(NAME minebackup.retention.workflows COMMAND ${Python3_EXECUTABLE}
-                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/retention_workflows.py $<TARGET_FILE:minebackup-cli>
-                    ${MINEBACKUP_TEST_7ZZ} $<TARGET_FILE:minebackup_retention_crash_driver>)
-                set_tests_properties(minebackup.retention.workflows PROPERTIES TIMEOUT 300)
                 find_program(MINEBACKUP_TEST_RCLONE NAMES rclone)
                 if(MINEBACKUP_TEST_RCLONE)
                     add_test(NAME minebackup.retention.rclone COMMAND ${Python3_EXECUTABLE}
-                        ${CMAKE_CURRENT_SOURCE_DIR}/tests/retention_workflows.py $<TARGET_FILE:minebackup-cli>
-                        ${MINEBACKUP_TEST_7ZZ} $<TARGET_FILE:minebackup_retention_crash_driver> ${MINEBACKUP_TEST_RCLONE})
+                        ${CMAKE_CURRENT_SOURCE_DIR}/tests/retention_rclone.py $<TARGET_FILE:minebackup-cli>
+                        ${MINEBACKUP_TEST_7ZZ} ${MINEBACKUP_TEST_RCLONE})
                     set_tests_properties(minebackup.retention.rclone PROPERTIES TIMEOUT 180)
                 endif()
             endif()

@@ -259,8 +259,17 @@ jobs:
           OMITTED: ${{ steps.identity.outputs.omitted }}
           WAIVER_REASON: ${{ inputs.waiver_reason }}
           VERSION: ${{ steps.identity.outputs.version }}
+          MACOS_DMG_SHA256: ${{ needs.macos.outputs.dmg_sha256 }}
         run: |
           set -euo pipefail
+          if [[ "$OMITTED" != macos ]]; then
+            [[ "$MACOS_DMG_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
+              echo 'The verified macOS candidate SHA-256 is missing or invalid.' >&2
+              exit 1
+            }
+            printf '%s  %s\n' "$MACOS_DMG_SHA256" "candidate/MineBackup-${VERSION}-macos-arm64.dmg" \
+              | sha256sum --check --strict -
+          fi
           python3 packaging/generate_release_manifest.py \
             --assets-dir candidate \
             --commit "$GITHUB_SHA" \

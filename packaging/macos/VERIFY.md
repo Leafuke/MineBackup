@@ -17,9 +17,9 @@ See `docs/phase-two-implementation-report-2026-11-13.md`.
 ## Build, architecture and bundle
 
 ```bash
-brew install cmake ninja sevenzip
+brew install cmake sevenzip
 cmake --preset macos-arm64 -DBUILD_TESTING=ON
-cmake --build build/macos-arm64 --parallel
+cmake --build build/macos-arm64 --parallel 3
 ctest --preset macos-arm64 --output-on-failure
 
 app=build/macos-arm64/bin/MineBackup.app
@@ -36,8 +36,10 @@ codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --verbose=2 "$app"
 ```
 
-`lipo` must report only `arm64`. Repeat the build and startup smoke on macOS 15
-and macOS 26.
+`lipo` must report only `arm64`. The release workflow builds and runs CTest on
+macOS 15. The macOS 26 SDK workflow runs the same build and tests on changes to
+macOS native code, build definitions or packaging. For a manual SDK check,
+run **macOS Native Desktop Validation** with `sdk_only` enabled.
 
 For phase-one restore safety, make Python 3 and a verified 7z/7zz available and
 run `minebackup.cli.restore_safety`, `minebackup.data_core` and
@@ -61,15 +63,21 @@ bash packaging/macos/build-sevenzip.sh build/7zip-zstd build/package-inputs/7zz
 MINEBACKUP_CODESIGN_IDENTITY=- bash packaging/macos/build-dmg.sh \
   build/macos-arm64/bin/MineBackup.app build/package-inputs/7zz build/release 1.17.0
 
-hdiutil attach build/release/MineBackup-1.17.0-macos-arm64.dmg
-codesign --verify --strict --verbose=2 /Volumes/'MineBackup 1.17.0'/MineBackup.app
+dmg=build/release/MineBackup-1.17.0-macos-arm64.dmg
+checksum="$(shasum -a 256 "$dmg")"
+bash packaging/macos/smoke-dmg.sh "$dmg" "${checksum%% *}" build/macos-arm64/smoke.log
 ```
 
+Run the smoke script on macOS 15 and 26 with the same DMG and SHA-256 from the
+build job. The script mounts the image read-only, verifies the signature and
+launches the app with an isolated profile. Release assembly checks that hash
+again before generating the release manifest.
+
 The packaging script signs the nested `7zz`, main executable and `.app` in that
-order and never uses `codesign --deep`. Copy the app to `/Applications`, launch,
-then detach the DMG. The package is ad-hoc signed but not notarized: document
-only **Privacy & Security → Open Anyway**. Do not disable Gatekeeper or suggest
-`xattr`.
+order and never uses `codesign --deep`. For manual acceptance, mount the DMG,
+copy the app to `/Applications`, launch, then detach it. The package is ad-hoc
+signed but not notarized: document only **Privacy & Security → Open Anyway**.
+Do not disable Gatekeeper or suggest `xattr`.
 
 ## Read-only app and data locations
 

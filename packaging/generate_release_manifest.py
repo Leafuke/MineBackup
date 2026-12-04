@@ -81,7 +81,7 @@ def main() -> None:
     platform_gate_descriptions = {
         "windows": "MSBuild desktop candidate plus CMake/MSVC CLI, CTest, PE resources, /MT, startup and package smoke",
         "linux": "Ubuntu 24.04/GCC 13 desktop and CLI builds, CTest, display smoke, package layout and dependency checks",
-        "macos": "macOS 15 and 26 arm64 build/CTest/startup; macOS 15 nested signing and DMG verification",
+        "macos": "macOS 15 arm64 build, CTest and DMG signing. The same DMG is verified and launched on macOS 15 and 26.",
     }
     gates = {
         platform: {

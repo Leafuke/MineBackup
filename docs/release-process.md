@@ -14,6 +14,18 @@ for that exact tag and makes the draft public only after every upload succeeds.
 A rerun can resume that same draft but refuses to modify an already-published
 release.
 
+The macOS 15 job builds and tests the candidate, then creates the signed DMG.
+Both macOS 15 and 26 launch that DMG from a read-only mount. Assembly checks
+the verified DMG's SHA-256 before it creates the release manifest.
+
+The Windows desktop and CLI signing jobs post their SignPath request links in
+their job summaries. If approval or download exceeds the 30-minute collection
+window, finish approving the requests and rerun the collection job within the
+same workflow run. It uses the original request IDs and the previously built
+restore driver. Build artifacts are available for 14 days. The manual SignPath
+test workflow offers an `exercise_retry` input to rehearse collection failure
+and recovery using the test policy.
+
 Curated bilingual Release notes are tracked in `docs/release-notes/vX.Y.Z.md`.
 The publishing job reads the notes from the exact annotated tag and appends
 the audited commit and platform-gate statement. When no versioned notes exist,
@@ -70,6 +82,9 @@ an extracted CLI package; macOS consumes its same-build internal CLI and bundled
 consumed by this gate, not the top-level ASCII codec loop.
 
 The complete CTest suite remains a separate gate for Partial restores,
-preservation, unsupported objects, locks and rollback. A local Windows harness
-run is not a substitute for the three receiving-platform jobs or manual desktop
-acceptance. See [phase-three evidence](phase-three-implementation-report-2026-11-15.md).
+preservation, unsupported objects, locks and rollback. Archive integration
+covers protection of retained archives, and `minebackup.retention.rclone`
+checks local pruning with a recoverable cloud copy when rclone is available.
+The standalone retention workflow suite and its crash-injection checks have
+been retired. The receiving-platform jobs and manual desktop acceptance run
+separately. See [phase-three evidence](phase-three-implementation-report-2026-11-15.md).

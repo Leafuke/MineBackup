@@ -2,26 +2,38 @@ name: macOS Native Desktop Validation
 
 on:
   workflow_call:
+    inputs:
+      sdk_only:
+        description: Build and test with the macOS 26 SDK without publishing a candidate
+        type: boolean
+        default: false
+    outputs:
+      dmg_sha256:
+        description: SHA-256 of the DMG verified on both macOS runners
+        value: ${{ jobs.build-macos.outputs.dmg_sha256 }}
   push:
     branches: [develop]
   workflow_dispatch:
+    inputs:
+      sdk_only:
+        description: Build and test with the macOS 26 SDK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build-macos:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15, macos-26]
-    runs-on: ${{ matrix.runner }}
+    name: ${{ inputs.sdk_only && 'Build with macOS 26 SDK' || 'Build macOS 15 candidate' }}
+    runs-on: ${{ inputs.sdk_only && 'macos-26' || 'macos-15' }}
+    outputs:
+      candidate_id: ${{ steps.upload_candidate.outputs.artifact-id }}
+      dmg_sha256: ${{ steps.dmg.outputs.sha256 }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
-
-      - name: Install validation tools
-        run: brew install ninja
 
       - name: Build pinned 7-Zip ZS runtime
         run: |
@@ -35,11 +47,16 @@ jobs:
           sudo mkdir -p /usr/local/bin
           sudo install -m 0755 build/package-inputs/7zz /usr/local/bin/7zz
 
-      - name: Configure, build and test arm64 candidate
+      - name: Configure arm64 build
         run: |
           test "$(uname -m)" = arm64
           cmake --preset macos-arm64 -DBUILD_TESTING=ON
-          cmake --build build/macos-arm64 --parallel
+
+      - name: Build arm64 targets
+        run: cmake --build build/macos-arm64 --parallel 3
+
+      - name: Run macOS CTest suite
+        run: |
           python3 tests/verify_rc_tests.py --build build/macos-arm64
           ctest --preset macos-arm64 --output-on-failure
 
@@ -69,17 +86,29 @@ jobs:
           ! grep -Fq 'x86_64' build/macos-arm64/lipo.txt
 
       - name: Build ad-hoc signed DMG candidate
-        if: matrix.runner == 'macos-15'
+        if: ${{ ! inputs.sdk_only }}
+        id: dmg
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
           mkdir -p build/release
           MINEBACKUP_CODESIGN_IDENTITY=- bash packaging/macos/build-dmg.sh \
             build/macos-arm64/bin/MineBackup.app \
             build/package-inputs/7zz build/release "$VERSION"
-          test -f "build/release/MineBackup-${VERSION}-macos-arm64.dmg"
+          checksum="$(shasum -a 256 "build/release/MineBackup-${VERSION}-macos-arm64.dmg")"
+          echo "sha256=${checksum%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify and launch DMG on macOS 15
+        if: ${{ ! inputs.sdk_only }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DMG_SHA256: ${{ steps.dmg.outputs.sha256 }}
+        run: |
+          bash packaging/macos/smoke-dmg.sh "build/release/MineBackup-${VERSION}-macos-arm64.dmg" \
+            "$DMG_SHA256" build/macos-arm64/smoke.log
 
       - name: Create macOS cross-restore fixtures
-        if: matrix.runner == 'macos-15'
+        if: ${{ ! inputs.sdk_only }}
         run: |
           mkdir -p build/cross-restore
           cp build/package-inputs/7zz build/cross-restore/7zz
@@ -90,7 +119,7 @@ jobs:
             build/cross-restore/macos-zstd.7z build/cross-restore/macos.txt
 
       - name: Create product-level portable chains
-        if: matrix.runner == 'macos-15'
+        if: ${{ ! inputs.sdk_only }}
         run: |
           cp build/macos-arm64/minebackup_restore_fixture_driver build/cross-restore/restore-driver
           cp build/macos-arm64/bin/minebackup-cli build/cross-restore/minebackup-cli
@@ -98,36 +127,20 @@ jobs:
             build/cross-restore/restore-driver produce "build/cross-restore/product-$method" build/cross-restore/7zz "$method"
           done
 
-      - name: Run from a read-only app bundle
-        run: |
-          app=build/macos-arm64/bin/MineBackup.app
-          profile="$RUNNER_TEMP/minebackup-profile-${{ matrix.runner }}"
-          chmod -R a-w "$app"
-          "$app/Contents/MacOS/MineBackup" --data-dir "$profile" \
-            >build/macos-arm64/smoke.log 2>&1 &
-          pid=$!
-          sleep 8
-          if ! kill -0 "$pid" 2>/dev/null; then
-            cat build/macos-arm64/smoke.log
-            exit 1
-          fi
-          kill -TERM "$pid"
-          wait "$pid" || true
-          test -d "$profile/config"
-          test ! -w "$app"
-
       - name: Upload macOS release candidate
-        if: matrix.runner == 'macos-15'
+        if: ${{ ! inputs.sdk_only }}
+        id: upload_candidate
         uses: actions/upload-artifact@v4
         with:
           name: minebackup-macos-candidate
           if-no-files-found: error
+          compression-level: 0
           retention-days: 14
           path: |
             build/release/MineBackup-${{ steps.version.outputs.version }}-macos-arm64.dmg
 
       - name: Upload macOS cross-restore fixtures
-        if: matrix.runner == 'macos-15'
+        if: ${{ ! inputs.sdk_only }}
         uses: actions/upload-artifact@v4
         with:
           name: minebackup-macos-restore-fixtures
@@ -137,11 +150,44 @@ jobs:
           retention-days: 14
 
       - name: Upload macOS validation logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: minebackup-${{ matrix.runner }}-validation-logs
-          if-no-files-found: error
+          name: minebackup-${{ inputs.sdk_only && 'macos-26-sdk' || 'macos-15' }}-validation-logs
+          if-no-files-found: ignore
           retention-days: 14
           path: |
             build/macos-arm64/lipo.txt
             build/macos-arm64/smoke.log
+
+  smoke-macos-26:
+    needs: build-macos
+    if: ${{ ! inputs.sdk_only }}
+    runs-on: macos-26
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Download the macOS 15 candidate
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build-macos.outputs.candidate_id }}
+          path: candidate
+          merge-multiple: true
+
+      - name: Verify and launch the same DMG on macOS 26
+        env:
+          VERSION: ${{ needs.build-macos.outputs.version }}
+          DMG_SHA256: ${{ needs.build-macos.outputs.dmg_sha256 }}
+        run: |
+          bash packaging/macos/smoke-dmg.sh "candidate/MineBackup-${VERSION}-macos-arm64.dmg" \
+            "$DMG_SHA256" candidate/smoke.log
+
+      - name: Upload macOS 26 smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: minebackup-macos-26-validation-logs
+          path: candidate/smoke.log
+          if-no-files-found: ignore
+          retention-days: 14
